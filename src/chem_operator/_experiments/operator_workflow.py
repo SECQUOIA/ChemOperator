@@ -89,13 +89,21 @@ def operator_ray_runtime(paths, *, cpus, gpus, runtime_env=None):
 
 
 def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_space, evaluator,
-                 *, seed=42, selection_metric="relative_l2", after_run=None, runtime_env=None):
+                 *, tune_metric, seed=42, after_run=None, runtime_env=None):
     """Tune, train, and evaluate one operator model under the canonical artifact contract.
 
     Tuning trials and final training both build their trainer with
     ``trainer_factory(config, context)``. The library sets ``config["seed"]`` to the
     context seed and ``config["epochs"]`` to ``--tune-epochs`` in trials and to
     :func:`final_epochs` in final training, so ``search_space`` sets neither.
+
+    Two metrics have separate roles. ``tune_metric`` is the reported key that ASHA
+    and Optuna minimize across trials (for example ``"best_valid_relative_l2"``);
+    the tuner checks that the trainer reports it before any trial runs. The
+    trainer's own checkpoint metric (``OperatorTrainer(checkpoint_metric=...)``)
+    picks the kept epoch within each training run. Test metrics come from
+    ``evaluator`` and play no part in either.
+
     Tuning resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
     ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed to
     Ray unchanged (for example for a remote cluster).
@@ -116,7 +124,7 @@ def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_spa
     tuning = None
     if stages.tune:
         tuner = Tuner(trial_trainer, search_space, dataset_factory=trial_data, config=build_tuning_config(
-            metric=f"best_valid_{selection_metric}", samples=args.samples, epochs=args.tune_epochs,
+            metric=tune_metric, samples=args.samples, epochs=args.tune_epochs,
             seed=context.seed, device=context.device, **tuning_resources(args),
             temp_dir=paths.ray, runtime_env=runtime_env))
         tuning = runner.tune(tuner, None, None)

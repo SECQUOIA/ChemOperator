@@ -35,7 +35,6 @@ INPUT_CHANNELS = tuple(
 )
 OUTPUT_CHANNELS = (FNOChannel("velocity", "field", "velocity"),)
 PROBLEM_ID = "pipe_flow_transient"
-METRIC = "best_valid_relative_l2"
 SEED = 42
 
 # One tuning budget shared by every rollout and field script; final training runs
@@ -448,7 +447,7 @@ class RolloutTrainerBase(OperatorTrainer):
             config,
             batch_adapter=rollout_batch,
             loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: F.mse_loss(prediction, target))],
-            selection_metric="relative_l2",
+            checkpoint_metric="relative_l2",
             metric_adapter=lambda prediction, target, batch: (
                 self.normalizer.denormalize(prediction, "velocity"),
                 self.normalizer.denormalize(target, "velocity"),
@@ -520,4 +519,5 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
             trainer, data, context, normalizer, args.data_dir, n_radial,
             cases=args.plot_cases, max_cases=args.max_cases,
         ),
+        tune_metric="best_valid_relative_l2",
     )

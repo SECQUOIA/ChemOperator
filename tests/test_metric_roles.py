@@ -1,0 +1,157 @@
+"""Metric roles: the tuning metric ranks trials, the checkpoint metric picks the kept epoch."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import ray
+import torch
+from ray import tune
+from torch.utils.data import Dataset
+
+from chem_operator.experiments import (
+    DeepONetTrainer,
+    LossTerm,
+    OperatorTrainer,
+    RunContext,
+    StreamingRegressionMetrics,
+    Trainer,
+    Tuner,
+    TuningConfig,
+)
+from chem_operator.models import DeepONetTrainingConfig
+
+
+class Fields(Dataset):
+    def __len__(self) -> int:
+        return 4
+
+    def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
+        value = torch.full((1, 3), float(index + 1))
+        return {"x": value, "y": 2.0 * value}
+
+
+class Trajectories(list):
+    format = "cartesian_product"
+
+
+def trajectories() -> Trajectories:
+    trunk = torch.linspace(0.0, 1.0, 3)[:, None]
+    return Trajectories(
+        {"branch": torch.tensor([float(index), 1.0]), "trunk": trunk,
+         "target": torch.tensor([[1.0 + index], [2.0 - index], [3.0]]),
+         "coordinate": trunk, "labels": ("u",)}
+        for index in range(4)
+    )
+
+
+def context(tmp_path: Path, model: str) -> RunContext:
+    return RunContext.create(tmp_path, problem="synthetic", model=model, run_id="r", seed=7,
+                             device="cpu")
+
+
+def operator_trainer(config=None, *, checkpoint_metric="data_loss", physics_weight=0.5):
+    return OperatorTrainer(
+        lambda _config: torch.nn.Linear(3, 3),
+        {"epochs": 3, "batch_size": 2, "learning_rate": 1.0e-2, **(config or {})},
+        loss_terms=(
+            LossTerm("data_loss", lambda p, t, b: torch.nn.functional.mse_loss(p, t)),
+            LossTerm("pde_loss", lambda p, t, b: p.square().mean(), physics_weight, physics=True),
+        ),
+        checkpoint_metric=checkpoint_metric,
+    )
+
+
+def fit_and_collect_reports(trainer, train, validation, run_context):
+    """Fit with a reporter attached; return every epoch's report and the outcome."""
+    reports: list[dict] = []
+    trainer.reporter = lambda values: reports.append(dict(values))
+    outcome = trainer.fit(train, validation, run_context)
+    assert reports
+    return reports, outcome
+
+
+def test_regression_metric_names_match_computed_keys() -> None:
+    metrics = StreamingRegressionMetrics()
+    metrics.update(torch.ones(2, 3), torch.full((2, 3), 2.0))
+    assert tuple(metrics.compute()) == StreamingRegressionMetrics.NAMES
+
+
+@pytest.mark.parametrize("checkpoint_metric", ["data_loss", "relative_l2", "objective", "pde_loss"])
+def test_operator_trainer_reports_every_declared_metric(tmp_path: Path, checkpoint_metric: str) -> None:
+    trainer = operator_trainer(checkpoint_metric=checkpoint_metric)
+    declared = trainer.reported_metrics()
+    assert {f"valid_{checkpoint_metric}", f"best_valid_{checkpoint_metric}",
+            "best_valid_relative_l2", "best_valid_objective", "valid_pde_loss"} <= declared
+    reports, outcome = fit_and_collect_reports(trainer, Fields(), Fields(), context(tmp_path, "fno"))
+    for report in reports:
+        assert declared <= set(report), declared - set(report)
+    # best_valid_<name> is every metric's value at the kept epoch, chosen by the checkpoint metric.
+    by_epoch = {report["epoch"]: report for report in reports}
+    for report in reports:
+        kept = by_epoch[report["best_epoch"]]
+        for name in trainer.validation_metric_names():
+            assert report[f"best_valid_{name}"] == kept[f"valid_{name}"]
+    best = min(reports, key=lambda report: report[f"valid_{checkpoint_metric}"])
+    assert outcome.best_epoch == best["epoch"]
+    assert outcome.metadata["checkpoint_metric"] == checkpoint_metric
+    assert outcome.metrics == {f"validation_{checkpoint_metric}": best[f"valid_{checkpoint_metric}"]}
+
+
+def test_operator_trainer_rejects_a_checkpoint_metric_it_does_not_compute() -> None:
+    with pytest.raises(ValueError, match="not a validation metric"):
+        operator_trainer(checkpoint_metric="loss")
+
+
+def test_deeponet_trainer_reports_every_declared_metric(tmp_path: Path) -> None:
+    trainer = DeepONetTrainer(
+        DeepONetTrainingConfig(epochs=2, width=8, latent_width=2, batch_size=2, seed=7)
+    )
+    assert isinstance(trainer, Trainer)
+    assert trainer.checkpoint_metric == "loss"
+    declared = trainer.reported_metrics()
+    assert {"valid_loss", "best_valid_loss", "valid_relative_l2"} <= declared
+    data = trajectories()
+    reports, outcome = fit_and_collect_reports(trainer, data, data, context(tmp_path, "deeponet"))
+    for report in reports:
+        assert declared <= set(report), declared - set(report)
+    best = min(reports, key=lambda report: report["valid_loss"])
+    assert outcome.best_epoch == best["epoch"]
+    assert reports[-1]["best_valid_loss"] == best["valid_loss"]
+    assert outcome.metadata["checkpoint_metric"] == "loss"
+
+
+def tuning_config(metric: str) -> TuningConfig:
+    return TuningConfig(metric=metric, num_samples=1, max_epochs=1, resume=False, verbose=0)
+
+
+def test_tuner_rejects_an_unreported_metric_before_ray_starts(tmp_path: Path) -> None:
+    """A DeepONet-style metric on an operator trainer fails the run, not every trial."""
+    seen = []
+
+    def factory(config, context):
+        seen.append((dict(config), context.provenance.get("trial_id")))
+        return operator_trainer(config)
+
+    tuner = Tuner(factory, {"learning_rate": tune.loguniform(1.0e-4, 1.0e-2), "width": 3},
+                  config=tuning_config("best_valid_loss"), dataset_factory=lambda _: (Fields(), Fields()))
+    assert not ray.is_initialized()
+    with pytest.raises(ValueError, match="'best_valid_loss' is not reported by OperatorTrainer"):
+        tuner.fit(None, None, context(tmp_path, "fno"))
+    assert not ray.is_initialized()
+    # One trainer built as a trial would be: sampled hyperparameters plus the injected seed and epochs.
+    [(config, trial_id)] = seen
+    assert 1.0e-4 <= config["learning_rate"] <= 1.0e-2
+    assert (config["width"], config["seed"], config["epochs"], trial_id) == (3, 7, 1, "metric-check")
+
+
+def test_tuner_requires_trainers_to_declare_their_metrics(tmp_path: Path) -> None:
+    class Silent:
+        def fit(self, train, validation, context):
+            raise AssertionError("never trained")
+
+    tuner = Tuner(lambda config: Silent(), {"width": 3}, config=tuning_config("best_valid_loss"))
+    with pytest.raises(TypeError, match="does not implement reported_metrics"):
+        tuner.fit(None, None, context(tmp_path, "custom"))
+    assert not ray.is_initialized()

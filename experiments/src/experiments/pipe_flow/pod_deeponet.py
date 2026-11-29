@@ -103,7 +103,7 @@ def main() -> None:
             Tuner(
                 make_trainer,
                 search_space(pod.n_components),
-                config=tuning_settings(args, context),
+                config=tuning_settings(args, context, tune_metric="best_valid_loss"),
                 dataset_factory=partial(tuning_data, args=args, normalizer=normalizer),
             ),
             None,

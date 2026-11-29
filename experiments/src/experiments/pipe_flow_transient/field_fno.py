@@ -15,7 +15,6 @@ from experiments.pipe_flow_transient.common import (
     PHYSICS_CONSTANT_NAMES,
     INPUT_CHANNELS,
     OUTPUT_CHANNELS,
-    METRIC,
     SEED,
     PDE_REGISTRY,
     MAX_TRAIN_TRAJECTORIES,
@@ -54,7 +53,7 @@ MODEL_ID = "transient_fno"
 def make_trainer(config, context, normalizer):
     loss = LpLoss(d=2, p=2, reduction="mean")
     return OperatorTrainer(lambda cfg: model_from_config(cfg, context.device), config,
-        loss_terms=[LossTerm("data_loss", lambda p,t,b: loss(p,t))], selection_metric="data_loss",
+        loss_terms=[LossTerm("data_loss", lambda p,t,b: loss(p,t))], checkpoint_metric="data_loss",
         metric_adapter=lambda p,t,b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
         checkpoint_metadata={"normalizer": normalizer.state_dict(), "input_channels": list(CONSTANT_NAMES),
                              "output_channels": list(FIELD_NAMES)})
@@ -68,7 +67,8 @@ def main():
             ),
         lambda config, context: make_trainer(config, context, normalizer), search_space(),
         lambda trainer, data, context: evaluate_fields(trainer, data, context,
-            labels=FIELD_NAMES, coordinate_names=("t", "r"), cases=args.plot_cases), selection_metric="data_loss")
+            labels=FIELD_NAMES, coordinate_names=("t", "r"), cases=args.plot_cases),
+        tune_metric="best_valid_data_loss")
 
 if __name__ == "__main__":
     main()

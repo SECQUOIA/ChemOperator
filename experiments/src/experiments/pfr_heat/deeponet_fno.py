@@ -280,6 +280,7 @@ def make_trainer(
         forward_adapter=forward,
         loss_terms=terms,
         metric_adapter=metric,
+        checkpoint_metric="relative_l2",
         checkpoint_metadata={
             "pfr_normalizer": pfr.state_dict(),
             "wall_normalizer": wall.state_dict(),
@@ -420,6 +421,7 @@ def main():
             lambda trainer, data, context: evaluate_run(
                 trainer, data, context, pfr, wall, args.plot_cases
             ),
+            tune_metric="best_valid_relative_l2",
         )
 
 

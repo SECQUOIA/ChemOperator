@@ -19,7 +19,6 @@ from experiments.pfr_heat.common import (
     PATHS,
     CHECKPOINT,
     SEED,
-    METRIC,
     PFR_INPUTS,
     PFR_OUTPUTS,
     WALL_CONDITIONS,
@@ -236,6 +235,7 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
         terms.append(LossTerm(name + "_loss", lambda p,t,b,n=name: b["physics_losses"][n], float(config[key]), physics=True))
     return OperatorTrainer(lambda cfg: model_from_config(cfg,pfr,wall,context.device), config,
         batch_adapter=adapt, forward_adapter=forward, loss_terms=terms, metric_adapter=metric,
+        checkpoint_metric="relative_l2",
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
@@ -295,6 +295,7 @@ def main():
             lambda trainer,data,context: evaluate_run(
                 trainer,data,context,pfr,wall,args.plot_cases
             ),
+            tune_metric="best_valid_relative_l2",
         )
 
 if __name__ == "__main__":

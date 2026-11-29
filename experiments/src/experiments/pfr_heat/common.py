@@ -14,7 +14,6 @@ PATHS = example_paths(__file__, dataset="pfr_heat")
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 SEED = 42
-METRIC = "best_valid_relative_l2"
 
 PFR_INPUTS = (
     "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",

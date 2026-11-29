@@ -106,6 +106,7 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
     context = run_operator(
         args, paths, spec(tmp_path), lambda split: (Reader(), TinyFields()),
         trainer_factory, {"learning_rate": tune.choice([1.0e-2])}, evaluate,
+        tune_metric="best_valid_relative_l2",
     )
 
     records = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
@@ -123,6 +124,8 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
     assert manifest["provenance"]["final_epochs_source"] == "2x_tune"
     best = store.read_best_config()
     assert (best["seed"], best["epochs"]) == (7, 4)
+    assert manifest["tuning_budget"]["tune_metric"] == "best_valid_relative_l2"
+    assert manifest["training_metadata"]["checkpoint_metric"] == "relative_l2"
     assert manifest["tuning_budget"]["time_budget_s"] is None
     assert manifest["tuning_budget"]["completed_trials"] == 1
     assert manifest["provenance"]["tuning_resources"] == {
@@ -254,8 +257,10 @@ def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_pa
                                  "--time-budget", "90")
     with pytest.raises(Captured) as captured:
         run_operator(args, paths, spec(tmp_path), lambda split: (Reader(), [0, 1, 2]),
-                     trainer_factory=None, search_space={"width": 1}, evaluator=None)
+                     trainer_factory=None, search_space={"width": 1}, evaluator=None,
+                     tune_metric="best_valid_data_loss")
     config = captured.value.args[0]
+    assert config.metric == "best_valid_data_loss"
     assert config.resources_per_trial == {"cpu": 3.0, "gpu": 0.5}
     assert (config.max_concurrent_trials, config.time_budget_s) == (2, 90.0)
     assert config.ray_runtime.num_cpus == 6
@@ -286,6 +291,7 @@ def test_tuning_records_its_time_budget_and_completed_trials(tmp_path: Path) -> 
                            trials, 12.5)
     manifest = runner.artifacts.read_manifest()
     assert manifest["tuning_budget"] == {
-        "samples": 1, "epochs": 2, "time_budget_s": 60.0, "completed_trials": 2,
+        "samples": 1, "epochs": 2, "tune_metric": "valid_relative_l2", "time_budget_s": 60.0,
+        "completed_trials": 2,
     }
     assert manifest["timings"]["tuning_seconds"] == 12.5

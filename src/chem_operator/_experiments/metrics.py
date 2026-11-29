@@ -6,7 +6,7 @@ import math
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from typing import Any, Iterator
+from typing import Any, ClassVar, Iterator
 
 import numpy as np
 import torch
@@ -64,6 +64,9 @@ class StreamingRegressionMetrics:
     ``relative_l2`` is the pooled norm ratio across all observations, rather
     than the mean per-case ratio returned by ``models.relative_l2_loss``.
     """
+
+    # The keys of compute(), known before any observation (trainers declare them).
+    NAMES: ClassVar[tuple[str, ...]] = ("rmse", "relative_l2", "max_absolute_error")
 
     count: int = 0
     squared_error: float = 0.0

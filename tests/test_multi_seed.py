@@ -231,6 +231,7 @@ def test_run_operator_passes_tune_seed_to_optuna(tmp_path: Path, monkeypatch) ->
         operator_workflow.run_operator(
             args, paths, spec(tmp_path), lambda split: (Raw(), TinyFields()),
             trainer_factory=None, search_space={}, evaluator=evaluate, seed=42,
+            tune_metric="best_valid_relative_l2",
         )
     assert captured.value.args[0].optuna_seed == 19
 

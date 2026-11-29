@@ -327,7 +327,10 @@ class _ScalarFields(Dataset):
         return {"x": value, "y": 2.0 * value}
 
 
-def _physics_trainer(*, physics_weight: float = 0.5, adapter_keyword: bool = True):
+def _physics_trainer(
+    *, physics_weight: float = 0.5, adapter_keyword: bool = True,
+    checkpoint_metric: str = "relative_l2",
+):
     """Tiny trainer that counts physics-term and residual calls per mode."""
     calls = {"term": [], "adapter": []}
 
@@ -367,6 +370,7 @@ def _physics_trainer(*, physics_weight: float = 0.5, adapter_keyword: bool = Tru
         batch_adapter=adapt,
         forward_adapter=forward,
         validation_requires_grad=True,
+        checkpoint_metric=checkpoint_metric,
     )
     return trainer, calls
 
@@ -435,9 +439,8 @@ def test_metric_needs_validation_physics(metric: str, weight: float, expected: b
     assert trainer.metric_needs_validation_physics(metric) is expected
 
 
-def test_selection_metric_on_physics_needs_validation_physics() -> None:
-    trainer, _ = _physics_trainer()
-    trainer.selection_metric = "pde_loss"
+def test_checkpoint_metric_on_physics_needs_validation_physics() -> None:
+    trainer, _ = _physics_trainer(checkpoint_metric="pde_loss")
     assert trainer.metric_needs_validation_physics("best_valid_relative_l2")
 
 

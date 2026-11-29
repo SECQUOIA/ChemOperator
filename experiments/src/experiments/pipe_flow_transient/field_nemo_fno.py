@@ -18,7 +18,6 @@ from experiments.pipe_flow_transient.common import (
     PHYSICS_CONSTANT_NAMES,
     INPUT_CHANNELS,
     OUTPUT_CHANNELS,
-    METRIC,
     SEED,
     PDE_REGISTRY,
     MAX_TRAIN_TRAJECTORIES,
@@ -244,6 +243,7 @@ def make_trainer(config, context, normalizer, *, pde_name, radial_spacing, varia
                     LossTerm("physics_loss", lambda p,t,b: b["physics_loss"], float(config["physics_weight"]), physics=True),
                     LossTerm("constraint_loss", lambda p,t,b: b["constraint_loss"], float(config["constraint_weight"]), physics=True)],
         metric_adapter=lambda p,t,b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
+        checkpoint_metric="relative_l2",
         checkpoint_metadata={"normalizer": normalizer.state_dict(), "pde_name": pde_name,
                              "radial_spacing": radial_spacing, "input_channels": list(MODEL_CONSTANT_NAMES),
                              "output_channels": list(FIELD_NAMES)},
@@ -289,6 +289,7 @@ def main():
                 coordinate_names=("t", "r"), cases=args.plot_cases,
                 extra_metrics=physics_metrics
             ),
+            tune_metric="best_valid_relative_l2",
         )
 
 if __name__ == "__main__":

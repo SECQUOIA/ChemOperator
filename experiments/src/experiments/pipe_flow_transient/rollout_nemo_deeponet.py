@@ -177,6 +177,7 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
             LossTerm("constraint_loss", lambda p, t, b: b["constraint_loss"], float(config["constraint_weight"]), physics=True),
         ],
         metric_adapter=lambda p, t, b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
+        checkpoint_metric="relative_l2",
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(), "n_radial": n_radial,
             "pde_name": pde_name, "radial_spacing": radial_spacing,
@@ -226,6 +227,7 @@ def main():
                 trainer, data, context, normalizer, args.data_dir, n_radial,
                 cases=args.plot_cases, max_cases=args.max_cases,
             ),
+            tune_metric="best_valid_relative_l2",
         )
 
 

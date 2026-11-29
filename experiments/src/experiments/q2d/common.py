@@ -39,7 +39,6 @@ PATHS = example_paths(__file__, dataset="q2d_cmr")
 
 PROBLEM_ID = "q2d_cmr"
 SEED = 42
-METRIC = "best_valid_loss"
 
 TUNE_SAMPLES = 15
 # Default for --tune-epochs; final training runs 2 x --tune-epochs unless --epochs is given.
@@ -442,7 +441,7 @@ def make_trainer(
         loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: relative_l2_loss(
             prediction, target, eps=RELATIVE_L2_EPS,
         ))],
-        selection_metric="data_loss",
+        checkpoint_metric="data_loss",
         metric_adapter=lambda prediction, target, batch: (
             physical(prediction),
             physical(target),
@@ -481,7 +480,7 @@ def run_model(
         ),
         search_space,
         evaluate_run,
-        selection_metric="data_loss",
+        tune_metric="best_valid_data_loss",
         after_run=partial(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
             geometry=geometry, shape=shape,
@@ -671,5 +670,5 @@ def run_deeponet(
     return run_operator(
         args, PATHS, experiment_spec(args, model_id), dataset_factory, trainer_factory,
         search_space, partial(evaluate_q2d_deeponet, cases=args.plot_cases),
-        seed=SEED, selection_metric="loss",
+        seed=SEED, tune_metric="best_valid_loss",
     )

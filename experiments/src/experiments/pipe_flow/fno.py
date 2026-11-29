@@ -193,7 +193,7 @@ def make_trainer(
             LossTerm("boundary_loss", boundary, weight, physics=True),
         ),
         metric_adapter=physical_metrics,
-        selection_metric="data_loss",
+        checkpoint_metric="data_loss",
         checkpoint_metadata={
             "normalizer": {
                 name: getattr(statistics, name).cpu()
@@ -243,7 +243,7 @@ def main() -> None:
                 },
             ),
             seed=SEED,
-            selection_metric="data_loss",
+            tune_metric="best_valid_data_loss",
         )
 
 

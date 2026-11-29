@@ -192,6 +192,7 @@ def main():
             lambda trainer, data, context: evaluate_run(
                 trainer, data, context, pfr, wall, args.plot_cases
             ),
+            tune_metric="best_valid_relative_l2",
         )
 
 

@@ -170,7 +170,7 @@ def make_trainer(
         lambda values: model_from_config(values, context.device, n_species),
         config,
         loss_terms=(LossTerm("data_loss", relative_l2),),
-        selection_metric="data_loss",
+        checkpoint_metric="data_loss",
         pin_memory=PIN_MEMORY,
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(),
@@ -251,7 +251,7 @@ def main() -> None:
             Tuner(
                 trial_trainer,
                 search_space(),
-                config=tuning_settings(args, context, metric="best_valid_data_loss"),
+                config=tuning_settings(args, context, tune_metric="best_valid_data_loss"),
                 dataset_factory=trial_data,
             ),
             None,

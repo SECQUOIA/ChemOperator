@@ -197,11 +197,14 @@ def experiment_spec(model_id: str, args: argparse.Namespace) -> ExperimentSpec:
 
 
 def tuning_settings(
-    args: argparse.Namespace, context: RunContext, *, metric: str = "best_valid_loss"
+    args: argparse.Namespace, context: RunContext, *, tune_metric: str
 ) -> TuningConfig:
-    """Tuning policy of the hand-built scripts here; resources come from the CLI flags."""
+    """Tuning policy of the hand-built scripts here; resources come from the CLI flags.
+
+    ``tune_metric`` is the reported key that trials are ranked on.
+    """
     return build_tuning_config(
-        metric=metric,
+        metric=tune_metric,
         samples=args.samples,
         epochs=args.tune_epochs,
         seed=context.seed,

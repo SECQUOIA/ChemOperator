@@ -140,6 +140,9 @@ def test_tuner_trial_trainers_skip_validation_physics(tmp_path: Path) -> None:
             del metric
             return False
 
+        def reported_metrics(self):
+            return frozenset({"best_valid_relative_l2"})
+
         def fit(self, _train, _validation, _context):
             self.reporter({
                 "epoch": 1,

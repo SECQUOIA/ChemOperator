@@ -210,7 +210,7 @@ def make_trainer(config, context, statistics):
         batch_adapter=adapt,forward_adapter=forward,validation_requires_grad=True,
         loss_terms=[LossTerm("data_loss",lambda p,t,b: torch.nn.functional.mse_loss(p,t)),
                     LossTerm("physics_loss",lambda p,t,b: b["physics_loss"],float(config.get("physics_weight",0)),physics=True)],
-        metric_adapter=lambda p,t,b: (physical(p),physical(t)),
+        metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="relative_l2",
         checkpoint_metadata={"normalizer": {name: getattr(statistics,name).cpu() for name in
                             ("branch_mean","branch_std","velocity_mean","velocity_std")},
                              "pde_name": "HagenPoiseuille", "branch_names": list(BRANCH_NAMES)})
@@ -263,6 +263,7 @@ def main() -> None:
             search_space(variant),
             lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
             seed=SEED,
+            tune_metric="best_valid_relative_l2",
         )
 
 
