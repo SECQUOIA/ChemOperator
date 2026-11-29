@@ -6,14 +6,14 @@ identity, trial readers, CLI overrides, and portable evaluation arrays.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 import time
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader, Dataset, Subset
 
 from .runner import ExperimentRunner, ExperimentSpec
 from .seeds import resolve_train_config, train_final
@@ -62,19 +62,85 @@ def operator_spec(args, paths, problem, model, fields, units, coordinates, *, ch
     )
 
 
+class CachedSplit(Dataset):
+    """Every sample of a dataset, computed once and kept in memory.
+
+    Indexing returns the stored samples as they are; ``DataLoader`` batching
+    copies them. Any other attribute is looked up on the source dataset, so
+    adapter methods such as ``denormalize_output`` keep working. Those methods
+    must not read the source's reader: :func:`reader_split` closes it once the
+    samples are stored.
+
+    Samples are computed with CPU as the default device, like the lazy reads
+    inside the trainers, so a library that changed the default device (DeepXDE
+    selects CUDA on import) cannot place the cache on a GPU.
+    """
+
+    def __init__(self, dataset):
+        self.source = dataset
+        with torch.device("cpu"):
+            self.samples = [dataset[index] for index in range(len(dataset))]
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, index):
+        return self.samples[index]
+
+    def __getattr__(self, name):
+        # Only reached when normal lookup fails; never forward dunders or the
+        # wrapper's own fields (unpickling looks some up before they exist).
+        if name.startswith("__") or name in ("source", "samples"):
+            raise AttributeError(name)
+        return getattr(self.source, name)
+
+
 @contextmanager
-def opened_datasets(factory, splits, maximum=None):
-    opened = []
+def reader_split(open_reader, wrap, *, cache=False):
+    """Open one split: a reader and the dataset that wraps it.
+
+    ``open_reader()`` returns the reader (anything with ``close()``, such as a
+    ``ChemOperatorDataset``), and ``wrap(reader)`` returns the dataset the model
+    sees. The reader is closed on exit, and also when ``wrap`` fails.
+
+    With ``cache=True`` the wrapped dataset is evaluated once over every sample
+    and the reader is closed before the split is yielded; the split is then a
+    :class:`CachedSplit`. Apply ``--max-cases`` in ``open_reader`` (the reader's
+    ``max_cases``), so only the selected cases are read and cached.
+    """
+    reader = open_reader()
+    reader_open = True
     try:
+        dataset = wrap(reader)
+        if cache:
+            dataset = CachedSplit(dataset)
+            reader_open = False
+            reader.close()
+        yield dataset
+    finally:
+        if reader_open:
+            reader.close()
+
+
+@contextmanager
+def opened_datasets(factory, splits):
+    """Open ``splits`` with ``factory(split) -> ContextManager[Dataset]``.
+
+    Every split opened is closed on exit, in reverse order. If a factory fails
+    partway, the splits already open are closed. If closing one split fails,
+    the others are still closed and the error is raised.
+    """
+    with ExitStack() as stack:
         datasets = []
         for split in splits:
-            raw, data = factory(split)
-            opened.append(raw)
-            datasets.append(Subset(data, range(min(len(data), maximum))) if maximum else data)
+            opened = factory(split)
+            if not isinstance(opened, AbstractContextManager):
+                raise TypeError(
+                    "A dataset factory must return a context manager that yields the split "
+                    f"(see reader_split); factory({split!r}) returned {type(opened).__name__}."
+                )
+            datasets.append(stack.enter_context(opened))
         yield tuple(datasets)
-    finally:
-        for raw in opened:
-            raw.close()
 
 
 def operator_ray_runtime(paths, *, cpus, gpus, runtime_env=None):
@@ -104,6 +170,11 @@ def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_spa
     picks the kept epoch within each training run. Test metrics come from
     ``evaluator`` and play no part in either.
 
+    ``dataset_factory(split)`` returns a context manager that yields the dataset for
+    ``"train"``, ``"valid"`` or ``"test"``; build it with :func:`reader_split`. The
+    factory applies ``--max-cases`` at its reader (``ChemOperatorDataset(max_cases=)``),
+    so the library never truncates a dataset and windows come only from selected cases.
+
     Tuning resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
     ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed to
     Ray unchanged (for example for a remote cluster).
@@ -111,12 +182,12 @@ def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_spa
     stages = WorkflowStages.from_namespace(args)
     context = run_context_from_namespace(args, problem=spec.problem_id, model=spec.model_id, seed=seed,
                                          provenance={"max_cases": args.max_cases})
-    with opened_datasets(dataset_factory, ("test",), args.max_cases) as (test,):
+    with opened_datasets(dataset_factory, ("test",)) as (test,):
         spec = replace(spec, selected_test_case_ids=range(min(args.plot_cases, len(test))))
     runner = ExperimentRunner(context, spec)
 
     def trial_data(_context):
-        return opened_datasets(dataset_factory, ("train", "valid"), args.max_cases)
+        return opened_datasets(dataset_factory, ("train", "valid"))
 
     def trial_trainer(config, *, context):
         return trainer_factory(config, context)
@@ -134,7 +205,7 @@ def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_spa
 
         def train_one(run_runner, run_context, run_config):
             trainer = trainer_factory(dict(run_config, seed=run_context.seed), run_context)
-            with opened_datasets(dataset_factory, ("train", "valid", "test"), args.max_cases) as data:
+            with opened_datasets(dataset_factory, ("train", "valid", "test")) as data:
                 result = run_runner.run(trainer, data[0], data[1], data[2],
                                         config=trainer.resolved_config(), evaluator=evaluator,
                                         tuning=tuning if run_runner is runner else None)

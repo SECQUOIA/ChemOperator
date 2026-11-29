@@ -69,12 +69,14 @@ from .workflow import (
 
 from .operator_workflow import (
     parse_operator_args, final_epochs, operator_spec, operator_ray_runtime, run_operator, evaluate_fields,
-    unwrap_dataset,
+    unwrap_dataset, reader_split, CachedSplit,
 )
 
 __all__ = [
     "parse_operator_args", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
     "unwrap_dataset",
+    "reader_split",
+    "CachedSplit",
     "ARTIFACT_SCHEMA_VERSION",
     "AggregateSeries",
     "ArtifactStore",

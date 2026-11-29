@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 import torch
-from torch.utils.data import Dataset, Subset
+from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import example_paths
 from chem_operator.models import (
@@ -30,6 +30,7 @@ from chem_operator.experiments import (
     evaluate_fields,
     operator_spec,
     parse_operator_args,
+    reader_split,
     resolve_data_cache,
     run_operator,
     unwrap_dataset,
@@ -125,8 +126,10 @@ class MeshFile:
         return self.n_z * self.n_r
 
 
-def raw_dataset(path: Path, *, preload: bool = False) -> ChemOperatorDataset:
-    """Open one complete steady Q2D field per HDF5 case."""
+def raw_dataset(
+    path: Path, *, preload: bool = False, max_cases: int | None = None,
+) -> ChemOperatorDataset:
+    """Open one complete steady Q2D field per HDF5 case (the first ``max_cases`` cases)."""
     field_names = FNOAdapter.required_field_names(
         INPUT_CHANNELS,
         OUTPUT_CHANNELS,
@@ -146,6 +149,7 @@ def raw_dataset(path: Path, *, preload: bool = False) -> ChemOperatorDataset:
         n_steps_input=1,
         dtype=torch.float32,
         preload=preload,
+        max_cases=max_cases,
     )
 
 
@@ -179,10 +183,10 @@ def _same_geometry(first: Sequence[float], second: Sequence[float]) -> bool:
 
 
 def fit_normalizer(
-    path: Path,
+    path: Path, max_cases: int | None = None,
 ) -> tuple[ZScoreNormalizer, tuple[float, float], tuple[int, int]]:
-    """Fit training-only statistics and discover the shared domain and mesh."""
-    dataset = raw_dataset(path)
+    """Fit statistics on the first ``max_cases`` training cases and discover the domain and mesh."""
+    dataset = raw_dataset(path, max_cases=max_cases)
     try:
         if len(dataset) == 0:
             raise RuntimeError("The training dataset contains no cases.")
@@ -215,16 +219,26 @@ def make_adapter(
     """Open a raw dataset and its normalized Q2D adapter on the training domain."""
     raw = raw_dataset(path, preload=preload)
     try:
-        current_geometry = _case_geometry(raw[0]["metadata"])
-        if not _same_geometry(current_geometry, geometry):
-            raise ValueError(
-                f"Dataset geometry {current_geometry} differs from training "
-                f"geometry {geometry}."
-            )
-        return raw, field_adapter(raw, normalizer, shape)
+        return raw, domain_adapter(raw, normalizer, geometry, shape)
     except BaseException:
         raw.close()
         raise
+
+
+def domain_adapter(
+    raw: ChemOperatorDataset,
+    normalizer: ZScoreNormalizer,
+    geometry: tuple[float, float],
+    shape: tuple[int, int] | None = None,
+) -> FNOAdapter:
+    """Check that a split shares the training domain and view it as normalized fields."""
+    current_geometry = _case_geometry(raw[0]["metadata"])
+    if not _same_geometry(current_geometry, geometry):
+        raise ValueError(
+            f"Dataset geometry {current_geometry} differs from training "
+            f"geometry {geometry}."
+        )
+    return field_adapter(raw, normalizer, shape)
 
 
 def checkpoint_metadata(
@@ -409,9 +423,7 @@ def parse_args(*, model_name: str = "FNO", benchmark: bool = True):
     if benchmark:
         parser.add_argument("--benchmark", action=argparse.BooleanOptionalAction, default=True,
                             help="Evaluate available mesh-sweep files and save cost and superresolution artifacts.")
-    args = parse_operator_args(PATHS, tune_epochs=TUNE_EPOCHS, samples=TUNE_SAMPLES, parser=parser)
-    resolve_data_cache(args, lambda split: raw_dataset(args.data_dir / f"{PROBLEM_ID}_{split}.h5"))
-    return args
+    return parse_operator_args(PATHS, tune_epochs=TUNE_EPOCHS, samples=TUNE_SAMPLES, parser=parser)
 
 ModelFactory = Callable[[Mapping[str, Any], torch.device], torch.nn.Module]
 
@@ -459,7 +471,17 @@ def run_model(
     ``after_run`` receives the trainer and result, plus the prepared data
     directory, normalizer, geometry, and training shape as keyword arguments.
     """
-    normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5")
+    normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5", args.max_cases)
+
+    def dataset_factory(split: str, cache: bool = False):
+        return reader_split(
+            lambda: raw_dataset(args.data_dir / f"{PROBLEM_ID}_{split}.h5",
+                                preload=cache, max_cases=args.max_cases),
+            lambda raw: domain_adapter(raw, normalizer, geometry, shape),
+            cache=cache,
+        )
+
+    resolve_data_cache(args, dataset_factory)
 
     def evaluate_run(trainer: OperatorTrainer, data: FNOAdapter, context: Any):
         return evaluate_fields(
@@ -471,10 +493,7 @@ def run_model(
         args,
         PATHS,
         experiment_spec(args, model_id),
-        lambda split: make_adapter(
-            args.data_dir / f"{PROBLEM_ID}_{split}.h5", normalizer, geometry, shape,
-            preload=getattr(args, "cache_data", False),
-        ),
+        partial(dataset_factory, cache=args.cache_data),
         lambda config, context: make_trainer(
             model_factory, config, context, normalizer, geometry, shape
         ),
@@ -489,7 +508,12 @@ def run_model(
 
 
 class Q2DDeepONetAdapter(Dataset):
-    """View Q2D fields as scalar branches and a shared Cartesian trunk."""
+    """View Q2D fields as scalar branches and a shared Cartesian trunk.
+
+    Every case is checked against the training geometry and grid when the
+    adapter is built. Each case's own coordinates are kept, so evaluation can
+    restore field layouts without reading the HDF5 file again.
+    """
 
     format = "cartesian_product"
 
@@ -498,7 +522,6 @@ class Q2DDeepONetAdapter(Dataset):
         dataset: FNOAdapter,
         geometry: tuple[float, float],
         coordinates: tuple[torch.Tensor, torch.Tensor],
-        max_cases: int | None = None,
     ) -> None:
         if any(channel.source not in {"parameter", "constant"}
                for channel in dataset.input_channels):
@@ -507,12 +530,13 @@ class Q2DDeepONetAdapter(Dataset):
         self.coordinates = tuple(value.detach().cpu().clone() for value in coordinates)
         self.shape = tuple(len(value) for value in self.coordinates)
         self.labels = tuple(channel.label for channel in dataset.output_channels)
-        self.count = len(dataset) if max_cases is None else min(max_cases, len(dataset))
+        self.count = len(dataset)
         if self.count < 1:
             raise ValueError("Q2D DeepONet requires at least one selected case.")
         self.trunk = torch.stack(
             torch.meshgrid(*self.coordinates, indexing="ij"), dim=-1,
         ).reshape(-1, 2)
+        self.case_coordinates = []
         for index in range(self.count):
             physical = dataset.physical_item(index)
             if not _same_geometry(_case_geometry(physical["metadata"]), geometry):
@@ -525,6 +549,7 @@ class Q2DDeepONetAdapter(Dataset):
                     raise ValueError(
                         f"Q2D case {index} differs from the training coordinate grid ({axis})."
                     )
+            self.case_coordinates.append({axis: physical[axis] for axis in COORDINATE_NAMES})
 
     def __len__(self) -> int:
         return self.count
@@ -547,25 +572,27 @@ class Q2DDeepONetAdapter(Dataset):
             *values.shape[:-2], len(self.labels), *self.shape,
         )
 
+    def denormalize_output(self, output: torch.Tensor) -> torch.Tensor:
+        """Convert channel-first normalized fields to physical units."""
+        return self.dataset.denormalize_output(output)
 
-def _deeponet_split(
+
+def deeponet_split(
     path: Path,
     normalizer: ZScoreNormalizer,
     geometry: tuple[float, float],
     coordinates: tuple[torch.Tensor, torch.Tensor],
-    max_cases: int | None,
-    preload: bool = False,
-) -> tuple[ChemOperatorDataset, Q2DDeepONetAdapter]:
-    """Open one split, validating only the selected cases."""
+    *,
+    max_cases: int | None = None,
+    cache: bool = False,
+):
+    """Open one split's first ``max_cases`` cases as a DeepONet dataset (a context manager)."""
     shape = tuple(len(value) for value in coordinates)
-    raw = raw_dataset(path, preload=preload)
-    try:
-        return raw, Q2DDeepONetAdapter(
-            field_adapter(raw, normalizer, shape), geometry, coordinates, max_cases,
-        )
-    except BaseException:
-        raw.close()
-        raise
+    return reader_split(
+        lambda: raw_dataset(path, preload=cache, max_cases=max_cases),
+        lambda raw: Q2DDeepONetAdapter(field_adapter(raw, normalizer, shape), geometry, coordinates),
+        cache=cache,
+    )
 
 
 @contextmanager
@@ -579,23 +606,21 @@ def deeponet_data(
 ) -> Iterator[tuple[Q2DDeepONetAdapter, ...]]:
     """Open and validate selected cases, closing every HDF5 handle on exit."""
     with ExitStack() as stack:
-        datasets = []
-        for split in splits:
-            raw, data = _deeponet_split(
+        yield tuple(
+            stack.enter_context(deeponet_split(
                 Path(data_dir) / f"{PROBLEM_ID}_{split}.h5",
-                normalizer, geometry, coordinates, max_cases,
-            )
-            stack.callback(raw.close)
-            datasets.append(data)
-        yield tuple(datasets)
+                normalizer, geometry, coordinates, max_cases=max_cases,
+            ))
+            for split in splits
+        )
 
 
 def prepare_deeponet_data(
-    data_dir: Path,
+    data_dir: Path, max_cases: int | None = None,
 ) -> tuple[ZScoreNormalizer, tuple[float, float], tuple[torch.Tensor, torch.Tensor]]:
-    """Fit training-only statistics and discover the physical training grid."""
+    """Fit statistics on the first ``max_cases`` training cases and discover the training grid."""
     path = Path(data_dir) / f"{PROBLEM_ID}_train.h5"
-    normalizer, geometry, shape = fit_normalizer(path)
+    normalizer, geometry, shape = fit_normalizer(path, max_cases)
     raw, dataset = make_adapter(path, normalizer, geometry, shape)
     try:
         sample = dataset[0]
@@ -618,18 +643,39 @@ def deeponet_search_space() -> dict[str, Any]:
     }
 
 
+class _DeepONetFields(Dataset):
+    """Present DeepONet samples in the channel-first layout of :func:`evaluate_fields`."""
+
+    def __init__(self, data: Dataset, adapter: Q2DDeepONetAdapter) -> None:
+        self.data = data
+        self.adapter = adapter
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return {"y": self.adapter.field_output(self.data[index]["target"]),
+                **self.adapter.case_coordinates[index]}
+
+    def denormalize_output(self, output: torch.Tensor) -> torch.Tensor:
+        return self.adapter.denormalize_output(output)
+
+
 def evaluate_q2d_deeponet(
     trainer: DeepONetTrainer,
-    data: Q2DDeepONetAdapter | Subset,
+    data: Q2DDeepONetAdapter,
     context: RunContext,
     *,
     cases: int,
 ) -> EvaluationOutcome:
-    """Score physical fields with the shared evaluator and Q2D plot layout."""
+    """Score physical fields with the shared evaluator and Q2D plot layout.
+
+    References come from ``data``'s own samples, so a cached split's closed
+    reader is never read again.
+    """
     adapter = unwrap_dataset(data)
-    indices = list(data.indices) if isinstance(data, Subset) else list(range(len(data)))
     return evaluate_fields(
-        trainer, Subset(adapter.dataset, indices), context,
+        trainer, _DeepONetFields(data, adapter), context,
         labels=adapter.labels, coordinate_names=COORDINATE_NAMES, cases=cases,
         batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
         predict=lambda trained, _, run_context: adapter.field_output(
@@ -652,11 +698,13 @@ def run_deeponet(
     shape = tuple(len(value) for value in coordinates)
     metadata = checkpoint_metadata(normalizer, geometry, shape, coordinates=coordinates)
 
-    def dataset_factory(split: str):
-        return _deeponet_split(
-            args.data_dir / f"{PROBLEM_ID}_{split}.h5",
-            normalizer, geometry, coordinates, args.max_cases, getattr(args, "cache_data", False),
+    def dataset_factory(split: str, cache: bool = False):
+        return deeponet_split(
+            args.data_dir / f"{PROBLEM_ID}_{split}.h5", normalizer, geometry, coordinates,
+            max_cases=args.max_cases, cache=cache,
         )
+
+    resolve_data_cache(args, dataset_factory)
 
     def trainer_factory(config: Mapping[str, Any], context: RunContext) -> DeepONetTrainer:
         config = dict(config, loss="relative_l2")
@@ -668,7 +716,8 @@ def run_deeponet(
         )
 
     return run_operator(
-        args, PATHS, experiment_spec(args, model_id), dataset_factory, trainer_factory,
+        args, PATHS, experiment_spec(args, model_id), partial(dataset_factory, cache=args.cache_data),
+        trainer_factory,
         search_space, partial(evaluate_q2d_deeponet, cases=args.plot_cases),
         seed=SEED, tune_metric="best_valid_loss",
     )

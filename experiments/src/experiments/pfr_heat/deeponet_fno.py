@@ -33,10 +33,9 @@ from experiments.pfr_heat.common import (
     WALL_GAS,
     WALL_OUTPUTS,
     experiment_spec,
-    fit_normalizers,
-    make_adapter,
+    fit_training_normalizers,
     parse_args,
-    raw_dataset,
+    split_factory,
 )
 from experiments.pfr_heat.fno import (
     InformerCache,
@@ -401,11 +400,8 @@ def parse_cli_args():
 def main():
     """Tune, train, and evaluate a canonical hybrid experiment run."""
     args = parse_cli_args()
-    raw = raw_dataset(args.data_dir, "train")
-    try:
-        pfr, wall, shape = fit_normalizers(raw)
-    finally:
-        raw.close()
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
+    dataset_factory = split_factory(args, pfr, wall, shape)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
@@ -413,7 +409,7 @@ def main():
             args,
             PATHS,
             experiment_spec(args, model_id),
-            lambda split: make_adapter(args.data_dir, split, pfr, wall, shape, preload=getattr(args, "cache_data", False)),
+            dataset_factory,
             lambda config, context, selected=variant: make_trainer(
                 config, context, pfr, wall, shape, variant=selected
             ),

@@ -20,12 +20,12 @@ from experiments.pipe_flow_transient.common import (
     OUTPUT_CHANNELS,
     SEED,
     PDE_REGISTRY,
-    MAX_TRAIN_TRAJECTORIES,
     CONSTANT_NAMES,
     PhysicsFNOAdapter,
     raw_dataset,
     dataset_pde_name,
-    make_adapter,
+    field_split_factory,
+    open_field_split,
     fit_normalizer,
     adapter_radial_spacing,
     training_pde_name,
@@ -265,20 +265,16 @@ def parse_cli_args():
 
 def main():
     args = parse_cli_args()
-    normalizer = fit_normalizer(args.data_dir)
-    raw, data = make_adapter(args.data_dir, "train", normalizer, args.max_cases)
-    try:
-        pde_name, spacing = dataset_pde_name(raw, args.max_cases), adapter_radial_spacing(data)
-    finally:
-        raw.close()
+    normalizer = fit_normalizer(args.data_dir, args.max_cases)
+    with open_field_split(args.data_dir, "train", normalizer, max_cases=args.max_cases) as data:
+        pde_name, spacing = dataset_pde_name(data.dataset), adapter_radial_spacing(data)
+    dataset_factory = field_split_factory(args, normalizer)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
         run_operator(
             args, PATHS, experiment_spec(args, model_id),
-            lambda split: make_adapter(
-                args.data_dir, split, normalizer, args.max_cases, preload=getattr(args, "cache_data", False)
-            ),
+            dataset_factory,
             lambda config, context, selected=variant: make_trainer(
                 config, context, normalizer, pde_name=pde_name,
                 radial_spacing=spacing, variant=selected

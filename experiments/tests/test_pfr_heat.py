@@ -236,10 +236,6 @@ def test_trainers_skip_validation_residuals_when_told(monkeypatch, variant) -> N
 def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) -> None:
     """Each PFR-heat runner launches independent, explicitly named variants."""
 
-    class Raw:
-        def close(self):
-            return None
-
     class Normalizer:
         pass
 
@@ -258,12 +254,14 @@ def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) ->
             variant="both", data_dir=tmp_path, plot_cases=2, max_cases=None
         )
         monkeypatch.setattr(module, "parse_cli_args", lambda: args)
-        monkeypatch.setattr(module, "raw_dataset", lambda *args: Raw())
+        fitted = []
         monkeypatch.setattr(
             module,
-            "fit_normalizers",
-            lambda raw: (Normalizer(), Normalizer(), (9, 7)),
+            "fit_training_normalizers",
+            lambda data_dir, max_cases: fitted.append(max_cases) or (Normalizer(), Normalizer(), (9, 7)),
         )
+        factories = []
+        monkeypatch.setattr(module, "split_factory", lambda *args: factories.append(args) or object())
         monkeypatch.setattr(
             module,
             "experiment_spec",
@@ -281,6 +279,8 @@ def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) ->
         module.main()
 
         assert tuple(model_id for model_id, _ in calls) == model_ids
+        # Normalizers fit on the selected cases; one split factory serves both variants.
+        assert fitted == [None] and len(factories) == 1
         assert all(
             calls[0][1][key] == 0.0 for key in FNO_SCRIPT.PHYSICS_WEIGHT_KEYS
         )

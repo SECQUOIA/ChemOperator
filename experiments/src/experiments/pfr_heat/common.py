@@ -3,13 +3,14 @@
 from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Any
 import torch
 from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import example_paths
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import parse_operator_args, operator_spec, resolve_data_cache
+from chem_operator.experiments import parse_operator_args, operator_spec, reader_split, resolve_data_cache
 PATHS = example_paths(__file__, dataset="pfr_heat")
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
@@ -42,14 +43,16 @@ HISTORY_KEYS = (
     "valid_gas_loss", "valid_solid_loss", "valid_bc_loss",
 )
 
-def raw_dataset(data_dir: Path, split: str, *, preload: bool = False) -> ChemOperatorDataset:
+def raw_dataset(
+    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None,
+) -> ChemOperatorDataset:
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
         task="field_map", coordinate_name="z",
         input_fields=("F", "T_gas", "T_solid"),
         output_fields=("F", "T_gas", "T_solid"),
         constant_inputs=PHYSICS_CONSTANTS, n_steps_input=1,
-        dtype=torch.float32, preload=preload,
+        dtype=torch.float32, preload=preload, max_cases=max_cases,
     )
 
 
@@ -229,9 +232,35 @@ class CoupledPFRHeatDataset(Dataset):
         }
 
 
-def make_adapter(data_dir, split, pfr_normalizer, wall_normalizer, shape, *, preload=False):
-    raw = raw_dataset(Path(data_dir), split, preload=preload)
-    return raw, CoupledPFRHeatDataset(raw, pfr_normalizer, wall_normalizer, shape)
+def fit_training_normalizers(
+    data_dir: Path, max_cases: int | None = None,
+) -> tuple[ZScoreNormalizer, ZScoreNormalizer, tuple[int, int]]:
+    """Fit both normalizers on the first ``max_cases`` training cases."""
+    raw = raw_dataset(Path(data_dir), "train", max_cases=max_cases)
+    try:
+        return fit_normalizers(raw)
+    finally:
+        raw.close()
+
+
+def open_split(data_dir, split, pfr_normalizer, wall_normalizer, shape, *,
+               max_cases=None, cache=False):
+    """Open one split's first ``max_cases`` cases as a coupled dataset (a context manager)."""
+    return reader_split(
+        lambda: raw_dataset(Path(data_dir), split, preload=cache, max_cases=max_cases),
+        lambda raw: CoupledPFRHeatDataset(raw, pfr_normalizer, wall_normalizer, shape),
+        cache=cache,
+    )
+
+
+def split_factory(args, pfr_normalizer, wall_normalizer, shape):
+    """Resolve ``--data-cache`` from the uncached splits and return the run's split factory."""
+    def factory(split, cache=False):
+        return open_split(args.data_dir, split, pfr_normalizer, wall_normalizer, shape,
+                          max_cases=args.max_cases, cache=cache)
+
+    resolve_data_cache(args, factory)
+    return partial(factory, cache=args.cache_data)
 
 
 def experiment_spec(args, model_id):
@@ -246,5 +275,4 @@ def parse_args(parser=None):
         samples=TUNE_SAMPLES,
         parser=parser,
     )
-    resolve_data_cache(args, lambda split: raw_dataset(args.data_dir, split))
     return args

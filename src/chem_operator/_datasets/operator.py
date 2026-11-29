@@ -87,6 +87,11 @@ class ChemOperatorDataset(
         identical to the lazy path; use it when many small windows are drawn
         from each case or many epochs are run, and the split fits in RAM.
         :meth:`estimated_cache_nbytes` reports the expected memory.
+    max_cases:
+        If given, keep only the first ``max_cases`` cases, in sorted case-name
+        order, before any windows are built. Every sample then comes from a
+        selected case, so a windowed task yields the windows of those cases
+        only. The other cases are never read.
     """
 
     _NUMERIC_KINDS = frozenset("biuf")
@@ -122,6 +127,7 @@ class ChemOperatorDataset(
         full_trajectory_mode: bool = False,
         dtype: torch.dtype | str | np.dtype | type | None = None,
         preload: bool = False,
+        max_cases: int | None = None,
     ):
         super().__init__()
 
@@ -133,6 +139,9 @@ class ChemOperatorDataset(
             )
         if prediction_horizon is not None and prediction_horizon < 0:
             raise ValueError("prediction_horizon must be non-negative.")
+        if max_cases is not None and (isinstance(max_cases, bool) or int(max_cases) != max_cases
+                                      or max_cases < 1):
+            raise ValueError("max_cases must be a positive integer.")
 
         self.path = Path(path)
         self.task = task
@@ -142,6 +151,7 @@ class ChemOperatorDataset(
         self.index_stride = index_stride
         self.prediction_horizon = prediction_horizon
         self.full_trajectory_mode = full_trajectory_mode
+        self.max_cases = None if max_cases is None else int(max_cases)
         self.dtype = self._resolve_dtype(dtype)
 
         if not self.path.is_file():

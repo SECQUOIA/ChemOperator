@@ -25,6 +25,7 @@ from chem_operator.experiments import (
     TuningConfig,
     build_tuning_config,
     parse_operator_args,
+    reader_split,
     run_context_from_namespace,
     run_operator,
     tuning_resources,
@@ -104,7 +105,7 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
     ])
     args = parse_operator_args(paths, tune_epochs=5, samples=3)
     context = run_operator(
-        args, paths, spec(tmp_path), lambda split: (Reader(), TinyFields()),
+        args, paths, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: TinyFields()),
         trainer_factory, {"learning_rate": tune.choice([1.0e-2])}, evaluate,
         tune_metric="best_valid_relative_l2",
     )
@@ -256,7 +257,7 @@ def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_pa
                                  "--gpus-per-trial", "0.5", "--concurrent-trials", "2",
                                  "--time-budget", "90")
     with pytest.raises(Captured) as captured:
-        run_operator(args, paths, spec(tmp_path), lambda split: (Reader(), [0, 1, 2]),
+        run_operator(args, paths, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: [0, 1, 2]),
                      trainer_factory=None, search_space={"width": 1}, evaluator=None,
                      tune_metric="best_valid_data_loss")
     config = captured.value.args[0]

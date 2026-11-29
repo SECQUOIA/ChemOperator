@@ -1,6 +1,7 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
+from functools import partial
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -10,14 +11,14 @@ import torch
 from ray import tune
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Dataset
 from chem_operator.models import DeepONetTrainingConfig
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import example_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
-from chem_operator.experiments import OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, operator_spec, resolve_data_cache, run_operator
+from chem_operator.experiments import OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, operator_spec, reader_split, resolve_data_cache, run_operator
 PATHS = example_paths(__file__, dataset="pipe_flow_transient")
 
 FIELD_NAMES = ("velocity",)
@@ -47,7 +48,6 @@ PDE_REGISTRY: dict[str, type[PDE]] = {
 }
 
 
-MAX_TRAIN_TRAJECTORIES = None
 CONSTANT_NAMES = MODEL_CONSTANT_NAMES
 ROLLOUT_CONSTANT_NAMES = PHYSICS_CONSTANT_NAMES
 # Custom datasets may vary pipe length, which determines the forcing.
@@ -100,8 +100,10 @@ class PhysicsFNOAdapter(FNOAdapter):
         }
 
 
-def raw_dataset(data_dir: Path, split: str, *, preload: bool = False) -> ChemOperatorDataset:
-    """Open one complete generated transient trajectory per HDF5 case."""
+def raw_dataset(
+    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None,
+) -> ChemOperatorDataset:
+    """Open one complete transient trajectory per case (the first ``max_cases`` cases)."""
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
         task="operator_cartesian",
@@ -113,6 +115,7 @@ def raw_dataset(data_dir: Path, split: str, *, preload: bool = False) -> ChemOpe
         n_steps_output=1,
         dtype=torch.float32,
         preload=preload,
+        max_cases=max_cases,
     )
 
 
@@ -147,40 +150,48 @@ def dataset_pde_name(
     return name
 
 
-def make_adapter(
-    data_dir: Path,
-    split: str,
-    normalizer: ZScoreNormalizer,
-    maximum: int | None,
-    *,
-    preload: bool = False,
-) -> tuple[ChemOperatorDataset, PhysicsFNOAdapter]:
-    """Return an open raw split and its physics-aware FNO adapter."""
-    dataset = raw_dataset(data_dir, split, preload=preload)
-    adapter = PhysicsFNOAdapter(
+def field_adapter(dataset: ChemOperatorDataset, normalizer: ZScoreNormalizer) -> PhysicsFNOAdapter:
+    """View an open raw split as physics-aware FNO samples."""
+    return PhysicsFNOAdapter(
         dataset,
         normalizer,
         input_channels=INPUT_CHANNELS,
         output_channels=OUTPUT_CHANNELS,
         coordinate_names=("t", "r"),
-        max_trajectories=maximum,
     )
-    return dataset, adapter
 
 
-def fit_normalizer(data_dir: Path) -> ZScoreNormalizer:
-    """Fit preprocessing statistics using only the training subset."""
-    dataset = raw_dataset(data_dir, "train")
-    count = len(dataset)
-    if MAX_TRAIN_TRAJECTORIES is not None:
-        count = min(count, MAX_TRAIN_TRAJECTORIES)
+def open_field_split(
+    data_dir: Path,
+    split: str,
+    normalizer: ZScoreNormalizer,
+    *,
+    max_cases: int | None = None,
+    cache: bool = False,
+):
+    """Open one split's first ``max_cases`` trajectories as FNO samples (a context manager)."""
+    return reader_split(
+        lambda: raw_dataset(data_dir, split, preload=cache, max_cases=max_cases),
+        lambda raw: field_adapter(raw, normalizer),
+        cache=cache,
+    )
+
+
+def field_split_factory(args, normalizer: ZScoreNormalizer):
+    """Resolve ``--data-cache`` from the uncached field splits and return the run's split factory."""
+    def factory(split, cache=False):
+        return open_field_split(args.data_dir, split, normalizer, max_cases=args.max_cases, cache=cache)
+
+    resolve_data_cache(args, factory)
+    return partial(factory, cache=args.cache_data)
+
+
+def fit_normalizer(data_dir: Path, max_cases: int | None = None) -> ZScoreNormalizer:
+    """Fit preprocessing statistics on the first ``max_cases`` training trajectories."""
+    dataset = raw_dataset(data_dir, "train", max_cases=max_cases)
     try:
         dataset_pde_name(dataset, 1)
-        return fit_fno_zscore_normalizer(
-            Subset(dataset, range(count)),
-            INPUT_CHANNELS,
-            OUTPUT_CHANNELS,
-        )
+        return fit_fno_zscore_normalizer(dataset, INPUT_CHANNELS, OUTPUT_CHANNELS)
     finally:
         dataset.close()
 
@@ -220,24 +231,23 @@ def experiment_spec(args, model_id):
                          FIELD_NAMES, {"velocity": "m/s"}, ("t", "r"))
 
 def parse_args(*, parser=None):
-    args = parse_operator_args(
+    return parse_operator_args(
         PATHS,
         tune_epochs=TUNE_EPOCHS,
         samples=NUM_SAMPLES,
         parser=parser,
     )
-    # Field and rollout datasets hold the same per-case arrays.
-    resolve_data_cache(args, lambda split: raw_dataset(args.data_dir, split))
-    return args
 
 
 def rollout_raw_dataset(
-    data_dir: Path, split: str, *, full_trajectory: bool = False, preload: bool = False
+    data_dir: Path, split: str, *, full_trajectory: bool = False, preload: bool = False,
+    max_cases: int | None = None,
 ) -> ChemOperatorDataset:
     """Read adjacent profile pairs or full trajectories for rollout scoring.
 
     Each case yields many one-step pairs, so ``preload`` avoids re-reading a
-    case once per pair; full trajectories are one sample per case.
+    case once per pair; full trajectories are one sample per case. Only the
+    first ``max_cases`` trajectories are read, so the pairs all come from them.
     """
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
@@ -250,6 +260,7 @@ def rollout_raw_dataset(
         n_steps_output=1,
         dtype=torch.float32,
         preload=preload,
+        max_cases=max_cases,
     )
 
 
@@ -316,9 +327,9 @@ class RolloutAdapter(Dataset):
         }
 
 
-def fit_rollout_normalizer(data_dir: Path) -> ZScoreNormalizer:
-    """Fit branch and target normalization on training trajectories only."""
-    dataset = rollout_raw_dataset(data_dir, "train", full_trajectory=True)
+def fit_rollout_normalizer(data_dir: Path, max_cases: int | None = None) -> ZScoreNormalizer:
+    """Fit branch and target normalization on the first ``max_cases`` training trajectories."""
+    dataset = rollout_raw_dataset(data_dir, "train", full_trajectory=True, max_cases=max_cases)
     try:
         dataset_pde_name(dataset)
         return fit_zscore_normalizer(dataset, FIELD_NAMES, BRANCH_CONSTANT_NAMES)
@@ -326,11 +337,24 @@ def fit_rollout_normalizer(data_dir: Path) -> ZScoreNormalizer:
         dataset.close()
 
 
-def make_rollout_adapter(data_dir: Path, split: str, normalizer: ZScoreNormalizer,
-                         n_radial: int, *, preload: bool = False
-                         ) -> tuple[ChemOperatorDataset, RolloutAdapter]:
-    dataset = rollout_raw_dataset(data_dir, split, preload=preload)
-    return dataset, RolloutAdapter(dataset, normalizer, n_radial)
+def open_rollout_split(data_dir: Path, split: str, normalizer: ZScoreNormalizer, n_radial: int,
+                       *, max_cases: int | None = None, cache: bool = False):
+    """Open the one-step pairs of a split's first ``max_cases`` trajectories (a context manager)."""
+    return reader_split(
+        lambda: rollout_raw_dataset(data_dir, split, preload=cache, max_cases=max_cases),
+        lambda raw: RolloutAdapter(raw, normalizer, n_radial),
+        cache=cache,
+    )
+
+
+def rollout_split_factory(args, normalizer: ZScoreNormalizer, n_radial: int):
+    """Resolve ``--data-cache`` from the uncached rollout splits and return the run's split factory."""
+    def factory(split, cache=False):
+        return open_rollout_split(args.data_dir, split, normalizer, n_radial,
+                                  max_cases=args.max_cases, cache=cache)
+
+    resolve_data_cache(args, factory)
+    return partial(factory, cache=args.cache_data)
 
 
 def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
@@ -349,11 +373,10 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
             reference = normalizer.denormalize(batch["y"], "velocity")
             one_step.update(predicted, reference)
 
-        raw = rollout_raw_dataset(data_dir, "test", full_trajectory=True)
+        raw = rollout_raw_dataset(data_dir, "test", full_trajectory=True, max_cases=max_cases)
         adapter = RolloutAdapter(raw, normalizer, n_radial)
         try:
-            count = len(raw) if max_cases is None else min(len(raw), max_cases)
-            for case_index in range(count):
+            for case_index in range(len(raw)):
                 sample = raw[case_index]
                 constants = rollout_constants(sample)
                 r = sample["output_coordinates"]["r"]
@@ -490,8 +513,8 @@ def rollout_search_space() -> dict[str, Any]:
 def prepare_rollout_run():
     """Parse common CLI options and fit training-only preprocessing."""
     args = parse_args()
-    normalizer = fit_rollout_normalizer(args.data_dir)
-    raw = rollout_raw_dataset(args.data_dir, "train")
+    normalizer = fit_rollout_normalizer(args.data_dir, args.max_cases)
+    raw = rollout_raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
     try:
         n_radial = int(raw[0]["input_fields"]["velocity"].shape[-1])
     finally:
@@ -500,8 +523,13 @@ def prepare_rollout_run():
 
 
 def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
-                           model_id: str, trainer_factory, search_space) -> None:
-    """Run the common tuning, training, and rollout evaluation workflow."""
+                           model_id: str, trainer_factory, search_space, *,
+                           dataset_factory=None) -> None:
+    """Run the common tuning, training, and rollout evaluation workflow.
+
+    ``dataset_factory`` defaults to :func:`rollout_split_factory`, which resolves
+    ``--data-cache``; pass one when the cache was already resolved.
+    """
     from dataclasses import replace
 
     spec = replace(
@@ -510,9 +538,7 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
     )
     run_operator(
         args, PATHS, spec,
-        lambda split: make_rollout_adapter(
-            args.data_dir, split, normalizer, n_radial, preload=getattr(args, "cache_data", False)
-        ),
+        dataset_factory or rollout_split_factory(args, normalizer, n_radial),
         trainer_factory,
         search_space,
         lambda trainer, data, context: evaluate_rollout_run(

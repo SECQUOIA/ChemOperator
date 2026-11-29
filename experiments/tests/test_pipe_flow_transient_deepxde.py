@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -23,7 +24,7 @@ from experiments.pipe_flow_transient.common import (
     experiment_spec,
     evaluate_rollout_run,
     fit_rollout_normalizer,
-    make_rollout_adapter,
+    open_rollout_split,
 )
 from experiments.pipe_flow_transient.rollout_deeponet import (
     RolloutDeepXDE,
@@ -69,10 +70,9 @@ def config(pod=False):
 
 def test_shared_rollout_inputs_and_cartesian_grid(data_dir):
     normalizer = fit_rollout_normalizer(data_dir)
-    raw, data = make_rollout_adapter(data_dir, "train", normalizer, 8)
-    try:
+    with open_rollout_split(data_dir, "train", normalizer, 8) as data:
         sample = data[0]
-        assert raw.task == "rollout"
+        assert data.dataset.task == "rollout"
         assert sample["branch"].shape == (15,)
         assert sample["x"].shape == sample["y"].shape == (8,)
         torch.testing.assert_close(sample["target"], sample["y"])
@@ -83,8 +83,6 @@ def test_shared_rollout_inputs_and_cartesian_grid(data_dir):
         shifted[1, 1] += 0.01
         with pytest.raises(ValueError, match="shared radial grid"):
             model(batch["branch"], shifted)
-    finally:
-        raw.close()
 
 
 @pytest.mark.parametrize("kind", ("direct", "pod"))
@@ -94,9 +92,10 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path, kind):
     if pod is not None:
         assert pod.output_shape == (8,)
         assert pod.basis.shape[0] == 8
-    train_raw, train = make_rollout_adapter(data_dir, "train", normalizer, 8)
-    valid_raw, valid = make_rollout_adapter(data_dir, "valid", normalizer, 8)
-    test_raw, test = make_rollout_adapter(data_dir, "test", normalizer, 8)
+    splits = ExitStack()
+    train = splits.enter_context(open_rollout_split(data_dir, "train", normalizer, 8))
+    valid = splits.enter_context(open_rollout_split(data_dir, "valid", normalizer, 8))
+    test = splits.enter_context(open_rollout_split(data_dir, "test", normalizer, 8))
     model_id = "pod_deeponet" if kind == "pod" else "deeponet"
     context = RunContext.create(
         tmp_path, problem="pipe_flow_transient", model=model_id,
@@ -136,9 +135,7 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path, kind):
         )
         assert plotted.is_file()
     finally:
-        train_raw.close()
-        valid_raw.close()
-        test_raw.close()
+        splits.close()
 
 
 def test_canonical_runs_compare_in_operator_plot(data_dir, tmp_path):
@@ -149,9 +146,10 @@ def test_canonical_runs_compare_in_operator_plot(data_dir, tmp_path):
         data_dir=data_dir, plot_cases=1, max_cases=1, samples=1, tune_epochs=1
     )
     for model_id, basis in (("deeponet", None), ("pod_deeponet", pod)):
-        train_raw, train = make_rollout_adapter(data_dir, "train", normalizer, 8)
-        valid_raw, valid = make_rollout_adapter(data_dir, "valid", normalizer, 8)
-        test_raw, test = make_rollout_adapter(data_dir, "test", normalizer, 8)
+        splits = ExitStack()
+        train = splits.enter_context(open_rollout_split(data_dir, "train", normalizer, 8))
+        valid = splits.enter_context(open_rollout_split(data_dir, "valid", normalizer, 8))
+        test = splits.enter_context(open_rollout_split(data_dir, "test", normalizer, 8))
         try:
             context = RunContext.create(
                 tmp_path, problem="pipe_flow_transient", model=model_id,
@@ -174,9 +172,7 @@ def test_canonical_runs_compare_in_operator_plot(data_dir, tmp_path):
             )
             run_paths.append(context.paths.run_dir)
         finally:
-            train_raw.close()
-            valid_raw.close()
-            test_raw.close()
+            splits.close()
     saved = plot_operator_runs(run_paths, tmp_path / "comparison_plots", cases=1)
     assert any(path.name == "comparison.png" for path in saved)
     assert all(path.is_file() for path in saved)

@@ -119,6 +119,9 @@ class _IndexingMixin:
             case_names = sorted(cases.keys())
             if not case_names:
                 raise ValueError(f"{self.path} contains no cases.")
+            max_cases = getattr(self, "max_cases", None)
+            if max_cases is not None:
+                case_names = case_names[:max_cases]
             self.case_names = tuple(case_names)
 
             for case_idx, case_name in enumerate(case_names):

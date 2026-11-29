@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
+import numpy as np
 import psutil
+import torch
 
 DATA_CACHE_MODES = ("auto", "on", "off")
 DEFAULT_RAM_FRACTION = 0.25
@@ -16,24 +19,78 @@ def _megabytes(value: int) -> str:
     return f"{value / 1024**2:.0f} MB"
 
 
+@contextmanager
+def _opened(value: Any):
+    """Enter a split factory's context manager, or close a plain dataset on exit."""
+    if isinstance(value, AbstractContextManager):
+        with value as dataset:
+            yield dataset
+        return
+    try:
+        yield value
+    finally:
+        close = getattr(value, "close", None)
+        if callable(close):
+            close()
+
+
+def _buffers(value: Any, found: dict[Any, int]) -> dict[Any, int]:
+    """Collect the memory buffers a sample holds, each counted once.
+
+    A tensor counts its whole storage, so views and broadcast expansions of one
+    tensor are not counted twice.
+    """
+    if isinstance(value, torch.Tensor):
+        storage = value.untyped_storage()
+        found[("tensor", storage.data_ptr())] = storage.nbytes()
+    elif isinstance(value, np.ndarray):
+        base = value if value.base is None else value.base
+        found[("array", id(base))] = getattr(base, "nbytes", value.nbytes)
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            _buffers(item, found)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _buffers(item, found)
+    return found
+
+
+def sample_cache_nbytes(dataset: Any) -> int:
+    """Estimate the memory that keeping every sample of ``dataset`` takes.
+
+    Reads samples 0 and 1 only. Buffers the two samples share (a common grid,
+    for example) are counted once; every other buffer is counted once per
+    sample, so samples are assumed to be the same size.
+    """
+    count = len(dataset)
+    if count == 0:
+        return 0
+    # Hold both samples: a freed sample's memory could be reused and look shared.
+    samples = [dataset[index] for index in range(min(count, 2))]
+    first = _buffers(samples[0], {})
+    shared = first.keys() & _buffers(samples[1], {}).keys() if count > 1 else set()
+    own = sum(size for key, size in first.items() if key not in shared)
+    return own * count + sum(first[key] for key in shared)
+
+
 def estimate_cache_nbytes(
     factory: Callable[[str], Any],
     splits: Sequence[str],
 ) -> int:
-    """Sum ``estimated_cache_nbytes()`` over lazily opened splits.
+    """Estimate the memory that caching ``splits`` takes, without caching them.
 
-    ``factory(split)`` must return a dataset built without caching. Each one
-    is closed after its estimate, so no data stays in memory.
+    ``factory(split)`` opens one split without caching. It returns either a
+    context manager that yields the dataset (a split factory, such as one built
+    with ``reader_split``) or the dataset itself, which is closed after its
+    estimate. A dataset with ``estimated_cache_nbytes()`` reports its own
+    estimate. Any other is estimated from its samples with
+    :func:`sample_cache_nbytes`.
     """
     total = 0
     for split in splits:
-        dataset = factory(split)
-        try:
-            total += int(dataset.estimated_cache_nbytes())
-        finally:
-            close = getattr(dataset, "close", None)
-            if callable(close):
-                close()
+        with _opened(factory(split)) as dataset:
+            own = getattr(dataset, "estimated_cache_nbytes", None)
+            total += int(own()) if callable(own) else sample_cache_nbytes(dataset)
     return total
 
 
@@ -51,6 +108,10 @@ def resolve_data_cache(
     ``max(1, --num-workers)`` because each DataLoader worker fills its own
     cache and by ``--concurrent-trials`` because each running tuning trial opens
     its own datasets, fit within ``ram_fraction`` of the RAM available now.
+
+    ``factory(split)`` opens one split without caching (see
+    :func:`estimate_cache_nbytes`). Pass the run's own split factory with the
+    cache off, so the estimate counts what the run will keep in memory.
 
     The result is stored on ``args`` as ``cache_data`` (with the estimate as
     ``data_cache_estimate_bytes``) so dataset factories and the run manifest

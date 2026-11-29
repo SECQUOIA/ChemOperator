@@ -183,7 +183,7 @@ def test_physics_deeponet_canonical_run(tmp_path):
     for split in ("train","valid","test"):
         generator.save_split(split,records)
     statistics = fit_physics_normalization(load_physics_split(tmp_path / "data","train",None))
-    data = PhysicsPipeDataset(load_physics_split(tmp_path / "data","train",None).normalized(statistics))
+    data = PhysicsPipeDataset(load_physics_split(tmp_path / "data","train",None), statistics)
     config = dict(width=4,depth=1,latent_width=4,activation="tanh",learning_rate=1e-3,
                   weight_decay=0.,batch_size=2,epochs=1,physics_weight=1e-4)
     context = RunContext.create(tmp_path / "runs",problem="pipe_flow",model="physics_deeponet_physics",run_id="smoke",seed=42)

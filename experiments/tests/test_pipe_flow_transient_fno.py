@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import math
 from dataclasses import replace
 
@@ -18,11 +19,11 @@ from experiments.pipe_flow_transient.dataset_generator import (
 )
 from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient import field_fno as FNO_SCRIPT
+from experiments.pipe_flow_transient.common import open_field_split
 
 
 CONSTANT_NAMES = FNO_SCRIPT.CONSTANT_NAMES
 FIELD_NAMES = FNO_SCRIPT.FIELD_NAMES
-make_adapter = FNO_SCRIPT.make_adapter
 raw_dataset = FNO_SCRIPT.raw_dataset
 
 
@@ -178,8 +179,9 @@ def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
     from chem_operator.experiments import ExperimentRunner, RunContext, load_run
     from chem_operator.plotting import plot_operator_runs
     from chem_operator.normalization import normalizer_from_state_dict
-    raw, train = make_adapter(fno_data_dir, "train", fno_normalizer, 4)
-    valid_raw, valid = make_adapter(fno_data_dir, "valid", fno_normalizer, 1)
+    splits = ExitStack()
+    train = splits.enter_context(open_field_split(fno_data_dir, "train", fno_normalizer, max_cases=4))
+    valid = splits.enter_context(open_field_split(fno_data_dir, "valid", fno_normalizer, max_cases=1))
     config = dict(modes=2, hidden_channels=4, n_layers=2, learning_rate=1e-3,
                   weight_decay=1e-8, batch_size=2, epochs=1)
     context = RunContext.create(tmp_path / "runs", problem="pipe_flow_transient",
@@ -199,7 +201,6 @@ def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
         torch.testing.assert_close(restored.predict(valid,context), trainer.predict(valid,context))
         assert load_run(context.paths.run_dir).manifest["status"] == "completed"
     finally:
-        raw.close()
-        valid_raw.close()
+        splits.close()
     for path in plot_operator_runs([context.paths.run_dir], tmp_path / "plots", cases=1):
         assert path.stat().st_size > 0

@@ -349,6 +349,8 @@ class _InspectionMixin:
             "full_trajectory_mode": self.full_trajectory_mode,
             "dtype": str(self.dtype) if self.dtype is not None else None,
         }
+        if getattr(self, "max_cases", None) is not None:
+            reader["max_cases"] = self.max_cases
         identity = {
             "schema": "chem-operator-dataset-manifest-v1",
             "file": {

@@ -147,6 +147,48 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
     )
 
 
+def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp_path, monkeypatch):
+    normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)
+    context = RunContext.create(
+        tmp_path, problem=common.PROBLEM_ID, model="deeponet", run_id="cached",
+        seed=common.SEED,
+    )
+    path = data_dir / f"{common.PROBLEM_ID}_test.h5"
+
+    def evaluate(test, predictions, *, layout):
+        class SavedPredictions:
+            def predict(self, data, context):
+                return predictions
+
+        if layout == "fields":
+            return common.evaluate_q2d_deeponet(SavedPredictions(), test, context, cases=2)
+        # The step 4 evaluator read references from the FNO adapter over the reader.
+        adapter = unwrap_dataset(test)
+        return evaluate_fields(
+            SavedPredictions(), adapter.dataset, context, labels=adapter.labels,
+            coordinate_names=common.COORDINATE_NAMES, cases=2,
+            batch_size=common.EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
+            predict=lambda trained, _, run_context: adapter.field_output(
+                trained.predict(test, run_context)),
+        )
+
+    with common.deeponet_split(path, normalizer, geometry, coordinates) as test:
+        predictions = 1.01 * torch.stack([test[i]["target"] for i in range(len(test))]) + 0.01
+        expected = evaluate(test, predictions, layout="reader")
+        lazy = evaluate(test, predictions, layout="fields")
+    with common.deeponet_split(path, normalizer, geometry, coordinates, cache=True) as test:
+        def no_reads(*_args, **_kwargs):
+            raise AssertionError("the closed reader was read")
+
+        monkeypatch.setattr(common.ChemOperatorDataset, "__getitem__", no_reads)
+        cached = evaluate(test, predictions, layout="fields")
+    for outcome in (lazy, cached):
+        assert outcome.metrics == expected.metrics
+        assert outcome.reconstructions.keys() == expected.reconstructions.keys()
+        for key, value in expected.reconstructions.items():
+            np.testing.assert_array_equal(outcome.reconstructions[key], value)
+
+
 @pytest.mark.parametrize("mismatch", ("grid", "shape", "geometry"))
 def test_rejects_incompatible_selected_cases_and_closes_files(data_dir, monkeypatch, mismatch):
     normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)

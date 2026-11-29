@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping
+from functools import partial
 import time
 from typing import Any
 
@@ -21,6 +22,8 @@ from chem_operator.experiments import (
     OperatorTrainer,
     StreamingRegressionMetrics,
     parse_operator_args,
+    reader_split,
+    resolve_data_cache,
     run_operator,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
@@ -29,9 +32,11 @@ from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
     Normalization,
     PhysicsPipeDataset,
+    PipeCases,
     fit_physics_normalization,
     load_physics_split,
     physics_experiment_spec,
+    raw_split,
 )
 
 
@@ -246,17 +251,21 @@ def main() -> None:
     verify_exact_residual()
     statistics = fit_physics_normalization(load_physics_split(args.data_dir, "train", args.max_cases))
 
-    def dataset_factory(split: str):
-        data = PhysicsPipeDataset(
-            load_physics_split(args.data_dir, split, args.max_cases).normalized(statistics)
+    def dataset_factory(split: str, cache: bool = False):
+        return reader_split(
+            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda reader: PhysicsPipeDataset(PipeCases(reader), statistics),
+            cache=cache,
         )
-        return data, data
+
+    resolve_data_cache(args, dataset_factory)
 
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
         run_operator(
-            args, PATHS, physics_experiment_spec(args, model_id), dataset_factory,
+            args, PATHS, physics_experiment_spec(args, model_id),
+            partial(dataset_factory, cache=args.cache_data),
             lambda config, run_context, selected=variant: make_trainer(
                 dict(config, physics_weight=0.0) if selected == "data" else config, run_context, statistics
             ),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,8 +49,8 @@ def config():
 
 def test_rollout_windows_and_physics(data_dir):
     normalizer = script.fit_normalizer(data_dir)
-    raw, data = script.make_adapter(data_dir, "train", normalizer, 8)
-    try:
+    with script.open_rollout_split(data_dir, "train", normalizer, 8) as data:
+        raw = data.dataset
         assert raw.task == "rollout"
         sample = data[0]
         assert sample["branch"].shape == (15,)
@@ -71,8 +72,6 @@ def test_rollout_windows_and_physics(data_dir):
         assert float(constraint.detach()) < 1e-5
         (physics + constraint).backward()
         assert torch.isfinite(prediction.grad).all()
-    finally:
-        raw.close()
 
 
 def test_data_mode_skips_training_physics(data_dir, monkeypatch):
@@ -107,8 +106,9 @@ def test_tuning_validation_skips_physics(data_dir, monkeypatch):
 
 def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
     normalizer = script.fit_normalizer(data_dir)
-    train_raw, train = script.make_adapter(data_dir, "train", normalizer, 8)
-    valid_raw, valid = script.make_adapter(data_dir, "valid", normalizer, 8)
+    splits = ExitStack()
+    train = splits.enter_context(script.open_rollout_split(data_dir, "train", normalizer, 8))
+    valid = splits.enter_context(script.open_rollout_split(data_dir, "valid", normalizer, 8))
     context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="nemo_deeponet_physics", run_id="smoke", seed=42)
     try:
         trainer = script.make_trainer(config(), context, normalizer, 8,
@@ -131,14 +131,15 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
         restored.load_checkpoint(outcome.checkpoint, context)
         torch.testing.assert_close(restored.predict(valid, context), trainer.predict(valid, context))
     finally:
-        train_raw.close()
-        valid_raw.close()
+        splits.close()
 
 
 def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
     args = SimpleNamespace(variant="both", data_dir=tmp_path, plot_cases=1, max_cases=None)
     monkeypatch.setattr(script, "parse_cli_args", lambda: args)
-    monkeypatch.setattr(script, "fit_normalizer", lambda _: object())
+    monkeypatch.setattr(script, "fit_normalizer", lambda *_args: object())
+    factories = []
+    monkeypatch.setattr(script, "rollout_split_factory", lambda *args: factories.append(args) or object())
 
     class Raw:
         def __getitem__(self, index):
@@ -157,5 +158,6 @@ def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(script, "run_operator", lambda _args, _paths, spec, _data, _trainer, space, _eval, **_options: calls.append((spec.model_id, space)))
     script.main()
     assert [item[0] for item in calls] == ["nemo_deeponet_data", "nemo_deeponet_physics"]
+    assert len(factories) == 1
     assert calls[0][1]["physics_weight"] == 0.0
     assert calls[1][1]["physics_weight"] != 0.0

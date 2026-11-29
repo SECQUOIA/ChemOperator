@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping
+from functools import partial
 from typing import Any
 
 import torch
@@ -17,6 +18,8 @@ from chem_operator.experiments import (
     OperatorTrainer,
     evaluate_fields,
     parse_operator_args,
+    reader_split,
+    resolve_data_cache,
     run_operator,
 )
 from experiments.pipe_flow.common import (
@@ -30,9 +33,10 @@ from experiments.pipe_flow.common import (
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
     Normalization,
-    PipeData,
+    PipeCases,
     fit_physics_normalization,
     load_physics_split,
+    raw_split,
 )
 from chem_operator.experiments import operator_spec
 
@@ -42,33 +46,40 @@ SEED = 42
 
 
 class PipeFNODataset(Dataset):
-    """Broadcast normalized controls over each case's radial profile."""
+    """Broadcast normalized controls over each case's radial profile.
 
-    def __init__(self, data: PipeData, statistics: Normalization) -> None:
-        self.data = data.normalized(statistics)
+    ``cases`` is any sequence of :func:`case_tensors` rows: :class:`PipeCases`
+    over an open reader, or :class:`PipeData`.
+    """
+
+    def __init__(self, cases, statistics: Normalization) -> None:
+        self.cases = cases
         self.statistics = statistics
-        if not len(data.branch) or data.target.ndim != 3 or data.target.shape[-1] != 1:
-            raise ValueError("Pipe FNO data must contain velocity profiles.")
-        points = data.target.shape[1]
-        if points < 3 or data.coordinates.shape != (len(data.branch), points, 1):
-            raise ValueError("Pipe FNO requires aligned radial grids of at least 3 points.")
-        if data.branch.shape != (len(data.branch), len(BRANCH_NAMES)):
-            raise ValueError("Pipe controls do not match the FNO input channels.")
 
     def __len__(self) -> int:
-        return len(self.data.branch)
+        return len(self.cases)
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
-        data = self.data
-        radius = data.radius[index].reshape(())
-        viscosity = data.viscosity[index].reshape(())
-        pressure_gradient = data.pressure_gradient[index].reshape(())
-        radial = data.coordinates[index, :, 0]
+        case = self.cases[index]
+        statistics = self.statistics
+        target = case["target"]
+        if target.ndim != 2 or target.shape[-1] != 1:
+            raise ValueError("Pipe FNO data must contain velocity profiles.")
+        points = target.shape[0]
+        if points < 3 or case["coordinates"].shape != (points, 1):
+            raise ValueError("Pipe FNO requires aligned radial grids of at least 3 points.")
+        if case["branch"].shape != (len(BRANCH_NAMES),):
+            raise ValueError("Pipe controls do not match the FNO input channels.")
+        branch = (case["branch"] - statistics.branch_mean) / statistics.branch_std
+        radius = case["radius"].reshape(())
+        viscosity = case["viscosity"].reshape(())
+        pressure_gradient = case["pressure_gradient"].reshape(())
+        radial = case["coordinates"][:, 0]
         spacing = radial[1:] - radial[:-1]
         if (
             not torch.isfinite(radial).all()
-            or not torch.isfinite(data.target[index]).all()
-            or not torch.isfinite(data.branch[index]).all()
+            or not torch.isfinite(target).all()
+            or not torch.isfinite(branch).all()
             or not torch.isfinite(pressure_gradient)
             or radius <= 0
             or viscosity <= 0
@@ -78,10 +89,10 @@ class PipeFNODataset(Dataset):
             or not torch.isclose(radial[-1], radius, rtol=1e-5, atol=1e-8)
         ):
             raise ValueError("Pipe FNO requires a finite, uniform centerline-to-wall grid.")
-        points = radial.numel()
+        target_normalized = (target - statistics.velocity_mean) / statistics.velocity_std
         return {
-            "x": data.branch[index, :, None].expand(-1, points),
-            "y": data.target_normalized[index].transpose(0, 1).contiguous(),
+            "x": branch[:, None].expand(-1, points),
+            "y": target_normalized.transpose(0, 1).contiguous(),
             "r": radial,
             "radius": radius,
             "viscosity": viscosity,
@@ -95,9 +106,6 @@ class PipeFNODataset(Dataset):
             output * self.statistics.velocity_std.to(output.device)
             + self.statistics.velocity_mean.to(output.device)
         )
-
-    def close(self) -> None:
-        """The HDF5 reader is closed by load_physics_split."""
 
 
 def model_from_config(config: Mapping[str, Any], device: torch.device) -> FNO:
@@ -216,11 +224,14 @@ def main() -> None:
     training = load_physics_split(args.data_dir, "train", args.max_cases)
     statistics = fit_physics_normalization(training)
 
-    def dataset_factory(split: str):
-        data = PipeFNODataset(
-            load_physics_split(args.data_dir, split, args.max_cases), statistics
+    def dataset_factory(split: str, cache: bool = False):
+        return reader_split(
+            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda reader: PipeFNODataset(PipeCases(reader), statistics),
+            cache=cache,
         )
-        return data, data
+
+    resolve_data_cache(args, dataset_factory)
 
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
@@ -231,7 +242,7 @@ def main() -> None:
             FIELDS, UNITS, ("r",),
         )
         run_operator(
-            args, PATHS, spec, dataset_factory,
+            args, PATHS, spec, partial(dataset_factory, cache=args.cache_data),
             lambda config, run_context: make_trainer(config, run_context, statistics),
             space,
             lambda trainer, data, run_context: evaluate_fields(

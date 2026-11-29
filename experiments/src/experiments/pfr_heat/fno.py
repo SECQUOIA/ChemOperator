@@ -39,7 +39,8 @@ from experiments.pfr_heat.common import (
     make_normalizer,
     fit_normalizers,
     CoupledPFRHeatDataset,
-    make_adapter,
+    fit_training_normalizers,
+    split_factory,
     PROBLEM_ID,
     experiment_spec,
     parse_args,
@@ -279,15 +280,14 @@ def parse_cli_args():
 
 def main():
     args = parse_cli_args()
-    raw = raw_dataset(args.data_dir,"train")
-    try: pfr,wall,shape = fit_normalizers(raw)
-    finally: raw.close()
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
+    dataset_factory = split_factory(args, pfr, wall, shape)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
         run_operator(
             args, PATHS, experiment_spec(args, model_id),
-            lambda split: make_adapter(args.data_dir,split,pfr,wall,shape, preload=getattr(args, "cache_data", False)),
+            dataset_factory,
             lambda config,context,selected=variant: make_trainer(
                 config,context,pfr,wall,shape,variant=selected
             ),

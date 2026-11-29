@@ -229,7 +229,7 @@ def test_run_operator_passes_tune_seed_to_optuna(tmp_path: Path, monkeypatch) ->
     args = operator_workflow.parse_operator_args(paths, tune_epochs=1, samples=1)
     with pytest.raises(Captured) as captured:
         operator_workflow.run_operator(
-            args, paths, spec(tmp_path), lambda split: (Raw(), TinyFields()),
+            args, paths, spec(tmp_path), lambda split: operator_workflow.reader_split(Raw, lambda raw: TinyFields()),
             trainer_factory=None, search_space={}, evaluator=evaluate, seed=42,
             tune_metric="best_valid_relative_l2",
         )

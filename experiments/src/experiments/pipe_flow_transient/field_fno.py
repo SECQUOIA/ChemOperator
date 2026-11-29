@@ -17,12 +17,11 @@ from experiments.pipe_flow_transient.common import (
     OUTPUT_CHANNELS,
     SEED,
     PDE_REGISTRY,
-    MAX_TRAIN_TRAJECTORIES,
     CONSTANT_NAMES,
     PhysicsFNOAdapter,
     raw_dataset,
     dataset_pde_name,
-    make_adapter,
+    field_split_factory,
     fit_normalizer,
     adapter_radial_spacing,
     training_pde_name,
@@ -60,11 +59,9 @@ def make_trainer(config, context, normalizer):
 
 def main():
     args = parse_args()
-    normalizer = fit_normalizer(args.data_dir)
+    normalizer = fit_normalizer(args.data_dir, args.max_cases)
     run_operator(args, PATHS, experiment_spec(args, MODEL_ID),
-        lambda split: make_adapter(
-                args.data_dir, split, normalizer, args.max_cases, preload=getattr(args, "cache_data", False)
-            ),
+        field_split_factory(args, normalizer),
         lambda config, context: make_trainer(config, context, normalizer), search_space(),
         lambda trainer, data, context: evaluate_fields(trainer, data, context,
             labels=FIELD_NAMES, coordinate_names=("t", "r"), cases=args.plot_cases),
