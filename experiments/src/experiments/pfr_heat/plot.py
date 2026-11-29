@@ -108,7 +108,7 @@ def plot_wall_field_profiles(run_path, output_dir, *, cases=2):
                     color=FIELD_SPECIES_COLORS[label], label=f"${label}$",
                     zorder=2,
                 )
-            profile_axis.set_xlabel(r"$\xi = z/L$")
+            profile_axis.set_xlabel(r"$\zeta = z/L$")
 
         # Lay the gas-temperature band under the lines once the shared
         # y-limits are known, so it fills each lower panel exactly.
