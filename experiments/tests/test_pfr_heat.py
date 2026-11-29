@@ -409,10 +409,10 @@ def test_coupled_fno_adapter_shapes_and_wall_gradient(tmp_path) -> None:
             raw, pfr_normalizer, wall_normalizer, shape
         )
         sample = dataset[0]
-        assert sample["pfr_x"].shape == (9, 9)
-        assert sample["pfr_branch"].shape == (9,)
+        assert sample["pfr_x"].shape == (4, 9)
+        assert sample["pfr_branch"].shape == (4,)
         assert sample["pfr_y"].shape == (4, 9)
-        assert sample["wall_conditions"].shape == (5, 9, 7)
+        assert sample["wall_conditions"].shape == (1, 9, 7)
         assert sample["wall_y"].shape == (1, 9, 7)
         assert PFR_OUTPUTS == ("F_A", "F_B", "F_C", "T_gas")
         batch = {
