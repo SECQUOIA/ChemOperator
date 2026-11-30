@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-from functools import partial
 import hashlib
 import json
 from pathlib import Path
-from typing import Iterator
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.datasets import (
     ChemOperatorDataset,
@@ -25,13 +22,9 @@ from chem_operator.datasets import (
 from experiments.paths import problem_paths
 from chem_operator.experiments import (
     OperatorProblem,
-    RunContext,
-    TuningConfig,
-    build_tuning_config,
     fingerprint_path,
     parse_operator_args,
-    resolve_data_cache,
-    tuning_resources,
+    reader_split,
 )
 from chem_operator.models import (
     DeepONetAdapter,
@@ -49,7 +42,6 @@ COORDINATE_STRIDE = 1
 LOG_TIME_POINTS = 501
 LOG_TIME_FINAL = 100.0
 LOG_TIME_SCALE = 1.0e-2
-SEED = 42
 
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
@@ -59,12 +51,7 @@ PIN_MEMORY = torch.cuda.is_available()
 
 
 def parse_args(*, description: str | None = None) -> argparse.Namespace:
-    args = parse_operator_args(
-        PROBLEM,
-        description=description or __doc__,
-    )
-    resolve_data_cache(args, partial(raw_dataset, args.data_dir))
-    return args
+    return parse_operator_args(PROBLEM, description=description or __doc__)
 
 
 def log_time_grid() -> np.ndarray:
@@ -78,12 +65,13 @@ def log_time_grid() -> np.ndarray:
 
 
 def raw_dataset(
-    data_dir: Path, split: str, *, cache: bool = False
+    data_dir: Path, split: str, *, max_cases: int | None = None
 ) -> TrajectoryResamplingDataset:
-    """Resample one split; ``cache`` keeps resampled trajectories in memory.
+    """Read the first ``max_cases`` cases of one split, resampled onto the log-time grid.
 
-    The raw arrays are never preloaded: after the first epoch the resampling
-    cache serves every sample, so a raw copy would only use memory.
+    The raw arrays are never preloaded: each case is one sample, so a cached
+    split reads it once anyway, and the raw adaptive-step arrays are not
+    needed after resampling.
     """
     raw = ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
@@ -96,20 +84,13 @@ def raw_dataset(
         n_steps_output=1,
         index_stride=COORDINATE_STRIDE,
         dtype=torch.float32,
+        max_cases=max_cases,
     )
     return TrajectoryResamplingDataset(
         raw,
         coordinate_name="t",
         target_coordinate=log_time_grid(),
-        cache=cache,
     )
-
-
-def limited(dataset: Dataset, maximum: int | None) -> Dataset:
-    """Return the first *maximum* trajectories (``--max-cases``), or all of them."""
-    if maximum is None:
-        return dataset
-    return Subset(dataset, range(min(maximum, len(dataset))))
 
 
 def adapter(dataset: Dataset, normalizer: ZScoreNormalizer) -> DeepONetAdapter:
@@ -163,11 +144,11 @@ PROBLEM = OperatorProblem(
 
 
 def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
-    """Fit normalization once on the driver, on the selected training cases."""
-    raw = raw_dataset(args.data_dir, "train")
+    """Fit normalization once on the driver, on the selected training cases (``--max-cases``)."""
+    raw = raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
     try:
         normalizer = fit_zscore_normalizer(
-            DataLoader(limited(raw, args.max_cases), batch_size=None, shuffle=False),
+            DataLoader(raw, batch_size=None, shuffle=False),
             FIELDS,
             CONSTANTS,
         )
@@ -176,60 +157,13 @@ def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
     return normalizer
 
 
-@contextmanager
-def tuning_data(
-    context: RunContext,
-    *,
-    args: argparse.Namespace,
-    normalizer: ZScoreNormalizer,
-) -> Iterator[tuple[DeepONetAdapter, DeepONetAdapter]]:
-    del context
-    cache_data = getattr(args, "cache_data", False)
-    train_raw = raw_dataset(args.data_dir, "train", cache=cache_data)
-    valid_raw = raw_dataset(args.data_dir, "valid", cache=cache_data)
-    try:
-        yield (
-            adapter(limited(train_raw, args.max_cases), normalizer),
-            adapter(limited(valid_raw, args.max_cases), normalizer),
+def split_factory(args: argparse.Namespace, normalizer: ZScoreNormalizer):
+    """Return the DeepONet runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
+        return reader_split(
+            lambda: raw_dataset(args.data_dir, split, max_cases=args.max_cases),
+            lambda raw: adapter(raw, normalizer),
+            cache=cache,
         )
-    finally:
-        train_raw.close()
-        valid_raw.close()
 
-
-@contextmanager
-def final_data(
-    args: argparse.Namespace,
-    *,
-    normalizer: ZScoreNormalizer,
-) -> Iterator[tuple[DeepONetAdapter, DeepONetAdapter, DeepONetAdapter]]:
-    cache_data = getattr(args, "cache_data", False)
-    raw = tuple(
-        raw_dataset(args.data_dir, split, cache=cache_data)
-        for split in ("train", "valid", "test")
-    )
-    try:
-        yield tuple(  # type: ignore[misc]
-            adapter(limited(item, args.max_cases), normalizer) for item in raw
-        )
-    finally:
-        for item in raw:
-            item.close()
-
-
-def tuning_settings(
-    args: argparse.Namespace, context: RunContext, *, tune_metric: str
-) -> TuningConfig:
-    """Tuning policy of the hand-built scripts here; resources come from the CLI flags.
-
-    ``tune_metric`` is the reported key that trials are ranked on.
-    """
-    return build_tuning_config(
-        metric=tune_metric,
-        samples=args.samples,
-        epochs=args.tune_epochs,
-        seed=context.seed,
-        device=context.device,
-        **tuning_resources(args),
-        temp_dir=PROBLEM.ray_dir,
-    )
+    return factory

@@ -17,7 +17,6 @@ from chem_operator.experiments import (
     OperatorExperiment,
     OperatorTrainer,
     StreamingRegressionMetrics,
-    parse_operator_args,
     reader_split,
     run_operator,
 )
@@ -27,6 +26,7 @@ from experiments.pfr.common import (
     CONSTANTS,
     PIN_MEMORY,
     PROBLEM,
+    parse_args,
     prepare_normalizer,
     raw_dataset,
 )
@@ -231,7 +231,7 @@ def evaluate(
 
 
 def main() -> None:
-    args = parse_operator_args(PROBLEM, description=__doc__)
+    args = parse_args(description=__doc__)
     normalizer = prepare_normalizer(args)
 
     def open_split(split, cache):

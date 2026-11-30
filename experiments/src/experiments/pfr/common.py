@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
-from typing import Iterator
 
 import torch
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.datasets import (
     ChemOperatorDataset,
@@ -21,12 +18,8 @@ from chem_operator.datasets import (
 from experiments.paths import problem_paths
 from chem_operator.experiments import (
     OperatorProblem,
-    RunContext,
-    TuningConfig,
-    build_tuning_config,
     parse_operator_args,
-    resolve_data_cache,
-    tuning_resources,
+    reader_split,
 )
 from chem_operator.models import (
     DeepONetAdapter,
@@ -48,7 +41,6 @@ CONSTANTS = (
 UNITS = {"T": "K", "P": "Pa", "X": "-", "velocity": "m/s"}
 
 COORDINATE_STRIDE = 4
-SEED = 42
 
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
@@ -69,12 +61,7 @@ PROBLEM = OperatorProblem(
 
 
 def parse_args(*, description: str | None = None) -> argparse.Namespace:
-    args = parse_operator_args(
-        PROBLEM,
-        description=description or __doc__,
-    )
-    resolve_data_cache(args, partial(raw_dataset, args.data_dir))
-    return args
+    return parse_operator_args(PROBLEM, description=description or __doc__)
 
 
 def raw_dataset(
@@ -94,13 +81,6 @@ def raw_dataset(
         preload=preload,
         max_cases=max_cases,
     )
-
-
-def limited(dataset: Dataset, maximum: int | None) -> Dataset:
-    """Return the first *maximum* cases (``--max-cases``), or all of them."""
-    if maximum is None:
-        return dataset
-    return Subset(dataset, range(min(maximum, len(dataset))))
 
 
 def adapter(dataset: Dataset, normalizer: ZScoreNormalizer) -> DeepONetAdapter:
@@ -124,11 +104,11 @@ def adapter(dataset: Dataset, normalizer: ZScoreNormalizer) -> DeepONetAdapter:
 
 
 def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
-    """Fit normalization on the selected training cases."""
-    raw = raw_dataset(args.data_dir, "train")
+    """Fit normalization on the selected training cases (``--max-cases``)."""
+    raw = raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
     try:
         normalizer = fit_zscore_normalizer(
-            DataLoader(limited(raw, args.max_cases), batch_size=None, shuffle=False),
+            DataLoader(raw, batch_size=None, shuffle=False),
             FIELDS,
             CONSTANTS,
         )
@@ -137,60 +117,13 @@ def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
     return normalizer
 
 
-@contextmanager
-def tuning_data(
-    context: RunContext,
-    *,
-    args: argparse.Namespace,
-    normalizer: ZScoreNormalizer,
-) -> Iterator[tuple[DeepONetAdapter, DeepONetAdapter]]:
-    del context
-    cache_data = getattr(args, "cache_data", False)
-    train_raw = raw_dataset(args.data_dir, "train", preload=cache_data)
-    valid_raw = raw_dataset(args.data_dir, "valid", preload=cache_data)
-    try:
-        yield (
-            adapter(limited(train_raw, args.max_cases), normalizer),
-            adapter(limited(valid_raw, args.max_cases), normalizer),
+def split_factory(args: argparse.Namespace, normalizer: ZScoreNormalizer):
+    """Return the DeepONet runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
+        return reader_split(
+            lambda: raw_dataset(args.data_dir, split, preload=cache, max_cases=args.max_cases),
+            lambda raw: adapter(raw, normalizer),
+            cache=cache,
         )
-    finally:
-        train_raw.close()
-        valid_raw.close()
 
-
-@contextmanager
-def final_data(
-    args: argparse.Namespace,
-    *,
-    normalizer: ZScoreNormalizer,
-) -> Iterator[tuple[DeepONetAdapter, DeepONetAdapter, DeepONetAdapter]]:
-    cache_data = getattr(args, "cache_data", False)
-    raw = tuple(
-        raw_dataset(args.data_dir, split, preload=cache_data)
-        for split in ("train", "valid", "test")
-    )
-    try:
-        yield tuple(  # type: ignore[misc]
-            adapter(limited(item, args.max_cases), normalizer) for item in raw
-        )
-    finally:
-        for item in raw:
-            item.close()
-
-
-def tuning_settings(
-    args: argparse.Namespace, context: RunContext, *, tune_metric: str
-) -> TuningConfig:
-    """Tuning policy of the hand-built scripts here; resources come from the CLI flags.
-
-    ``tune_metric`` is the reported key that trials are ranked on.
-    """
-    return build_tuning_config(
-        metric=tune_metric,
-        samples=args.samples,
-        epochs=args.tune_epochs,
-        seed=context.seed,
-        device=context.device,
-        **tuning_resources(args),
-        temp_dir=PROBLEM.ray_dir,
-    )
+    return factory

@@ -2,9 +2,9 @@
 
 The expected values were recorded from the scripts at commit 2487c37, when each
 problem still built its spec by hand. Fingerprints are checked on dummy split
-files with fixed bytes, so they do not depend on the real datasets. The scripts
-that call run_operator are also run on the test fixtures, with run_operator
-replaced, to check the experiments they pass.
+files with fixed bytes, so they do not depend on the real datasets. Every model
+script is also run on the test fixtures, with run_operator replaced, to check the
+experiments it passes.
 """
 
 from __future__ import annotations
@@ -97,11 +97,6 @@ SCRIPTS = {
     "q2d/uno": (("uno",), "operator-cartesian-v1"),
 }
 
-# Scripts that still build their pipeline by hand instead of calling run_operator.
-HAND_BUILT = {
-    "cstr/deeponet", "cstr/pod_deeponet", "cstr/fno", "pfr/deeponet", "pfr/pod_deeponet",
-    "packed_bed_1d/deeponet", "packed_bed_1d/pod_deeponet", "packed_bed_1d/fno",
-}
 FIXTURES = Path(__file__).resolve().parent / "data"
 
 # cstr fingerprints hash the raw-file fingerprint together with its log-time
@@ -205,7 +200,7 @@ def test_script_specs_and_parser_defaults(name: str, tmp_path: Path, monkeypatch
             assert spec.project_root == root
 
 
-@pytest.mark.parametrize("name", [name for name in SCRIPTS if name not in HAND_BUILT])
+@pytest.mark.parametrize("name", SCRIPTS)
 def test_scripts_pass_their_experiments_to_run_operator(name: str, monkeypatch) -> None:
     problem, script = name.split("/")
     module = importlib.import_module(f"experiments.{problem}.{script}")

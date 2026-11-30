@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import argparse
-from contextlib import contextmanager
-from functools import partial
 import time
-from typing import Any, Iterator, Mapping
+from typing import Any, Mapping
 
 import numpy as np
 from neuralop.models import FNO
@@ -16,17 +13,12 @@ from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
     EvaluationOutcome,
-    ExperimentRunner,
-    OperatorTrainer,
     LossTerm,
+    OperatorExperiment,
+    OperatorTrainer,
     StreamingRegressionMetrics,
-    Tuner,
-    WorkflowStages,
-    final_epochs,
-    operator_spec,
-    resolve_train_config,
-    run_context_from_namespace,
-    train_final,
+    reader_split,
+    run_operator,
 )
 from chem_operator.models import relative_l2_loss
 from chem_operator.normalization import ZScoreNormalizer
@@ -35,13 +27,9 @@ from experiments.cstr.common import (
     LOG_TIME_POINTS,
     PIN_MEMORY,
     PROBLEM,
-    PROBLEM_ID,
-    SEED,
-    limited,
     parse_args,
     prepare_normalizer,
     raw_dataset,
-    tuning_settings,
 )
 
 
@@ -113,21 +101,6 @@ class CSTRFNOAdapter(Dataset):
         return self.normalizer.denormalize_flattened(
             output.transpose(-2, -1), "variable"
         )
-
-
-@contextmanager
-def opened_data(
-    splits: tuple[str, ...], normalizer: ZScoreNormalizer, args: argparse.Namespace
-) -> Iterator[tuple[CSTRFNOAdapter, ...]]:
-    cache_data = getattr(args, "cache_data", False)
-    raw = []
-    try:
-        for split in splits:
-            raw.append(raw_dataset(args.data_dir, split, cache=cache_data))
-        yield tuple(CSTRFNOAdapter(limited(item, args.max_cases), normalizer) for item in raw)
-    finally:
-        for item in raw:
-            item.close()
 
 
 def model_from_config(
@@ -229,56 +202,26 @@ def evaluate(
 
 def main() -> None:
     args = parse_args(description=__doc__)
-    stages = WorkflowStages.from_namespace(args)
     normalizer = prepare_normalizer(args)
-    context = run_context_from_namespace(
-        args, problem=PROBLEM_ID, model=MODEL_ID, seed=SEED,
-        provenance={"max_cases": args.max_cases},
-    )
-    runner = ExperimentRunner(context, operator_spec(args, PROBLEM, MODEL_ID))
-    tuning = None
 
-    if stages.tune:
-        PROBLEM.ray_dir.mkdir(parents=True, exist_ok=True)
-
-        def trial_data(_context: Any):
-            return opened_data(("train", "valid"), normalizer, args)
-
-        def trial_trainer(config: Mapping[str, Any], *, context: Any):
-            return make_trainer(config, context, normalizer)
-
-        tuning = runner.tune(
-            Tuner(
-                trial_trainer,
-                search_space(),
-                config=tuning_settings(args, context, tune_metric="best_valid_data_loss"),
-                dataset_factory=trial_data,
-            ),
-            None,
-            None,
-            experiment_name=f"{PROBLEM_ID}_{MODEL_ID}_{context.paths.run_dir.name}",
+    def open_split(split, cache):
+        return reader_split(
+            lambda: raw_dataset(args.data_dir, split, max_cases=args.max_cases),
+            lambda raw: CSTRFNOAdapter(raw, normalizer),
+            cache=cache,
         )
 
-    if stages.train:
-        config, source = resolve_train_config(stages.train_config, runner, tuning=tuning)
-        config["epochs"] = final_epochs(args)
+    def evaluate_run(trainer, data, context):
+        return evaluate(trainer, data, context, reconstruction_cases=args.plot_cases)
 
-        def train_one(run_runner, run_context, run_config):
-            trainer = make_trainer(run_config, run_context, normalizer)
-            with opened_data(("train", "valid", "test"), normalizer, args) as datasets:
-                return run_runner.run(
-                    trainer,
-                    *datasets,
-                    config=run_config,
-                    tuning=tuning if run_runner is runner else None,
-                    evaluator=partial(evaluate, reconstruction_cases=args.plot_cases),
-                )
-
-        train_final(
-            runner, stages, config=config, tuning=tuning,
-            train_one=train_one, train_config_source=source,
-        )
-    print(f"Run artifacts: {context.paths.run_dir}")
+    run_operator(args, PROBLEM, OperatorExperiment(
+        model_id=MODEL_ID,
+        open_split=open_split,
+        make_trainer=lambda config, context: make_trainer(config, context, normalizer),
+        search_space=search_space(),
+        evaluate=evaluate_run,
+        tune_metric="best_valid_data_loss",
+    ))
 
 
 if __name__ == "__main__":

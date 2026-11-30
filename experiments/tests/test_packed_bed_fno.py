@@ -8,7 +8,6 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from chem_operator.datasets import TrajectoryResamplingDataset
 from chem_operator.experiments import ExperimentRunner, ExperimentSpec, RunContext, load_run
 from chem_operator.models import fit_zscore_normalizer
 from chem_operator.normalization import normalizer_from_state_dict
@@ -61,13 +60,7 @@ def source_cases() -> Cases:
 
 
 def adapted(data: Dataset, normalizer) -> fno.PackedBedFNOAdapter:
-    resampled = TrajectoryResamplingDataset(
-        data,
-        coordinate_name="z",
-        target_coordinate=torch.linspace(0.0, fno.BED_LENGTH, fno.GRID_POINTS),
-        cache=True,
-    )
-    return fno.PackedBedFNOAdapter(resampled, normalizer)
+    return fno.PackedBedFNOAdapter(fno.resampled(data), normalizer)
 
 
 def test_adapter_resamples_channels_and_excludes_future_from_input() -> None:
