@@ -28,11 +28,11 @@ from scripts.pipe_flow_transient.common import (
     fit_rollout_normalizer,
     make_rollout_adapter,
 )
-from scripts.pipe_flow_transient.deeponet import (
+from scripts.pipe_flow_transient.rollout_deeponet import (
     RolloutDeepXDE,
     RolloutDeepXDETrainer,
 )
-from scripts.pipe_flow_transient.pod_deeponet import (
+from scripts.pipe_flow_transient.rollout_pod_deeponet import (
     PODRolloutDeepXDETrainer,
     fit_rollout_pod,
 )

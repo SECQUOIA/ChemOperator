@@ -25,7 +25,7 @@ SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
     / "scripts"
     / "pipe_flow_transient"
-    / "transient_fno.py"
+    / "field_fno.py"
 )
 SCRIPT_SPEC = importlib.util.spec_from_file_location(
     "pipe_flow_transient_fno",
@@ -119,7 +119,7 @@ def test_fno_adapter_preserves_grid_and_round_trips(
         dataset.close()
 
 
-def test_fno_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_path):
+def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_path):
     """Different velocity targets must retain their distinguishing input."""
     simulator = TransientHagenPoiseuillePipeFlowSim()
     records = []
@@ -157,6 +157,31 @@ def test_fno_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_path):
             torch.testing.assert_close(
                 physical_length, torch.full_like(physical_length, expected_length)
             )
+    finally:
+        raw.close()
+
+    # The first rollout window has the same zero profile and time features;
+    # its branch must still distinguish the forcing from each pipe length.
+    from scripts.pipe_flow_transient.common import (
+        BRANCH_CONSTANT_NAMES, fit_rollout_normalizer, make_rollout_adapter,
+    )
+
+    normalizer = fit_rollout_normalizer(tmp_path)
+    raw, adapter = make_rollout_adapter(tmp_path, "train", normalizer, 8)
+    try:
+        short, long = adapter[0], adapter[7]
+        torch.testing.assert_close(short["branch"][:8], long["branch"][:8])
+        torch.testing.assert_close(short["branch"][-2:], long["branch"][-2:])
+        assert not torch.equal(short["branch"], long["branch"])
+        torch.testing.assert_close(
+            normalizer.denormalize(short["y"], "velocity"),
+            2 * normalizer.denormalize(long["y"], "velocity"),
+        )
+        length_index = 8 + BRANCH_CONSTANT_NAMES.index("length")
+        for sample, expected_length in ((short, 1.0), (long, 2.0)):
+            assert float(normalizer.denormalize(
+                sample["branch"][length_index], "length"
+            )) == pytest.approx(expected_length)
     finally:
         raw.close()
 
