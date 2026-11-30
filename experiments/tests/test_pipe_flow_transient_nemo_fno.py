@@ -235,7 +235,7 @@ def test_adapter_and_exact_solution_physics_loss(
     )
     try:
         sample = adapter[0]
-        assert sample["x"].shape == (3, 8, 8)
+        assert sample["x"].shape == (4, 8, 8)
         assert sample["y"].shape == (1, 8, 8)
         assert sample["physics_constants"].shape == (5,)
         assert sample["physicsnemo_pde"] == "TransientHagenPoiseuille"

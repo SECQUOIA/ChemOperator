@@ -376,6 +376,10 @@ python scripts/pipe_flow_transient/field_nemo_fno.py
 
 Both models predict the velocity field over time and radius and accept all common FNO options listed above.
 
+Field and rollout models retain pipe length as an input so custom datasets can
+vary it. Checkpoints trained on this branch while length was omitted require
+retraining with the restored input dimensions.
+
 Tune and train data-only models that predict one radial profile at a time
 (DeepXDE DeepONet and POD-DeepONet, and a 1D neuraloperator FNO over the radial grid):
 

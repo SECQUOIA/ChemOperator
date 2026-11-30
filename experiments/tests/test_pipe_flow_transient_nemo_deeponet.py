@@ -52,7 +52,7 @@ def test_rollout_windows_and_physics(data_dir):
     try:
         assert raw.task == "rollout"
         sample = data[0]
-        assert sample["branch"].shape == (14,)
+        assert sample["branch"].shape == (15,)
         assert sample["x"].shape == (8,)
         assert sample["y"].shape == (8,)
         assert sample["physicsnemo_pde"] == "TransientHagenPoiseuille"
@@ -85,7 +85,7 @@ def test_data_mode_skips_training_physics(data_dir, monkeypatch):
     monkeypatch.setattr(script, "physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.train()
-    prediction = trainer.forward_adapter(model, (torch.zeros(1, 14), torch.linspace(0, 1, 8).unsqueeze(0)), {})
+    prediction = trainer.forward_adapter(model, (torch.zeros(1, 15), torch.linspace(0, 1, 8).unsqueeze(0)), {})
     assert prediction.shape == (1, 8)
 
 
@@ -100,7 +100,7 @@ def test_tuning_validation_skips_physics(data_dir, monkeypatch):
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.eval()
     batch = {}
-    trainer.forward_adapter(model, (torch.zeros(1, 14), torch.linspace(0, 1, 8).unsqueeze(0)), batch,
+    trainer.forward_adapter(model, (torch.zeros(1, 15), torch.linspace(0, 1, 8).unsqueeze(0)), batch,
                             compute_physics=False)
     assert batch["physics_loss"] == 0.0 and batch["constraint_loss"] == 0.0
 

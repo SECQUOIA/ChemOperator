@@ -5,7 +5,7 @@
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 
 # tune and train all
-set -- "$@" --tune --train --seeds 1 2 3 4 5
+set -- --tune --train --seeds 1 2 3 4 5 "$@"
 
 # train all
 # --no-tune --train --seeds 1 2 3 4 5 --train-config recent

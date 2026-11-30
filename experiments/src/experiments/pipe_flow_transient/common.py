@@ -23,6 +23,7 @@ PATHS = example_paths(__file__, dataset="pipe_flow_transient")
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
     "radius",
+    "length",
     "dynamic_viscosity",
     "pressure_drop",
 )
@@ -50,14 +51,10 @@ PDE_REGISTRY: dict[str, type[PDE]] = {
 MAX_TRAIN_TRAJECTORIES = None
 CONSTANT_NAMES = MODEL_CONSTANT_NAMES
 ROLLOUT_CONSTANT_NAMES = PHYSICS_CONSTANT_NAMES
-# Length is constant across the dataset, so it is kept for the physics losses
-# but not fed to the rollout branch network.
-BRANCH_CONSTANT_NAMES = tuple(
-    name for name in ROLLOUT_CONSTANT_NAMES if name != "length"
-)
-_BRANCH_CONSTANT_INDICES = tuple(
-    ROLLOUT_CONSTANT_NAMES.index(name) for name in BRANCH_CONSTANT_NAMES
-)
+# Custom datasets may vary pipe length, which determines the forcing.
+BRANCH_CONSTANT_NAMES = ROLLOUT_CONSTANT_NAMES
+
+
 class PhysicsFNOAdapter(FNOAdapter):
     """Add PDE provenance and dimensional constants to an FNO sample."""
 
@@ -285,7 +282,7 @@ class RolloutAdapter(Dataset):
         profile = self.normalizer.normalize(velocity, "velocity")
         parameters = torch.stack([
             self.normalizer.normalize(constants[..., index], name)
-            for index, name in zip(_BRANCH_CONSTANT_INDICES, BRANCH_CONSTANT_NAMES)
+            for index, name in enumerate(BRANCH_CONSTANT_NAMES)
         ], dim=-1)
         tau, dtau = fourier_times(t_now, t_next, constants)
         return torch.cat((profile, parameters, tau.unsqueeze(-1), dtau.unsqueeze(-1)), dim=-1)

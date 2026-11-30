@@ -73,7 +73,7 @@ def test_shared_rollout_inputs_and_cartesian_grid(data_dir):
     try:
         sample = data[0]
         assert raw.task == "rollout"
-        assert sample["branch"].shape == (14,)
+        assert sample["branch"].shape == (15,)
         assert sample["x"].shape == sample["y"].shape == (8,)
         torch.testing.assert_close(sample["target"], sample["y"])
         batch = next(iter(DataLoader(data, batch_size=2)))
