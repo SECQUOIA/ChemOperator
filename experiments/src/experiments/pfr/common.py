@@ -18,13 +18,12 @@ from chem_operator.datasets import (
     NormalizationConfig,
     TargetTransformConfig,
 )
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.experiments import (
-    ExperimentSpec,
+    OperatorProblem,
     RunContext,
     TuningConfig,
     build_tuning_config,
-    fingerprint_path,
     parse_operator_args,
     resolve_data_cache,
     tuning_resources,
@@ -36,9 +35,7 @@ from chem_operator.models import (
 from chem_operator.normalization import ZScoreNormalizer
 
 
-PATHS = example_paths(__file__, dataset="pfr")
 PROBLEM_ID = "pfr_chain"
-PROTOCOL_ID = "operator-cartesian-v1"
 FIELDS = ("T", "P", "X", "velocity")
 CONSTANTS = (
     "length",
@@ -59,12 +56,21 @@ MAX_EPOCHS = 40
 NUM_SAMPLES = 15
 PIN_MEMORY = torch.cuda.is_available()
 
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=FIELDS,
+    units=UNITS,
+    coordinates=("z",),
+    protocol="operator-cartesian-v1",
+    tune_epochs=MAX_EPOCHS,
+    samples=NUM_SAMPLES,
+    **problem_paths("pfr"),
+)
+
 
 def parse_args(*, description: str | None = None) -> argparse.Namespace:
     args = parse_operator_args(
-        PATHS,
-        tune_epochs=MAX_EPOCHS,
-        samples=NUM_SAMPLES,
+        PROBLEM,
         description=description or __doc__,
     )
     resolve_data_cache(args, partial(raw_dataset, args.data_dir))
@@ -171,31 +177,6 @@ def final_data(
             item.close()
 
 
-def experiment_spec(model_id: str, args: argparse.Namespace) -> ExperimentSpec:
-    return ExperimentSpec(
-        problem_id=PROBLEM_ID,
-        model_id=model_id,
-        benchmark_protocol_id=PROTOCOL_ID,
-        dataset_fingerprints={
-            name: fingerprint_path(args.data_dir / f"{PROBLEM_ID}_{split}.h5")
-            for name, split in (
-                ("train", "train"),
-                ("validation", "valid"),
-                ("test", "test"),
-            )
-        },
-        fields=FIELDS,
-        channels=FIELDS,
-        units=UNITS,
-        coordinates=("z",),
-        selected_test_case_ids=range(
-            min(args.plot_cases, args.max_cases or args.plot_cases)
-        ),
-        tuning_budget={"samples": args.samples, "epochs": args.tune_epochs},
-        project_root=PATHS.root,
-    )
-
-
 def tuning_settings(
     args: argparse.Namespace, context: RunContext, *, tune_metric: str
 ) -> TuningConfig:
@@ -210,5 +191,5 @@ def tuning_settings(
         seed=context.seed,
         device=context.device,
         **tuning_resources(args),
-        temp_dir=PATHS.ray,
+        temp_dir=PROBLEM.ray_dir,
     )

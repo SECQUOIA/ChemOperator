@@ -17,19 +17,13 @@ from chem_operator.experiments import (
     LossTerm,
     OperatorTrainer,
     evaluate_fields,
+    operator_spec,
     parse_operator_args,
     reader_split,
     resolve_data_cache,
     run_operator,
 )
-from experiments.pipe_flow.common import (
-    FIELDS,
-    MAX_EPOCHS,
-    NUM_SAMPLES,
-    PATHS,
-    PROBLEM_ID,
-    UNITS,
-)
+from experiments.pipe_flow.common import FIELDS, PROBLEM
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
     Normalization,
@@ -38,7 +32,6 @@ from experiments.pipe_flow.physics_data import (
     load_physics_split,
     raw_split,
 )
-from chem_operator.experiments import operator_spec
 
 
 MODEL_IDS = {"data": "fno_data", "physics": "fno_physics"}
@@ -218,7 +211,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=("data", "physics", "both"), default="both")
     args = parse_operator_args(
-        PATHS, tune_epochs=MAX_EPOCHS, samples=NUM_SAMPLES, parser=parser
+        PROBLEM, parser=parser
     )
 
     training = load_physics_split(args.data_dir, "train", args.max_cases)
@@ -237,12 +230,9 @@ def main() -> None:
     for variant in variants:
         model_id = MODEL_IDS[variant]
         space = search_space(variant)
-        spec = operator_spec(
-            args, PATHS, PROBLEM_ID, model_id,
-            FIELDS, UNITS, ("r",),
-        )
         run_operator(
-            args, PATHS, spec, partial(dataset_factory, cache=args.cache_data),
+            args, PROBLEM, operator_spec(args, PROBLEM, model_id),
+            partial(dataset_factory, cache=args.cache_data),
             lambda config, run_context: make_trainer(config, run_context, statistics),
             space,
             lambda trainer, data, run_context: evaluate_fields(

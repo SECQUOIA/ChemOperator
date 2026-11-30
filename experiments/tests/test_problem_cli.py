@@ -43,7 +43,7 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
 
     monkeypatch.setattr(sys, "argv", ["model.py"])
     args = common.parse_args()
-    assert args.data_dir == common.PATHS.data
+    assert args.data_dir == common.PROBLEM.data_dir
     assert (args.epochs, args.max_cases) == (None, None)
     assert (args.tune_epochs, args.samples) == (common.MAX_EPOCHS, common.NUM_SAMPLES)
     assert args.plot_cases == 2

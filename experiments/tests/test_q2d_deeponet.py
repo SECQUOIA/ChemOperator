@@ -15,7 +15,7 @@ import torch
 from chem_operator.datasets import SimulationDatasetGenerator, SimulationRecord
 from chem_operator.experiments import (
     DeepONetTrainer, ExperimentRunner, RunContext, deeponet_training_config,
-    evaluate_fields, load_run, unwrap_dataset, validate_model_comparison,
+    evaluate_fields, load_run, operator_spec, unwrap_dataset, validate_model_comparison,
 )
 from experiments.q2d.dataset_generator import CMRSim
 from chem_operator.normalization import normalizer_from_state_dict
@@ -291,7 +291,7 @@ def test_deeponet_runs_plot_and_compare_with_fno(data_dir, tmp_path, monkeypatch
                                   normalizer, geometry, (6, 4))
     raw, data = common.make_adapter(data_dir / "q2d_cmr_test.h5", normalizer, geometry)
     try:
-        ExperimentRunner(context, common.experiment_spec(args, "fno")).run(
+        ExperimentRunner(context, operator_spec(args, common.PROBLEM, "fno")).run(
             trainer, data, data, data, config=fno_config,
             evaluator=lambda trained, dataset, ctx: evaluate_fields(
                 trained, dataset, ctx, labels=tuple(c.label for c in common.OUTPUT_CHANNELS),

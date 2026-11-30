@@ -173,8 +173,8 @@ def test_both_variant_uses_explicit_independent_model_ids(monkeypatch, tmp_path)
     monkeypatch.setattr(NEMO_FNO, "adapter_radial_spacing", lambda data: 0.1)
     monkeypatch.setattr(
         NEMO_FNO,
-        "experiment_spec",
-        lambda _args, model_id: SimpleNamespace(model_id=model_id),
+        "operator_spec",
+        lambda _args, _problem, model_id: SimpleNamespace(model_id=model_id),
     )
     calls = []
     monkeypatch.setattr(

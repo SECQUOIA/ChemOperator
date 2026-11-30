@@ -7,9 +7,9 @@ from neuralop.models import FNO
 from ray import tune
 import torch
 from chem_operator.experiments import OperatorTrainer, LossTerm
-from chem_operator.experiments import run_operator, evaluate_fields
+from chem_operator.experiments import operator_spec, run_operator, evaluate_fields
 from experiments.pipe_flow_transient.common import (
-    PATHS,
+    PROBLEM,
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
     PHYSICS_CONSTANT_NAMES,
@@ -26,7 +26,6 @@ from experiments.pipe_flow_transient.common import (
     adapter_radial_spacing,
     training_pde_name,
     PROBLEM_ID,
-    experiment_spec,
     parse_args,
 )
 
@@ -60,7 +59,7 @@ def make_trainer(config, context, normalizer):
 def main():
     args = parse_args()
     normalizer = fit_normalizer(args.data_dir, args.max_cases)
-    run_operator(args, PATHS, experiment_spec(args, MODEL_ID),
+    run_operator(args, PROBLEM, operator_spec(args, PROBLEM, MODEL_ID),
         field_split_factory(args, normalizer),
         lambda config, context: make_trainer(config, context, normalizer), search_space(),
         lambda trainer, data, context: evaluate_fields(trainer, data, context,

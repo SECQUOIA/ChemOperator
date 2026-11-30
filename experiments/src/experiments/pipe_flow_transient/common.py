@@ -14,12 +14,11 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 from chem_operator.models import DeepONetTrainingConfig
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
-from chem_operator.experiments import OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, operator_spec, reader_split, resolve_data_cache, run_operator
-PATHS = example_paths(__file__, dataset="pipe_flow_transient")
+from chem_operator.experiments import OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, operator_spec, reader_split, resolve_data_cache, run_operator
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
@@ -42,6 +41,19 @@ SEED = 42
 # 2 x --tune-epochs unless --epochs is given.
 TUNE_EPOCHS = 10
 NUM_SAMPLES = 15
+
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=FIELD_NAMES,
+    units={"velocity": "m/s"},
+    coordinates=("t", "r"),
+    protocol="operator-cartesian-v1",
+    tune_epochs=TUNE_EPOCHS,
+    samples=NUM_SAMPLES,
+    **problem_paths("pipe_flow_transient"),
+)
+# The rollout scripts score one-step predictions instead of whole fields.
+ROLLOUT_PROTOCOL = "rollout-one-step-v1"
 
 PDE_REGISTRY: dict[str, type[PDE]] = {
     TransientHagenPoiseuille.__name__: TransientHagenPoiseuille,
@@ -226,17 +238,8 @@ def training_pde_name(data_dir: Path) -> str:
     finally:
         dataset.close()
 
-def experiment_spec(args, model_id):
-    return operator_spec(args, PATHS, PROBLEM_ID, model_id,
-                         FIELD_NAMES, {"velocity": "m/s"}, ("t", "r"))
-
 def parse_args(*, parser=None):
-    return parse_operator_args(
-        PATHS,
-        tune_epochs=TUNE_EPOCHS,
-        samples=NUM_SAMPLES,
-        parser=parser,
-    )
+    return parse_operator_args(PROBLEM, parser=parser)
 
 
 def rollout_raw_dataset(
@@ -530,14 +533,8 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
     ``dataset_factory`` defaults to :func:`rollout_split_factory`, which resolves
     ``--data-cache``; pass one when the cache was already resolved.
     """
-    from dataclasses import replace
-
-    spec = replace(
-        experiment_spec(args, model_id),
-        benchmark_protocol_id="rollout-one-step-v1",
-    )
     run_operator(
-        args, PATHS, spec,
+        args, PROBLEM, operator_spec(args, PROBLEM, model_id, protocol=ROLLOUT_PROTOCOL),
         dataset_factory or rollout_split_factory(args, normalizer, n_radial),
         trainer_factory,
         search_space,

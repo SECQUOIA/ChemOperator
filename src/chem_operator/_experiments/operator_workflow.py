@@ -23,25 +23,26 @@ from .workflow import (
     WorkflowStages, add_run_arguments, add_workflow_arguments, final_epochs, parse_workflow_args,
     run_context_from_namespace, tuning_resources,
 )
-from .artifacts import fingerprint_path
 from .metrics import StreamingRegressionMetrics
+from .problem import OperatorProblem
 from chem_operator._models.deeponet import relative_l2_loss
 
 
-def parse_operator_args(paths, *, tune_epochs, samples, description=None, parser=None):
-    """Parse the standard operator CLI with the problem's tuning budget.
+def parse_operator_args(problem: OperatorProblem, *, description=None, parser=None):
+    """Parse the standard operator CLI with the problem's defaults.
 
-    Problems set only the tuning defaults. ``--epochs`` is an optional override of
-    final-training epochs; read the resolved value with :func:`final_epochs`.
+    ``--data-dir``, ``--runs-root``, ``--tune-epochs`` and ``--samples`` default to
+    the problem's values. ``--epochs`` is an optional override of final-training
+    epochs; read the resolved value with :func:`final_epochs`.
     """
     parser = parser or argparse.ArgumentParser(description=description)
     add_workflow_arguments(parser)
-    add_run_arguments(parser, default_runs_root=paths.root / "artifacts" / "runs")
-    parser.add_argument("--data-dir", type=Path, default=paths.data)
+    add_run_arguments(parser, default_runs_root=problem.runs_root)
+    parser.add_argument("--data-dir", type=Path, default=problem.data_dir)
     parser.add_argument("--epochs", type=int, default=None,
                         help="Final-training epochs (default: 2 x --tune-epochs).")
-    parser.add_argument("--tune-epochs", type=int, default=tune_epochs)
-    parser.add_argument("--samples", type=int, default=samples)
+    parser.add_argument("--tune-epochs", type=int, default=problem.tune_epochs)
+    parser.add_argument("--samples", type=int, default=problem.samples)
     parser.add_argument("--max-cases", type=int, default=None)
     args = parse_workflow_args(parser)
     if (args.epochs is not None and args.epochs < 1) or min(args.tune_epochs, args.samples) < 1:
@@ -51,14 +52,22 @@ def parse_operator_args(paths, *, tune_epochs, samples, description=None, parser
     return args
 
 
-def operator_spec(args, paths, problem, model, fields, units, coordinates, *, channels=None):
+def operator_spec(args, problem: OperatorProblem, model_id, *, protocol=None):
+    """Return the run metadata of *model_id* on *problem*.
+
+    ``protocol`` overrides the problem's default benchmark protocol for a task that
+    is scored differently, such as one-step rollouts. The dataset fingerprints come
+    from the problem's fingerprint function applied to ``--data-dir``.
+    """
     return ExperimentSpec(
-        problem_id=problem, model_id=model, benchmark_protocol_id="operator-cartesian-v1",
-        dataset_fingerprints={name: fingerprint_path(args.data_dir / f"{problem}_{split}.h5")
-                              for name, split in (("train", "train"), ("validation", "valid"), ("test", "test"))},
-        fields=fields, channels=channels or fields, units=units, coordinates=coordinates,
+        problem_id=problem.problem_id, model_id=model_id,
+        benchmark_protocol_id=problem.protocol if protocol is None else protocol,
+        dataset_fingerprints=problem.dataset_fingerprints(args.data_dir),
+        fields=problem.fields, channels=problem.channels, units=problem.units,
+        coordinates=problem.coordinates,
         selected_test_case_ids=range(min(args.plot_cases, args.max_cases or args.plot_cases)),
-        tuning_budget={"samples": args.samples, "epochs": args.tune_epochs}, project_root=paths.root,
+        tuning_budget={"samples": args.samples, "epochs": args.tune_epochs},
+        project_root=problem.project_root,
     )
 
 
@@ -143,20 +152,23 @@ def opened_datasets(factory, splits):
         yield tuple(datasets)
 
 
-def operator_ray_runtime(paths, *, cpus, gpus, runtime_env=None):
-    """Local Ray runtime for operator tuning, with its temporary directory under ``paths.ray``.
+def operator_ray_runtime(ray_dir, *, cpus, gpus, runtime_env=None):
+    """Local Ray runtime for operator tuning, with its temporary directory at *ray_dir*.
 
     Workers run in the driver's environment and import installed packages, so no
     ``runtime_env`` is needed locally. A caller targeting a remote cluster may pass
     one (for example Ray's ``working_dir``, ``py_modules`` or ``pip``); it is used unchanged.
     """
-    return RayRuntimeConfig(temp_dir=paths.ray.resolve(), num_cpus=cpus, num_gpus=gpus,
+    return RayRuntimeConfig(temp_dir=Path(ray_dir).resolve(), num_cpus=cpus, num_gpus=gpus,
                             object_store_memory=100 * 1024**2, runtime_env=runtime_env)
 
 
-def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_space, evaluator,
-                 *, tune_metric, seed=42, after_run=None, runtime_env=None):
+def run_operator(args, problem: OperatorProblem, spec, dataset_factory, trainer_factory, search_space,
+                 evaluator, *, tune_metric, seed=42, after_run=None, runtime_env=None):
     """Tune, train, and evaluate one operator model under the canonical artifact contract.
+
+    ``spec`` comes from :func:`operator_spec` for the same ``problem``, whose
+    ``ray_dir`` holds Ray's temporary files.
 
     Tuning trials and final training both build their trainer with
     ``trainer_factory(config, context)``. The library sets ``config["seed"]`` to the
@@ -179,6 +191,8 @@ def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_spa
     ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed to
     Ray unchanged (for example for a remote cluster).
     """
+    if spec.problem_id != problem.problem_id:
+        raise ValueError(f"spec is for problem {spec.problem_id!r}, not {problem.problem_id!r}.")
     stages = WorkflowStages.from_namespace(args)
     context = run_context_from_namespace(args, problem=spec.problem_id, model=spec.model_id, seed=seed,
                                          provenance={"max_cases": args.max_cases})
@@ -197,7 +211,7 @@ def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_spa
         tuner = Tuner(trial_trainer, search_space, dataset_factory=trial_data, config=build_tuning_config(
             metric=tune_metric, samples=args.samples, epochs=args.tune_epochs,
             seed=context.seed, device=context.device, **tuning_resources(args),
-            temp_dir=paths.ray, runtime_env=runtime_env))
+            temp_dir=problem.ray_dir, runtime_env=runtime_env))
         tuning = runner.tune(tuner, None, None)
     if stages.train:
         config, source = resolve_train_config(stages.train_config, runner, tuning=tuning)

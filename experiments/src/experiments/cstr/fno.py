@@ -23,6 +23,7 @@ from chem_operator.experiments import (
     Tuner,
     WorkflowStages,
     final_epochs,
+    operator_spec,
     resolve_train_config,
     run_context_from_namespace,
     train_final,
@@ -32,11 +33,10 @@ from chem_operator.normalization import ZScoreNormalizer
 
 from experiments.cstr.common import (
     LOG_TIME_POINTS,
-    PATHS,
     PIN_MEMORY,
+    PROBLEM,
     PROBLEM_ID,
     SEED,
-    experiment_spec,
     limited,
     parse_args,
     prepare_normalizer,
@@ -235,11 +235,11 @@ def main() -> None:
         args, problem=PROBLEM_ID, model=MODEL_ID, seed=SEED,
         provenance={"max_cases": args.max_cases},
     )
-    runner = ExperimentRunner(context, experiment_spec(MODEL_ID, args))
+    runner = ExperimentRunner(context, operator_spec(args, PROBLEM, MODEL_ID))
     tuning = None
 
     if stages.tune:
-        PATHS.ray.mkdir(parents=True, exist_ok=True)
+        PROBLEM.ray_dir.mkdir(parents=True, exist_ok=True)
 
         def trial_data(_context: Any):
             return opened_data(("train", "valid"), normalizer, args)

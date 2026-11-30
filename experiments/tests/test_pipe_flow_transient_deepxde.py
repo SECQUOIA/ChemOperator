@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import math
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,14 +13,15 @@ import torch
 from torch.utils.data import DataLoader
 
 from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.experiments import ExperimentRunner, RunContext
+from chem_operator.experiments import ExperimentRunner, RunContext, operator_spec
 from chem_operator.plotting import plot_operator_fields, plot_operator_runs
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
 from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient.common import (
-    experiment_spec,
+    PROBLEM,
+    ROLLOUT_PROTOCOL,
     evaluate_rollout_run,
     fit_rollout_normalizer,
     open_rollout_split,
@@ -155,10 +155,7 @@ def test_canonical_runs_compare_in_operator_plot(data_dir, tmp_path):
                 tmp_path, problem="pipe_flow_transient", model=model_id,
                 run_id="comparison", seed=42,
             )
-            spec = replace(
-                experiment_spec(args, model_id),
-                benchmark_protocol_id="rollout-one-step-v1",
-            )
+            spec = operator_spec(args, PROBLEM, model_id, protocol=ROLLOUT_PROTOCOL)
             trainer = (
                 PODRolloutDeepXDETrainer(config(True), normalizer, 8, basis)
                 if basis is not None else RolloutDeepXDETrainer(config(False), normalizer, 8)

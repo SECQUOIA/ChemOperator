@@ -22,9 +22,9 @@ from chem_operator.datasets import (
     TargetTransformConfig,
     TrajectoryResamplingDataset,
 )
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.experiments import (
-    ExperimentSpec,
+    OperatorProblem,
     RunContext,
     TuningConfig,
     build_tuning_config,
@@ -40,10 +40,7 @@ from chem_operator.models import (
 from chem_operator.normalization import ZScoreNormalizer
 
 
-PATHS = example_paths(__file__, dataset="cstr")
-
 PROBLEM_ID = "cstr_non_isothermal"
-PROTOCOL_ID = "operator-cartesian-logtime-v1"
 FIELDS = ("T", "P", "X")
 CONSTANTS = ("heat_transfer_coefficient",)
 UNITS = {"T": "K", "P": "Pa", "X": "-"}
@@ -63,9 +60,7 @@ PIN_MEMORY = torch.cuda.is_available()
 
 def parse_args(*, description: str | None = None) -> argparse.Namespace:
     args = parse_operator_args(
-        PATHS,
-        tune_epochs=MAX_EPOCHS,
-        samples=NUM_SAMPLES,
+        PROBLEM,
         description=description or __doc__,
     )
     resolve_data_cache(args, partial(raw_dataset, args.data_dir))
@@ -154,6 +149,19 @@ def resampled_dataset_fingerprint(data_dir: Path, split: str) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=FIELDS,
+    units=UNITS,
+    coordinates=("t",),
+    protocol="operator-cartesian-logtime-v1",
+    fingerprint=resampled_dataset_fingerprint,
+    tune_epochs=MAX_EPOCHS,
+    samples=NUM_SAMPLES,
+    **problem_paths("cstr"),
+)
+
+
 def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
     """Fit normalization once on the driver, on the selected training cases."""
     raw = raw_dataset(args.data_dir, "train")
@@ -209,31 +217,6 @@ def final_data(
             item.close()
 
 
-def experiment_spec(model_id: str, args: argparse.Namespace) -> ExperimentSpec:
-    return ExperimentSpec(
-        problem_id=PROBLEM_ID,
-        model_id=model_id,
-        benchmark_protocol_id=PROTOCOL_ID,
-        dataset_fingerprints={
-            name: resampled_dataset_fingerprint(args.data_dir, split)
-            for name, split in (
-                ("train", "train"),
-                ("validation", "valid"),
-                ("test", "test"),
-            )
-        },
-        fields=FIELDS,
-        channels=FIELDS,
-        units=UNITS,
-        coordinates=("t",),
-        selected_test_case_ids=range(
-            min(args.plot_cases, args.max_cases or args.plot_cases)
-        ),
-        tuning_budget={"samples": args.samples, "epochs": args.tune_epochs},
-        project_root=PATHS.root,
-    )
-
-
 def tuning_settings(
     args: argparse.Namespace, context: RunContext, *, tune_metric: str
 ) -> TuningConfig:
@@ -248,5 +231,5 @@ def tuning_settings(
         seed=context.seed,
         device=context.device,
         **tuning_resources(args),
-        temp_dir=PATHS.ray,
+        temp_dir=PROBLEM.ray_dir,
     )

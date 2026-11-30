@@ -13,14 +13,13 @@ from ray import tune
 from torch import nn
 from torch.utils.data import Dataset
 
-from chem_operator.experiments import run_operator
+from chem_operator.experiments import operator_spec, run_operator
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from experiments.pfr_heat import deeponet_fno
 from experiments.pfr_heat.common import (
-    PATHS,
     PFR_INPUTS,
     PFR_OUTPUTS,
-    experiment_spec,
+    PROBLEM,
     fit_training_normalizers,
     open_split,
     split_factory,
@@ -174,8 +173,8 @@ def main():
         model_id = MODEL_IDS[variant]
         run_operator(
             args,
-            PATHS,
-            experiment_spec(args, model_id),
+            PROBLEM,
+            operator_spec(args, PROBLEM, model_id),
             dataset_factory,
             lambda config, context, selected=variant: make_trainer(
                 config, context, pod, pfr, wall, shape, variant=selected

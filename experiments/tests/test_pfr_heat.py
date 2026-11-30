@@ -264,8 +264,8 @@ def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) ->
         monkeypatch.setattr(module, "split_factory", lambda *args: factories.append(args) or object())
         monkeypatch.setattr(
             module,
-            "experiment_spec",
-            lambda _args, model_id: SimpleNamespace(model_id=model_id),
+            "operator_spec",
+            lambda _args, _problem, model_id: SimpleNamespace(model_id=model_id),
         )
         calls = []
         monkeypatch.setattr(

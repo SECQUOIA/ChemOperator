@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,6 +18,7 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     ExperimentRunner,
     ExperimentSpec,
+    OperatorProblem,
     OperatorTrainer,
     RunContext,
     Tuner,
@@ -51,6 +51,16 @@ def spec(tmp_path: Path) -> ExperimentSpec:
         selected_test_case_ids=(0,),
         tuning_budget={"samples": 1, "epochs": 2},
         project_root=tmp_path,
+    )
+
+
+def problem(tmp_path: Path, *, ray_dir: Path | None = None, tune_epochs: int = 1,
+            samples: int = 1) -> OperatorProblem:
+    return OperatorProblem(
+        problem_id="synthetic", fields=("temperature",), units={"temperature": "K"},
+        coordinates=("x", "y"), protocol="test-v1", tune_epochs=tune_epochs, samples=samples,
+        project_root=tmp_path, data_dir=tmp_path, runs_root=tmp_path / "runs",
+        ray_dir=ray_dir or tmp_path / "ray",
     )
 
 
@@ -97,15 +107,15 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
                                {"batch_size": 2, "learning_rate": 1.0e-2, **config})
 
     # Ray's socket paths must stay short, so its temporary directory is not under tmp_path.
-    paths = SimpleNamespace(root=tmp_path, data=tmp_path,
-                            ray=Path("/tmp") / f"co-ray-{os.getpid()}-factory")
+    synthetic = problem(tmp_path, ray_dir=Path("/tmp") / f"co-ray-{os.getpid()}-factory",
+                        tune_epochs=5, samples=3)
     monkeypatch.setattr(sys, "argv", [
         "model.py", "--tune-seed", "7", "--tune-epochs", "2", "--samples", "1", "--plot-cases", "1",
         "--device", "cpu", "--runs-root", str(tmp_path / "runs"), "--run-id", "r",
     ])
-    args = parse_operator_args(paths, tune_epochs=5, samples=3)
+    args = parse_operator_args(synthetic)
     context = run_operator(
-        args, paths, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: TinyFields()),
+        args, synthetic, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: TinyFields()),
         trainer_factory, {"learning_rate": tune.choice([1.0e-2])}, evaluate,
         tune_metric="best_valid_relative_l2",
     )
@@ -202,10 +212,10 @@ def test_gpu_trial_demand_does_not_override_visible_node_capacity(
 
 
 def _operator_args(monkeypatch, tmp_path, *argv):
-    paths = SimpleNamespace(root=tmp_path, data=tmp_path, ray=tmp_path / "ray")
+    synthetic = problem(tmp_path, samples=4)
     monkeypatch.setattr(sys, "argv", ["model.py", "--device", "cpu", "--runs-root",
                                       str(tmp_path / "runs"), "--run-id", "r", *argv])
-    return paths, parse_operator_args(paths, tune_epochs=1, samples=4)
+    return synthetic, parse_operator_args(synthetic)
 
 
 def test_resource_flags_default_to_one_cpu_and_no_limits(monkeypatch, tmp_path) -> None:
@@ -253,11 +263,11 @@ def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_pa
             pass
 
     monkeypatch.setattr(operator_workflow, "Tuner", fake_tuner)
-    paths, args = _operator_args(monkeypatch, tmp_path, "--no-train", "--cpus-per-trial", "3",
+    synthetic, args = _operator_args(monkeypatch, tmp_path, "--no-train", "--cpus-per-trial", "3",
                                  "--gpus-per-trial", "0.5", "--concurrent-trials", "2",
                                  "--time-budget", "90")
     with pytest.raises(Captured) as captured:
-        run_operator(args, paths, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: [0, 1, 2]),
+        run_operator(args, synthetic, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: [0, 1, 2]),
                      trainer_factory=None, search_space={"width": 1}, evaluator=None,
                      tune_metric="best_valid_data_loss")
     config = captured.value.args[0]

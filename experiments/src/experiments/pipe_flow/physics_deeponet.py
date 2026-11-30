@@ -21,13 +21,14 @@ from chem_operator.experiments import (
     LossTerm,
     OperatorTrainer,
     StreamingRegressionMetrics,
+    operator_spec,
     parse_operator_args,
     reader_split,
     resolve_data_cache,
     run_operator,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
-from experiments.pipe_flow.common import MAX_EPOCHS, NUM_SAMPLES, PATHS
+from experiments.pipe_flow.common import PROBLEM
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
     Normalization,
@@ -35,7 +36,6 @@ from experiments.pipe_flow.physics_data import (
     PipeCases,
     fit_physics_normalization,
     load_physics_split,
-    physics_experiment_spec,
     raw_split,
 )
 
@@ -245,7 +245,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=("data", "physics", "both"), default="both")
     args = parse_operator_args(
-        PATHS, tune_epochs=MAX_EPOCHS, samples=NUM_SAMPLES, parser=parser
+        PROBLEM, parser=parser
     )
 
     verify_exact_residual()
@@ -264,7 +264,7 @@ def main() -> None:
     for variant in variants:
         model_id = MODEL_IDS[variant]
         run_operator(
-            args, PATHS, physics_experiment_spec(args, model_id),
+            args, PROBLEM, operator_spec(args, PROBLEM, model_id),
             partial(dataset_factory, cache=args.cache_data),
             lambda config, run_context, selected=variant: make_trainer(
                 dict(config, physics_weight=0.0) if selected == "data" else config, run_context, statistics

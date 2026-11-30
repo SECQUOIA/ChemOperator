@@ -176,7 +176,7 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
 def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
     """A canonical CPU run reloads its checkpoint and plots without its data."""
     from argparse import Namespace
-    from chem_operator.experiments import ExperimentRunner, RunContext, load_run
+    from chem_operator.experiments import ExperimentRunner, RunContext, load_run, operator_spec
     from chem_operator.plotting import plot_operator_runs
     from chem_operator.normalization import normalizer_from_state_dict
     splits = ExitStack()
@@ -189,7 +189,7 @@ def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
     args = Namespace(data_dir=fno_data_dir, samples=1, tune_epochs=1, plot_cases=1, max_cases=1)
     try:
         trainer = FNO_SCRIPT.make_trainer(config, context, fno_normalizer)
-        result = ExperimentRunner(context, FNO_SCRIPT.experiment_spec(args, "transient_fno")).run(
+        result = ExperimentRunner(context, operator_spec(args, FNO_SCRIPT.PROBLEM, "transient_fno")).run(
             trainer, train, valid, valid, config=config,
             evaluator=lambda t,d,c: FNO_SCRIPT.evaluate_fields(t,d,c,labels=("velocity",),coordinate_names=("t","r"),cases=1))
         assert all(math.isfinite(v) for v in result.evaluation.metrics.values())

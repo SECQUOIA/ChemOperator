@@ -13,10 +13,10 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, ModelConstants, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics
-from chem_operator.experiments import run_operator
+from chem_operator.experiments import operator_spec, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
-    PATHS,
+    PROBLEM,
     CHECKPOINT,
     SEED,
     PFR_INPUTS,
@@ -42,7 +42,6 @@ from experiments.pfr_heat.common import (
     fit_training_normalizers,
     split_factory,
     PROBLEM_ID,
-    experiment_spec,
     parse_args,
 )
 
@@ -286,7 +285,7 @@ def main():
     for variant in variants:
         model_id = MODEL_IDS[variant]
         run_operator(
-            args, PATHS, experiment_spec(args, model_id),
+            args, PROBLEM, operator_spec(args, PROBLEM, model_id),
             dataset_factory,
             lambda config,context,selected=variant: make_trainer(
                 config,context,pfr,wall,shape,variant=selected

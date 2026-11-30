@@ -22,17 +22,17 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     LossTerm,
     StreamingRegressionMetrics,
+    operator_spec,
     run_operator,
 )
 from experiments.pfr_heat.common import (
     EXPECTED_PDES,
-    PATHS,
     PFR_INPUTS,
     PFR_OUTPUTS,
     WALL_CONDITIONS,
     WALL_GAS,
+    PROBLEM,
     WALL_OUTPUTS,
-    experiment_spec,
     fit_training_normalizers,
     parse_args,
     split_factory,
@@ -407,8 +407,8 @@ def main():
         model_id = MODEL_IDS[variant]
         run_operator(
             args,
-            PATHS,
-            experiment_spec(args, model_id),
+            PROBLEM,
+            operator_spec(args, PROBLEM, model_id),
             dataset_factory,
             lambda config, context, selected=variant: make_trainer(
                 config, context, pfr, wall, shape, variant=selected

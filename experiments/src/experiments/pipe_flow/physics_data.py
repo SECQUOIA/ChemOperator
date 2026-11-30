@@ -15,8 +15,7 @@ import torch
 from torch.utils.data import Dataset
 
 from chem_operator.datasets import ChemOperatorDataset
-from chem_operator.experiments import operator_spec
-from experiments.pipe_flow.common import CONSTANTS, FIELDS, PATHS, PROBLEM_ID, UNITS
+from experiments.pipe_flow.common import CONSTANTS, PROBLEM_ID
 
 
 BRANCH_NAMES = CONSTANTS
@@ -155,7 +154,3 @@ class PhysicsPipeDataset(Dataset):
             "y": (case["target"] - statistics.velocity_mean) / statistics.velocity_std,
             "reference": case["target"],
         }
-
-
-def physics_experiment_spec(args, model_id):
-    return operator_spec(args, PATHS, PROBLEM_ID, model_id, FIELDS, UNITS, ("r",))

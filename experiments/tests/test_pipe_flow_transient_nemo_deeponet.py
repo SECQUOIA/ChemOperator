@@ -152,12 +152,12 @@ def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
 
     monkeypatch.setattr(script, "raw_dataset", lambda *args, **kwargs: Raw())
     monkeypatch.setattr(script, "dataset_pde_name", lambda _: "TransientHagenPoiseuille")
-    monkeypatch.setattr(script, "experiment_spec", lambda _args, model_id: SimpleNamespace(model_id=model_id, benchmark_protocol_id="other"))
-    monkeypatch.setattr(script, "replace", lambda spec, **kwargs: spec)
+    monkeypatch.setattr(script, "operator_spec", lambda _args, _problem, model_id, protocol=None: SimpleNamespace(model_id=model_id, benchmark_protocol_id=protocol))
     calls = []
-    monkeypatch.setattr(script, "run_operator", lambda _args, _paths, spec, _data, _trainer, space, _eval, **_options: calls.append((spec.model_id, space)))
+    monkeypatch.setattr(script, "run_operator", lambda _args, _problem, spec, _data, _trainer, space, _eval, **_options: calls.append((spec.model_id, space, spec.benchmark_protocol_id)))
     script.main()
     assert [item[0] for item in calls] == ["nemo_deeponet_data", "nemo_deeponet_physics"]
+    assert {item[2] for item in calls} == {"rollout-one-step-v1"}
     assert len(factories) == 1
     assert calls[0][1]["physics_weight"] == 0.0
     assert calls[1][1]["physics_weight"] != 0.0

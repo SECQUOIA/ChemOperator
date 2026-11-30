@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
 from typing import Any, Mapping
 
 import torch
@@ -16,17 +15,18 @@ from torch.nn import functional as F
 from chem_operator.experiments import (
     OperatorTrainer,
     LossTerm,
+    operator_spec,
     run_operator,
 )
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     FIELD_NAMES,
-    PATHS,
     PDE_REGISTRY,
+    PROBLEM,
+    ROLLOUT_PROTOCOL,
     RolloutAdapter,
     dataset_pde_name,
     evaluate_rollout_run as evaluate_run,
-    experiment_spec,
     fit_rollout_normalizer as fit_normalizer,
     fourier_times as _fourier_times,
     open_rollout_split,
@@ -214,9 +214,8 @@ def main():
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
-        spec = replace(experiment_spec(args, MODEL_IDS[variant]), benchmark_protocol_id="rollout-one-step-v1")
         run_operator(
-            args, PATHS, spec,
+            args, PROBLEM, operator_spec(args, PROBLEM, MODEL_IDS[variant], protocol=ROLLOUT_PROTOCOL),
             dataset_factory,
             lambda config, context, selected=variant: make_trainer(
                 config, context, normalizer, n_radial, pde_name=pde_name,

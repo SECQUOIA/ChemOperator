@@ -15,7 +15,7 @@ from scipy.interpolate import RegularGridInterpolator
 import torch
 from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.models import (
     FNOAdapter, FNOChannel, PODTransform, fit_fno_zscore_normalizer, relative_l2_loss,
 )
@@ -25,6 +25,7 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     OperatorTrainer,
     LossTerm,
+    OperatorProblem,
     RunContext,
     deeponet_training_config,
     evaluate_fields,
@@ -36,7 +37,6 @@ from chem_operator.experiments import (
     unwrap_dataset,
 )
 from ray import tune
-PATHS = example_paths(__file__, dataset="q2d_cmr")
 
 PROBLEM_ID = "q2d_cmr"
 SEED = 42
@@ -107,6 +107,17 @@ OUTPUT_CHANNELS = (
     ),
 )
 OUTPUT_LABELS = tuple(channel.label for channel in OUTPUT_CHANNELS)
+
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=OUTPUT_LABELS,
+    units={channel.label: channel.unit for channel in OUTPUT_CHANNELS},
+    coordinates=COORDINATE_NAMES,
+    protocol="operator-cartesian-v1",
+    tune_epochs=TUNE_EPOCHS,
+    samples=TUNE_SAMPLES,
+    **problem_paths("q2d_cmr"),
+)
 
 
 @dataclass(frozen=True)
@@ -413,17 +424,12 @@ def find_superresolution_pair(
     raise RuntimeError("No matched coarse/fine case exists for superresolution.")
 
 
-def experiment_spec(args, model_id):
-    return operator_spec(args, PATHS, PROBLEM_ID, model_id,
-                         OUTPUT_LABELS, {channel.label: channel.unit for channel in OUTPUT_CHANNELS},
-                         COORDINATE_NAMES)
-
 def parse_args(*, model_name: str = "FNO", benchmark: bool = True):
     parser = argparse.ArgumentParser(description=f"Tune and train a Q2D {model_name} with canonical artifacts.")
     if benchmark:
         parser.add_argument("--benchmark", action=argparse.BooleanOptionalAction, default=True,
                             help="Evaluate available mesh-sweep files and save cost and superresolution artifacts.")
-    return parse_operator_args(PATHS, tune_epochs=TUNE_EPOCHS, samples=TUNE_SAMPLES, parser=parser)
+    return parse_operator_args(PROBLEM, parser=parser)
 
 ModelFactory = Callable[[Mapping[str, Any], torch.device], torch.nn.Module]
 
@@ -491,8 +497,8 @@ def run_model(
 
     run_operator(
         args,
-        PATHS,
-        experiment_spec(args, model_id),
+        PROBLEM,
+        operator_spec(args, PROBLEM, model_id),
         partial(dataset_factory, cache=args.cache_data),
         lambda config, context: make_trainer(
             model_factory, config, context, normalizer, geometry, shape
@@ -716,7 +722,7 @@ def run_deeponet(
         )
 
     return run_operator(
-        args, PATHS, experiment_spec(args, model_id), partial(dataset_factory, cache=args.cache_data),
+        args, PROBLEM, operator_spec(args, PROBLEM, model_id), partial(dataset_factory, cache=args.cache_data),
         trainer_factory,
         search_space, partial(evaluate_q2d_deeponet, cases=args.plot_cases),
         seed=SEED, tune_metric="best_valid_loss",

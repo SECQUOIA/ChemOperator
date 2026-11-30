@@ -10,9 +10,9 @@ import torch
 from torch.nn import functional as torch_functional
 from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import OperatorTrainer, LossTerm
-from chem_operator.experiments import run_operator, evaluate_fields
+from chem_operator.experiments import operator_spec, run_operator, evaluate_fields
 from experiments.pipe_flow_transient.common import (
-    PATHS,
+    PROBLEM,
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
     PHYSICS_CONSTANT_NAMES,
@@ -30,7 +30,6 @@ from experiments.pipe_flow_transient.common import (
     adapter_radial_spacing,
     training_pde_name,
     PROBLEM_ID,
-    experiment_spec,
     parse_args,
 )
 
@@ -273,7 +272,7 @@ def main():
     for variant in variants:
         model_id = MODEL_IDS[variant]
         run_operator(
-            args, PATHS, experiment_spec(args, model_id),
+            args, PROBLEM, operator_spec(args, PROBLEM, model_id),
             dataset_factory,
             lambda config, context, selected=variant: make_trainer(
                 config, context, normalizer, pde_name=pde_name,

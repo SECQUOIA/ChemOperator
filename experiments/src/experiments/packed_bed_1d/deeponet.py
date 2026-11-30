@@ -4,11 +4,10 @@ from functools import partial
 from typing import Any
 
 from experiments.packed_bed_1d.common import (
-    PATHS,
     PIN_MEMORY,
+    PROBLEM,
     PROBLEM_ID,
     SEED,
-    experiment_spec,
     final_data,
     parse_args,
     prepare_normalizer,
@@ -25,6 +24,7 @@ from chem_operator.experiments import (
     deeponet_training_config,
     evaluate_deeponet,
     final_epochs,
+    operator_spec,
     resolve_train_config,
     run_context_from_namespace,
     train_final,
@@ -59,7 +59,7 @@ def main() -> None:
         seed=SEED,
         provenance={"max_cases": args.max_cases},
     )
-    runner = ExperimentRunner(context, experiment_spec(MODEL_ID, args))
+    runner = ExperimentRunner(context, operator_spec(args, PROBLEM, MODEL_ID))
     tuning = None
     result = None
 
@@ -73,7 +73,7 @@ def main() -> None:
         )
 
     if stages.tune:
-        PATHS.ray.mkdir(parents=True, exist_ok=True)
+        PROBLEM.ray_dir.mkdir(parents=True, exist_ok=True)
         tuning = runner.tune(
             Tuner(
                 make_trainer,

@@ -8,10 +8,9 @@ from typing import Any
 import torch
 from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import parse_operator_args, operator_spec, reader_split, resolve_data_cache
-PATHS = example_paths(__file__, dataset="pfr_heat")
+from chem_operator.experiments import OperatorProblem, parse_operator_args, reader_split, resolve_data_cache
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 SEED = 42
@@ -41,6 +40,18 @@ HISTORY_KEYS = (
     "data_loss", "species_loss", "gas_loss", "solid_loss", "bc_loss",
     "total_loss", "valid_relative_l2", "valid_species_loss",
     "valid_gas_loss", "valid_solid_loss", "valid_bc_loss",
+)
+
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=PFR_OUTPUTS + WALL_OUTPUTS,
+    channels={"pfr": list(PFR_OUTPUTS), "wall": list(WALL_OUTPUTS)},
+    units={"F_A": "mol/s", "F_B": "mol/s", "F_C": "mol/s", "T_gas": "K", "T_solid": "K"},
+    coordinates={"pfr": ["z"], "wall": ["z", "r"]},
+    protocol="operator-cartesian-v1",
+    tune_epochs=TUNE_EPOCHS,
+    samples=TUNE_SAMPLES,
+    **problem_paths("pfr_heat"),
 )
 
 def raw_dataset(
@@ -263,16 +274,5 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
     return partial(factory, cache=args.cache_data)
 
 
-def experiment_spec(args, model_id):
-    return operator_spec(args, PATHS, PROBLEM_ID, model_id,
-        PFR_OUTPUTS + WALL_OUTPUTS, {"F_A": "mol/s", "F_B": "mol/s", "F_C": "mol/s", "T_gas": "K", "T_solid": "K"},
-        {"pfr": ["z"], "wall": ["z", "r"]}, channels={"pfr": list(PFR_OUTPUTS), "wall": list(WALL_OUTPUTS)})
-
 def parse_args(parser=None):
-    args = parse_operator_args(
-        PATHS,
-        tune_epochs=TUNE_EPOCHS,
-        samples=TUNE_SAMPLES,
-        parser=parser,
-    )
-    return args
+    return parse_operator_args(PROBLEM, parser=parser)
