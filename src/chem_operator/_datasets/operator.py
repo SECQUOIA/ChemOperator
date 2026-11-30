@@ -332,29 +332,11 @@ class ChemOperatorDataset(
             array = array.astype(target, copy=False)
         return array
 
-    def _cached_nbytes(self, dataset: h5py.Dataset, size: int | None = None) -> int:
+    def _cached_nbytes(self, dataset: h5py.Dataset) -> int:
         target = self._cache_numpy_dtype()
-        count = int(dataset.size if size is None else size)
         if target is not None and dataset.dtype.kind in self._NUMERIC_KINDS:
-            return count * target.itemsize
-        return count * dataset.dtype.itemsize
-
-    def sample_step_nbytes(self, index: int) -> int:
-        """Bytes of one coordinate step of the requested output fields.
-
-        Read from HDF5 metadata for the case behind sample ``index``, at the
-        itemsize the dataset returns. Wrappers that store samples on a new
-        grid use it to estimate their own cache.
-        """
-        case_name = self.sample_index[index][0]
-        n_steps = self.case_n_steps[case_name]
-        case = self._file()["cases"][case_name]
-        total = 0
-        for name in self.output_fields or ():
-            dataset = self._get_dataset(case["fields"], name)
-            if self._field_shape_matches_steps(dataset, n_steps):
-                total += self._cached_nbytes(dataset, dataset.size // n_steps)
-        return total
+            return dataset.size * target.itemsize
+        return dataset.size * dataset.dtype.itemsize
 
     def estimated_cache_nbytes(self) -> int:
         """Estimate preload memory from HDF5 metadata without reading data.
