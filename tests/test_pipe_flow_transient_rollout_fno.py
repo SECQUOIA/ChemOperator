@@ -71,7 +71,7 @@ def test_forward_maps_branch_features_to_next_profile(data_dir):
     raw, data = make_rollout_adapter(data_dir, "train", normalizer, 8)
     try:
         sample = data[0]
-        assert sample["branch"].shape == (14,)
+        assert sample["branch"].shape == (15,)
         assert sample["x"].shape == sample["y"].shape == (8,)
         batch = next(iter(DataLoader(data, batch_size=2)))
         model = RolloutFNO(config(), 8)

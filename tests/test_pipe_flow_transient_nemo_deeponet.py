@@ -58,7 +58,7 @@ def test_rollout_windows_and_physics(data_dir):
     try:
         assert raw.task == "rollout"
         sample = data[0]
-        assert sample["branch"].shape == (14,)
+        assert sample["branch"].shape == (15,)
         assert sample["x"].shape == (8,)
         assert sample["y"].shape == (8,)
         assert sample["physicsnemo_pde"] == "TransientHagenPoiseuille"
