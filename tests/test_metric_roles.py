@@ -17,9 +17,8 @@ from chem_operator.experiments import (
     RunContext,
     StreamingRegressionMetrics,
     Trainer,
-    Tuner,
-    TuningConfig,
 )
+from chem_operator._experiments import Tuner, TuningConfig
 from chem_operator.models import DeepONetTrainingConfig
 
 

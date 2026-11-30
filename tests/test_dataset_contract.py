@@ -14,7 +14,8 @@ from torch.utils.data import DataLoader, Dataset
 from chem_operator._experiments.data_loading import estimate_cache_nbytes, sample_cache_nbytes
 from chem_operator._experiments.operator_workflow import opened_datasets
 from chem_operator.datasets import ChemOperatorDataset
-from chem_operator.experiments import CachedSplit, reader_split, resolve_data_cache
+from chem_operator.experiments import CachedSplit, reader_split
+from chem_operator._experiments import resolve_data_cache
 
 
 class Reader:

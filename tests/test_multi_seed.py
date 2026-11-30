@@ -22,10 +22,12 @@ from chem_operator.experiments import (
     OperatorProblem,
     OperatorTrainer,
     RunContext,
-    WorkflowStages,
     add_run_arguments,
     add_workflow_arguments,
     load_run,
+)
+from chem_operator._experiments import (
+    WorkflowStages,
     resolve_train_config,
     run_context_from_namespace,
     train_final,

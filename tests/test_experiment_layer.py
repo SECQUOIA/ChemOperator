@@ -23,7 +23,6 @@ from chem_operator.experiments import (
     RunContext,
     StreamingRegressionMetrics,
     Trainer,
-    WorkflowStages,
     build_manifest,
     comparison_records,
     load_run,
@@ -31,6 +30,7 @@ from chem_operator.experiments import (
     shared_history,
     validate_model_comparison,
 )
+from chem_operator._experiments import WorkflowStages
 
 
 def context(tmp_path: Path, model: str = "tiny") -> RunContext:

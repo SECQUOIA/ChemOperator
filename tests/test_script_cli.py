@@ -10,13 +10,12 @@ import pytest
 
 from chem_operator.experiments import (
     OperatorProblem,
-    WorkflowStages,
     add_workflow_arguments,
     final_epochs,
     parse_operator_args,
     parse_workflow_args,
-    run_context_from_namespace,
 )
+from chem_operator._experiments import WorkflowStages, run_context_from_namespace
 
 
 def problem(tmp_path, *, tune_epochs: int = 1) -> OperatorProblem:

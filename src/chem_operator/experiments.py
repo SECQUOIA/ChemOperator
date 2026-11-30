@@ -1,4 +1,11 @@
-"""Public facade for reusable experiment infrastructure."""
+"""Public facade for reusable experiment infrastructure.
+
+Scripts describe a problem (:class:`OperatorProblem`) and a model
+(:class:`OperatorExperiment`) and call :func:`run_operator`, which owns the CLI
+stages, tuning, seeds, epochs, the data cache and final training. The helpers it
+uses for that (``Tuner``, ``build_tuning_config``, ``resolve_data_cache``, ...)
+live in the private ``chem_operator._experiments`` package.
+"""
 
 from chem_operator._experiments import (
     OperatorExperiment, OperatorProblem,
@@ -35,15 +42,11 @@ from chem_operator._experiments import (
     TimingRecorder,
     Trainer,
     TrainingOutcome,
-    Tuner,
-    TuningConfig,
     TuningOutcome,
-    WorkflowStages,
     add_run_arguments,
     add_workflow_arguments,
     parse_workflow_args,
     build_manifest,
-    build_tuning_config,
     count_parameters,
     comparison_records,
     default_batch_size,
@@ -65,17 +68,12 @@ from chem_operator._experiments import (
     recent_tuned_run,
     resolve_device,
     resolve_dtype,
-    resolve_train_config,
-    run_context_from_namespace,
-    tuning_resources,
     DATA_CACHE_MODES,
     data_loading_provenance,
     estimate_cache_nbytes,
-    resolve_data_cache,
     seed_worker,
     shared_history,
     tuning_source_dir,
-    train_final,
     validate_model_comparison,
     validate_manifest,
 )
