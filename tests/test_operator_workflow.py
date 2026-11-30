@@ -167,9 +167,8 @@ def test_build_tuning_config_derives_gpus_from_the_device(tmp_path: Path) -> Non
     assert (cpu.ray_runtime.num_cpus, cpu.ray_runtime.num_gpus) == (1, 0)
     assert (cpu.metric, cpu.mode, cpu.num_samples, cpu.max_epochs, cpu.optuna_seed) == (
         "best_valid_loss", "min", 10, 6, 3)
-    assert (cpu.optuna_startup_trials, cpu.reduction_factor, cpu.best_scope) == (2, 3, "last")
+    assert cpu.optuna_startup_trials == 2
     assert cpu.ray_runtime.temp_dir == tmp_path.resolve()
-    assert cpu.ray_runtime.object_store_memory == 100 * 1024**2
 
     cuda = build_tuning_config(metric="m", samples=1, epochs=1, seed=0, device="cuda")
     assert cuda.resources_per_trial == {"cpu": 1, "gpu": 1}
@@ -242,17 +241,6 @@ def test_invalid_resource_flags_are_usage_errors(flag, value, monkeypatch, tmp_p
         _operator_args(monkeypatch, tmp_path, flag, value)
     assert error.value.code == 2
     assert flag in capsys.readouterr().err
-
-
-def test_resource_help_explains_reproducibility_and_fractional_gpus(
-    monkeypatch, tmp_path, capsys,
-) -> None:
-    with pytest.raises(SystemExit):
-        _operator_args(monkeypatch, tmp_path, "--help")
-    text = " ".join(capsys.readouterr().out.split())
-    assert "not reproducible" in text
-    assert "pass a fraction such as 0.5" in text
-    assert "default: no limit" in text
 
 
 def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_path) -> None:

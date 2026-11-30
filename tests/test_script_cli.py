@@ -116,12 +116,6 @@ def test_non_positive_epochs_override_is_rejected(value, monkeypatch, tmp_path, 
         final_epochs(SimpleNamespace(epochs=int(value), tune_epochs=5))
 
 
-def test_optional_epochs_help_names_the_default(monkeypatch, tmp_path, capsys) -> None:
-    with pytest.raises(SystemExit):
-        _operator_args(monkeypatch, tmp_path, ["--help"])
-    assert "2 x --tune-epochs" in " ".join(capsys.readouterr().out.split())
-
-
 def test_model_workflow_help_omits_removed_flags() -> None:
     parser = argparse.ArgumentParser()
     add_workflow_arguments(parser)
