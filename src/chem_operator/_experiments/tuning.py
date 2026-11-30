@@ -404,16 +404,18 @@ def build_tuning_config(  # pylint: disable=too-many-arguments
     ``samples`` trials of up to ``epochs`` epochs are minimized on ``metric``, with
     Optuna seeded by ``seed``. Each trial requests ``cpus_per_trial`` CPUs and
     ``gpus_per_trial`` GPUs (default: 1 when ``device`` is CUDA, else 0). The local
-    Ray cluster's totals are separate: ``ray_cpus`` and ``ray_gpus`` default to the
-    per-trial request times ``max_concurrent_trials``. ``runtime_env`` is passed to
-    Ray unchanged; nothing is added to it.
+    Ray cluster's totals are separate: ``ray_cpus`` defaults to the per-trial
+    request times ``max_concurrent_trials``, rounded up. ``ray_gpus`` defaults to
+    Ray's visible-device detection when trials request GPUs, otherwise zero.
+    Fractional GPU requests belong to trials, not the node's hardware inventory.
+    ``runtime_env`` is passed to Ray unchanged; nothing is added to it.
     """
     if gpus_per_trial is None:
         gpus_per_trial = 1 if torch.device(device).type == "cuda" else 0
     if ray_cpus is None:
         ray_cpus = math.ceil(cpus_per_trial * max_concurrent_trials)
-    if ray_gpus is None:
-        ray_gpus = gpus_per_trial * max_concurrent_trials
+    if ray_gpus is None and gpus_per_trial == 0:
+        ray_gpus = 0
     return TuningConfig(
         metric=metric,
         mode="min",

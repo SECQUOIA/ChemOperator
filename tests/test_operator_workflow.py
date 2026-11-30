@@ -155,14 +155,15 @@ def test_build_tuning_config_derives_gpus_from_the_device(tmp_path: Path) -> Non
 
     cuda = build_tuning_config(metric="m", samples=1, epochs=1, seed=0, device="cuda")
     assert cuda.resources_per_trial == {"cpu": 1, "gpu": 1}
-    assert cuda.ray_runtime.num_gpus == 1
+    assert "num_gpus" not in cuda.ray_runtime.init_kwargs()
 
 
 def test_build_tuning_config_keeps_ray_totals_separate_from_trial_resources() -> None:
     shared = build_tuning_config(metric="m", samples=1, epochs=1, seed=0, device="cuda",
                                  cpus_per_trial=1.5, max_concurrent_trials=3)
     assert shared.resources_per_trial == {"cpu": 1.5, "gpu": 1}
-    assert (shared.ray_runtime.num_cpus, shared.ray_runtime.num_gpus) == (5, 3)
+    assert shared.ray_runtime.num_cpus == 5
+    assert "num_gpus" not in shared.ray_runtime.init_kwargs()
 
     explicit = build_tuning_config(metric="m", samples=1, epochs=1, seed=0, device="cuda",
                                    gpus_per_trial=0.5, ray_cpus=16, ray_gpus=2,
@@ -170,6 +171,30 @@ def test_build_tuning_config_keeps_ray_totals_separate_from_trial_resources() ->
     assert explicit.resources_per_trial == {"cpu": 1, "gpu": 0.5}
     assert (explicit.ray_runtime.num_cpus, explicit.ray_runtime.num_gpus) == (16, 2)
     assert explicit.ray_runtime.runtime_env == {"working_dir": "."}
+
+
+@pytest.mark.parametrize(("gpus_per_trial", "concurrency"), ((0.5, 1), (0.5, 3), (1, 2)))
+def test_gpu_trial_demand_does_not_override_visible_node_capacity(
+    gpus_per_trial, concurrency, monkeypatch,
+) -> None:
+    from ray._private import accelerators
+    from ray._private.accelerators.nvidia_gpu import NvidiaGPUAcceleratorManager
+    from ray._private.resource_and_label_spec import ResourceAndLabelSpec
+
+    # Model a two-GPU host restricted to one GPU by its job allocation.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(accelerators, "get_all_accelerator_resource_names", lambda: {"GPU"})
+    monkeypatch.setattr(accelerators, "get_accelerator_manager_for_resource",
+                        lambda _: NvidiaGPUAcceleratorManager)
+    monkeypatch.setattr(NvidiaGPUAcceleratorManager, "get_current_node_num_accelerators", lambda: 2)
+    config = build_tuning_config(metric="m", samples=3, epochs=1, seed=0, device="cuda",
+                                 gpus_per_trial=gpus_per_trial, max_concurrent_trials=concurrency)
+    assert config.resources_per_trial["gpu"] == gpus_per_trial
+    # Exercise Ray's hardware resolution, including its visibility cap, without
+    # starting workers or requiring physical GPUs on the test host.
+    _, node_gpus = ResourceAndLabelSpec._get_current_node_accelerator(
+        config.ray_runtime.init_kwargs().get("num_gpus"), {})
+    assert node_gpus == 1
 
 
 def _operator_args(monkeypatch, tmp_path, *argv):
@@ -233,7 +258,8 @@ def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_pa
     config = captured.value.args[0]
     assert config.resources_per_trial == {"cpu": 3.0, "gpu": 0.5}
     assert (config.max_concurrent_trials, config.time_budget_s) == (2, 90.0)
-    assert (config.ray_runtime.num_cpus, config.ray_runtime.num_gpus) == (6, 1.0)
+    assert config.ray_runtime.num_cpus == 6
+    assert "num_gpus" not in config.ray_runtime.init_kwargs()
 
 def test_run_provenance_records_resolved_tuning_resources(monkeypatch, tmp_path) -> None:
     _, args = _operator_args(monkeypatch, tmp_path)
