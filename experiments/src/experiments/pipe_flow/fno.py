@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping
-from functools import partial
 from typing import Any
 
 import torch
@@ -15,12 +14,11 @@ from torch.utils.data import Dataset
 
 from chem_operator.experiments import (
     LossTerm,
+    OperatorExperiment,
     OperatorTrainer,
     evaluate_fields,
-    operator_spec,
     parse_operator_args,
     reader_split,
-    resolve_data_cache,
     run_operator,
 )
 from experiments.pipe_flow.common import FIELDS, PROBLEM
@@ -35,7 +33,6 @@ from experiments.pipe_flow.physics_data import (
 
 
 MODEL_IDS = {"data": "fno_data", "physics": "fno_physics"}
-SEED = 42
 
 
 class PipeFNODataset(Dataset):
@@ -217,25 +214,23 @@ def main() -> None:
     training = load_physics_split(args.data_dir, "train", args.max_cases)
     statistics = fit_physics_normalization(training)
 
-    def dataset_factory(split: str, cache: bool = False):
+    def dataset_factory(split: str, cache: bool):
         return reader_split(
             lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
             lambda reader: PipeFNODataset(PipeCases(reader), statistics),
             cache=cache,
         )
 
-    resolve_data_cache(args, dataset_factory)
-
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
         space = search_space(variant)
-        run_operator(
-            args, PROBLEM, operator_spec(args, PROBLEM, model_id),
-            partial(dataset_factory, cache=args.cache_data),
-            lambda config, run_context: make_trainer(config, run_context, statistics),
-            space,
-            lambda trainer, data, run_context: evaluate_fields(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config, run_context: make_trainer(config, run_context, statistics),
+            search_space=space,
+            evaluate=lambda trainer, data, run_context: evaluate_fields(
                 trainer, data, run_context,
                 labels=FIELDS, coordinate_names=("r",), cases=args.plot_cases,
                 extra_metrics=lambda trained, held_out, ctx: {
@@ -243,9 +238,8 @@ def main() -> None:
                     if key in ("pde_loss", "boundary_loss")
                 },
             ),
-            seed=SEED,
             tune_metric="best_valid_data_loss",
-        )
+        ))
 
 
 if __name__ == "__main__":

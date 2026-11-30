@@ -10,7 +10,7 @@ import torch
 from torch.nn import functional as torch_functional
 from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import OperatorTrainer, LossTerm
-from chem_operator.experiments import operator_spec, run_operator, evaluate_fields
+from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
@@ -18,7 +18,6 @@ from experiments.pipe_flow_transient.common import (
     PHYSICS_CONSTANT_NAMES,
     INPUT_CHANNELS,
     OUTPUT_CHANNELS,
-    SEED,
     PDE_REGISTRY,
     CONSTANT_NAMES,
     PhysicsFNOAdapter,
@@ -271,21 +270,21 @@ def main():
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
-        run_operator(
-            args, PROBLEM, operator_spec(args, PROBLEM, model_id),
-            dataset_factory,
-            lambda config, context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config, context, selected=variant: make_trainer(
                 config, context, normalizer, pde_name=pde_name,
                 radial_spacing=spacing, variant=selected
             ),
-            search_space(variant),
-            lambda trainer, data, context: evaluate_fields(
+            search_space=search_space(variant),
+            evaluate=lambda trainer, data, context: evaluate_fields(
                 trainer, data, context, labels=FIELD_NAMES,
                 coordinate_names=("t", "r"), cases=args.plot_cases,
                 extra_metrics=physics_metrics
             ),
             tune_metric="best_valid_relative_l2",
-        )
+        ))
 
 if __name__ == "__main__":
     main()

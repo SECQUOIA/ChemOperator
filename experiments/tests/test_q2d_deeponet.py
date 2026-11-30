@@ -58,7 +58,7 @@ def config():
         "loss": "relative_l2", "width": 8, "latent_width": 4,
         "branch_hidden_layers": 1, "trunk_hidden_layers": 1,
         "activation": "tanh", "learning_rate": 1e-3, "weight_decay": 0.0,
-        "batch_size": 2, "epochs": 1, "seed": common.SEED,
+        "batch_size": 2, "epochs": 1, "seed": 42,
     }
 
 
@@ -124,7 +124,7 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
     normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)
     context = RunContext.create(
         tmp_path, problem=common.PROBLEM_ID, model="deeponet", run_id="evaluation",
-        seed=common.SEED,
+        seed=42,
     )
     with common.deeponet_data(
         data_dir, ("test",), normalizer, geometry, coordinates,
@@ -151,7 +151,7 @@ def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp
     normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)
     context = RunContext.create(
         tmp_path, problem=common.PROBLEM_ID, model="deeponet", run_id="cached",
-        seed=common.SEED,
+        seed=42,
     )
     path = data_dir / f"{common.PROBLEM_ID}_test.h5"
 
@@ -250,7 +250,7 @@ def test_cli_training_checkpoint_reload_and_artifacts(data_dir, tmp_path, monkey
         assert checkpoint["config"]["latent_width"] == checkpoint["pod"]["basis"].shape[1]
         assert checkpoint["config"]["trunk_hidden_layers"] == 0
     context = RunContext.create(tmp_path / "runs", problem=common.PROBLEM_ID,
-                                model=module.MODEL_ID, run_id="smoke", seed=common.SEED)
+                                model=module.MODEL_ID, run_id="smoke", seed=42)
     restored = DeepONetTrainer(deeponet_training_config(config()))
     restored.load_checkpoint(run_dir / "checkpoint.pt", context)
     metadata = restored.checkpoint_metadata
@@ -284,7 +284,7 @@ def test_deeponet_runs_plot_and_compare_with_fno(data_dir, tmp_path, monkeypatch
         context = common.run_deeponet(args, model_id, {}, normalizer, geometry, coordinates, pod=basis)
         paths.append(context.paths.run_dir)
     context = RunContext.create(args.runs_root, problem=common.PROBLEM_ID, model="fno",
-                                run_id="smoke", seed=common.SEED)
+                                run_id="smoke", seed=42)
     fno_config = dict(modes_z=2, modes_r=2, hidden_channels=4, n_layers=1,
                       learning_rate=1e-3, weight_decay=0.0, batch_size=2, epochs=1)
     trainer = common.make_trainer(fno.model_from_config, fno_config, context,

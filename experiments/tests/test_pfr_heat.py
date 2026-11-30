@@ -261,18 +261,14 @@ def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) ->
             lambda data_dir, max_cases: fitted.append(max_cases) or (Normalizer(), Normalizer(), (9, 7)),
         )
         factories = []
-        monkeypatch.setattr(module, "split_factory", lambda *args: factories.append(args) or object())
-        monkeypatch.setattr(
-            module,
-            "operator_spec",
-            lambda _args, _problem, model_id: SimpleNamespace(model_id=model_id),
-        )
+        monkeypatch.setattr(module, "split_factory",
+                            lambda *args: factories.append(args) or (lambda split, cache: None))
         calls = []
         monkeypatch.setattr(
             module,
             "run_operator",
-            lambda _args, _paths, spec, _data, _trainer, space, _evaluator, **_options: calls.append(
-                (spec.model_id, space)
+            lambda _args, _problem, experiment: calls.append(
+                (experiment.model_id, experiment.search_space)
             ),
         )
 

@@ -71,10 +71,10 @@ from .operator_workflow import (
     parse_operator_args, final_epochs, operator_spec, operator_ray_runtime, run_operator, evaluate_fields,
     unwrap_dataset, reader_split, CachedSplit,
 )
-from .problem import OperatorProblem
+from .problem import OperatorExperiment, OperatorProblem
 
 __all__ = [
-    "OperatorProblem",
+    "OperatorExperiment", "OperatorProblem",
     "parse_operator_args", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
     "unwrap_dataset",
     "reader_split",

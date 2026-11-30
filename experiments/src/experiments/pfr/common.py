@@ -78,7 +78,7 @@ def parse_args(*, description: str | None = None) -> argparse.Namespace:
 
 
 def raw_dataset(
-    data_dir: Path, split: str, *, preload: bool = False
+    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None
 ) -> ChemOperatorDataset:
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
@@ -92,6 +92,7 @@ def raw_dataset(
         index_stride=COORDINATE_STRIDE,
         dtype=torch.float32,
         preload=preload,
+        max_cases=max_cases,
     )
 
 

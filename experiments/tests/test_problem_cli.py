@@ -15,9 +15,11 @@ from experiments.paths import project_root
 DEFAULT_RESOURCES = {
     "cpus_per_trial": 1, "gpus_per_trial": None, "max_concurrent_trials": 1, "time_budget_s": None,
 }
+# These parsers still resolve --data-cache themselves; for every other script run_operator does.
+CACHE_IN_PARSER = ("cstr", "packed_bed_1d", "pfr")
 
 
-@pytest.mark.parametrize("problem", ("cstr", "packed_bed_1d", "pfr", "pipe_flow"))
+@pytest.mark.parametrize("problem", CACHE_IN_PARSER)
 def test_model_parsers_validate_before_resolving_cache(problem, monkeypatch, capsys) -> None:
     common = importlib.import_module(f"experiments.{problem}.common")
 
@@ -39,7 +41,7 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
     common = importlib.import_module(f"experiments.{problem}.common")
     factories = []
     monkeypatch.setattr(common, "resolve_data_cache",
-                        lambda args, factory: factories.append(factory))
+                        lambda args, factory: factories.append(factory), raising=False)
 
     monkeypatch.setattr(sys, "argv", ["model.py"])
     args = common.parse_args()
@@ -57,8 +59,11 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
     assert (args.data_dir, args.epochs, args.tune_epochs, args.samples, args.max_cases,
             args.plot_cases) == (tmp_path, 3, 2, 4, 5, 1)
     assert final_epochs(args) == 3
-    # The --data-cache estimate opens the splits under --data-dir.
-    assert isinstance(factories[-1], partial) and factories[-1].args == (tmp_path,)
+    if problem in CACHE_IN_PARSER:
+        # The --data-cache estimate opens the splits under --data-dir.
+        assert isinstance(factories[-1], partial) and factories[-1].args == (tmp_path,)
+    else:
+        assert factories == []
 
 
 @pytest.mark.parametrize(
@@ -66,7 +71,7 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
 )
 def test_every_script_inherits_the_resource_defaults(problem, monkeypatch) -> None:
     common = importlib.import_module(f"experiments.{problem}.common")
-    monkeypatch.setattr(common, "resolve_data_cache", lambda args, factory: None)
+    monkeypatch.setattr(common, "resolve_data_cache", lambda args, factory: None, raising=False)
     monkeypatch.setattr(sys, "argv", ["model.py"])
     assert tuning_resources(common.parse_args()) == DEFAULT_RESOURCES
 

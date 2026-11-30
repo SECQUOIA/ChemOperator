@@ -24,7 +24,8 @@ from .workflow import (
     run_context_from_namespace, tuning_resources,
 )
 from .metrics import StreamingRegressionMetrics
-from .problem import OperatorProblem
+from .problem import OperatorExperiment, OperatorProblem
+from .data_loading import resolve_data_cache
 from chem_operator._models.deeponet import relative_l2_loss
 
 
@@ -163,72 +164,86 @@ def operator_ray_runtime(ray_dir, *, cpus, gpus, runtime_env=None):
                             object_store_memory=100 * 1024**2, runtime_env=runtime_env)
 
 
-def run_operator(args, problem: OperatorProblem, spec, dataset_factory, trainer_factory, search_space,
-                 evaluator, *, tune_metric, seed=42, after_run=None, runtime_env=None):
+def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment, *, seed=42,
+                 runtime_env=None):
     """Tune, train, and evaluate one operator model under the canonical artifact contract.
 
-    ``spec`` comes from :func:`operator_spec` for the same ``problem``, whose
-    ``ray_dir`` holds Ray's temporary files.
+    ``experiment`` (an :class:`OperatorExperiment`) supplies the splits, trainer,
+    search space, evaluator and tuning metric; ``problem`` supplies the run
+    metadata and ``ray_dir``, Ray's temporary directory. The spec recorded in the
+    manifest is :func:`operator_spec` of the two, with ``experiment.protocol``
+    overriding the problem's protocol when given.
+
+    ``--data-cache`` is resolved first, from ``experiment.open_split(split, False)``
+    (see :func:`resolve_data_cache`); every split is then opened with the result.
 
     Tuning trials and final training both build their trainer with
-    ``trainer_factory(config, context)``. The library sets ``config["seed"]`` to the
-    context seed and ``config["epochs"]`` to ``--tune-epochs`` in trials and to
-    :func:`final_epochs` in final training, so ``search_space`` sets neither.
+    ``experiment.make_trainer(config, context)``. The library sets
+    ``config["seed"]`` to the context seed and ``config["epochs"]`` to
+    ``--tune-epochs`` in trials and to :func:`final_epochs` in final training.
 
-    Two metrics have separate roles. ``tune_metric`` is the reported key that ASHA
-    and Optuna minimize across trials (for example ``"best_valid_relative_l2"``);
-    the tuner checks that the trainer reports it before any trial runs. The
-    trainer's own checkpoint metric (``OperatorTrainer(checkpoint_metric=...)``)
-    picks the kept epoch within each training run. Test metrics come from
-    ``evaluator`` and play no part in either.
+    Two metrics have separate roles. ``experiment.tune_metric`` is the reported key
+    that ASHA and Optuna minimize across trials; the tuner checks that the trainer
+    reports it before any trial runs. The trainer's own checkpoint metric
+    (``OperatorTrainer(checkpoint_metric=...)``) picks the kept epoch within each
+    training run. Test metrics come from ``experiment.evaluate`` and play no part
+    in either.
 
-    ``dataset_factory(split)`` returns a context manager that yields the dataset for
-    ``"train"``, ``"valid"`` or ``"test"``; build it with :func:`reader_split`. The
-    factory applies ``--max-cases`` at its reader (``ChemOperatorDataset(max_cases=)``),
-    so the library never truncates a dataset and windows come only from selected cases.
+    Each final-training run (one per seed with ``--seeds``) opens the splits,
+    trains, evaluates and writes its artifacts, closes the splits, calls
+    ``experiment.after_run(trainer, result)`` if given, and only then is marked
+    completed. If ``after_run`` raises or is interrupted, the run is marked failed.
 
-    Tuning resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
-    ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed to
-    Ray unchanged (for example for a remote cluster).
+    ``seed`` is the default run seed; ``--tune-seed`` overrides it. Tuning
+    resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
+    ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed
+    to Ray unchanged (for example for a remote cluster).
     """
-    if spec.problem_id != problem.problem_id:
-        raise ValueError(f"spec is for problem {spec.problem_id!r}, not {problem.problem_id!r}.")
+    resolve_data_cache(args, lambda split: experiment.open_split(split, False))
+
+    def open_splits(splits):
+        return opened_datasets(lambda split: experiment.open_split(split, args.cache_data), splits)
+
     stages = WorkflowStages.from_namespace(args)
-    context = run_context_from_namespace(args, problem=spec.problem_id, model=spec.model_id, seed=seed,
-                                         provenance={"max_cases": args.max_cases})
-    with opened_datasets(dataset_factory, ("test",)) as (test,):
+    spec = operator_spec(args, problem, experiment.model_id, protocol=experiment.protocol)
+    context = run_context_from_namespace(args, problem=problem.problem_id, model=experiment.model_id,
+                                         seed=seed, provenance={"max_cases": args.max_cases})
+    # Only the length is needed, so the test split is opened without caching.
+    with opened_datasets(lambda split: experiment.open_split(split, False), ("test",)) as (test,):
         spec = replace(spec, selected_test_case_ids=range(min(args.plot_cases, len(test))))
     runner = ExperimentRunner(context, spec)
 
     def trial_data(_context):
-        return opened_datasets(dataset_factory, ("train", "valid"))
+        return open_splits(("train", "valid"))
 
     def trial_trainer(config, *, context):
-        return trainer_factory(config, context)
+        return experiment.make_trainer(config, context)
 
     tuning = None
     if stages.tune:
-        tuner = Tuner(trial_trainer, search_space, dataset_factory=trial_data, config=build_tuning_config(
-            metric=tune_metric, samples=args.samples, epochs=args.tune_epochs,
-            seed=context.seed, device=context.device, **tuning_resources(args),
-            temp_dir=problem.ray_dir, runtime_env=runtime_env))
+        tuner = Tuner(trial_trainer, experiment.search_space, dataset_factory=trial_data,
+                      config=build_tuning_config(
+                          metric=experiment.tune_metric, samples=args.samples, epochs=args.tune_epochs,
+                          seed=context.seed, device=context.device, **tuning_resources(args),
+                          temp_dir=problem.ray_dir, runtime_env=runtime_env))
         tuning = runner.tune(tuner, None, None)
     if stages.train:
         config, source = resolve_train_config(stages.train_config, runner, tuning=tuning)
         config["epochs"] = final_epochs(args)
 
         def train_one(run_runner, run_context, run_config):
-            trainer = trainer_factory(dict(run_config, seed=run_context.seed), run_context)
-            with opened_datasets(dataset_factory, ("train", "valid", "test")) as data:
-                result = run_runner.run(trainer, data[0], data[1], data[2],
-                                        config=trainer.resolved_config(), evaluator=evaluator,
-                                        tuning=tuning if run_runner is runner else None)
-            if after_run is not None:
+            trainer = experiment.make_trainer(dict(run_config, seed=run_context.seed), run_context)
+            with open_splits(("train", "valid", "test")) as (train, valid, test):
+                result = run_runner.run(trainer, train, valid, test,
+                                        config=trainer.resolved_config(), evaluator=experiment.evaluate,
+                                        tuning=tuning if run_runner is runner else None, complete=False)
+            if experiment.after_run is not None:
                 try:
-                    after_run(trainer, result)
+                    experiment.after_run(trainer, result)
                 except BaseException as error:
                     run_runner.artifacts.mark_failed(error)
                     raise
+            run_runner.complete(result)
             return result
 
         train_final(runner, stages, config=config, tuning=tuning, train_one=train_one,

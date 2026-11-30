@@ -22,7 +22,7 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     LossTerm,
     StreamingRegressionMetrics,
-    operator_spec,
+    OperatorExperiment,
     run_operator,
 )
 from experiments.pfr_heat.common import (
@@ -405,20 +405,18 @@ def main():
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
-        run_operator(
-            args,
-            PROBLEM,
-            operator_spec(args, PROBLEM, model_id),
-            dataset_factory,
-            lambda config, context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config, context, selected=variant: make_trainer(
                 config, context, pfr, wall, shape, variant=selected
             ),
-            search_space(variant),
-            lambda trainer, data, context: evaluate_run(
+            search_space=search_space(variant),
+            evaluate=lambda trainer, data, context: evaluate_run(
                 trainer, data, context, pfr, wall, args.plot_cases
             ),
             tune_metric="best_valid_relative_l2",
-        )
+        ))
 
 
 if __name__ == "__main__":

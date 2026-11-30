@@ -1,7 +1,6 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
-from functools import partial
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -18,7 +17,7 @@ from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
-from chem_operator.experiments import OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, operator_spec, reader_split, resolve_data_cache, run_operator
+from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, reader_split, run_operator
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
@@ -35,7 +34,6 @@ INPUT_CHANNELS = tuple(
 )
 OUTPUT_CHANNELS = (FNOChannel("velocity", "field", "velocity"),)
 PROBLEM_ID = "pipe_flow_transient"
-SEED = 42
 
 # One tuning budget shared by every rollout and field script; final training runs
 # 2 x --tune-epochs unless --epochs is given.
@@ -190,12 +188,11 @@ def open_field_split(
 
 
 def field_split_factory(args, normalizer: ZScoreNormalizer):
-    """Resolve ``--data-cache`` from the uncached field splits and return the run's split factory."""
-    def factory(split, cache=False):
+    """Return the field runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
         return open_field_split(args.data_dir, split, normalizer, max_cases=args.max_cases, cache=cache)
 
-    resolve_data_cache(args, factory)
-    return partial(factory, cache=args.cache_data)
+    return factory
 
 
 def fit_normalizer(data_dir: Path, max_cases: int | None = None) -> ZScoreNormalizer:
@@ -351,13 +348,12 @@ def open_rollout_split(data_dir: Path, split: str, normalizer: ZScoreNormalizer,
 
 
 def rollout_split_factory(args, normalizer: ZScoreNormalizer, n_radial: int):
-    """Resolve ``--data-cache`` from the uncached rollout splits and return the run's split factory."""
-    def factory(split, cache=False):
+    """Return the rollout runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
         return open_rollout_split(args.data_dir, split, normalizer, n_radial,
                                   max_cases=args.max_cases, cache=cache)
 
-    resolve_data_cache(args, factory)
-    return partial(factory, cache=args.cache_data)
+    return factory
 
 
 def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
@@ -526,21 +522,17 @@ def prepare_rollout_run():
 
 
 def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
-                           model_id: str, trainer_factory, search_space, *,
-                           dataset_factory=None) -> None:
-    """Run the common tuning, training, and rollout evaluation workflow.
-
-    ``dataset_factory`` defaults to :func:`rollout_split_factory`, which resolves
-    ``--data-cache``; pass one when the cache was already resolved.
-    """
-    run_operator(
-        args, PROBLEM, operator_spec(args, PROBLEM, model_id, protocol=ROLLOUT_PROTOCOL),
-        dataset_factory or rollout_split_factory(args, normalizer, n_radial),
-        trainer_factory,
-        search_space,
-        lambda trainer, data, context: evaluate_rollout_run(
+                           model_id: str, trainer_factory, search_space) -> None:
+    """Run the common tuning, training, and rollout evaluation workflow."""
+    run_operator(args, PROBLEM, OperatorExperiment(
+        model_id=model_id,
+        open_split=rollout_split_factory(args, normalizer, n_radial),
+        make_trainer=trainer_factory,
+        search_space=search_space,
+        evaluate=lambda trainer, data, context: evaluate_rollout_run(
             trainer, data, context, normalizer, args.data_dir, n_radial,
             cases=args.plot_cases, max_cases=args.max_cases,
         ),
         tune_metric="best_valid_relative_l2",
-    )
+        protocol=ROLLOUT_PROTOCOL,
+    ))

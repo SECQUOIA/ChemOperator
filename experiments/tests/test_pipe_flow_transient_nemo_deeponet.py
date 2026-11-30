@@ -139,7 +139,8 @@ def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(script, "parse_cli_args", lambda: args)
     monkeypatch.setattr(script, "fit_normalizer", lambda *_args: object())
     factories = []
-    monkeypatch.setattr(script, "rollout_split_factory", lambda *args: factories.append(args) or object())
+    monkeypatch.setattr(script, "rollout_split_factory",
+                        lambda *args: factories.append(args) or (lambda split, cache: None))
 
     class Raw:
         def __getitem__(self, index):
@@ -152,9 +153,9 @@ def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
 
     monkeypatch.setattr(script, "raw_dataset", lambda *args, **kwargs: Raw())
     monkeypatch.setattr(script, "dataset_pde_name", lambda _: "TransientHagenPoiseuille")
-    monkeypatch.setattr(script, "operator_spec", lambda _args, _problem, model_id, protocol=None: SimpleNamespace(model_id=model_id, benchmark_protocol_id=protocol))
     calls = []
-    monkeypatch.setattr(script, "run_operator", lambda _args, _problem, spec, _data, _trainer, space, _eval, **_options: calls.append((spec.model_id, space, spec.benchmark_protocol_id)))
+    monkeypatch.setattr(script, "run_operator", lambda _args, _problem, experiment: calls.append(
+        (experiment.model_id, experiment.search_space, experiment.protocol)))
     script.main()
     assert [item[0] for item in calls] == ["nemo_deeponet_data", "nemo_deeponet_physics"]
     assert {item[2] for item in calls} == {"rollout-one-step-v1"}

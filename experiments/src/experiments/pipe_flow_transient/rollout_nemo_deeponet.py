@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from chem_operator.experiments import (
     OperatorTrainer,
     LossTerm,
-    operator_spec,
+    OperatorExperiment,
     run_operator,
 )
 from experiments.pipe_flow_transient.common import (
@@ -214,20 +214,21 @@ def main():
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
-        run_operator(
-            args, PROBLEM, operator_spec(args, PROBLEM, MODEL_IDS[variant], protocol=ROLLOUT_PROTOCOL),
-            dataset_factory,
-            lambda config, context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=MODEL_IDS[variant],
+            open_split=dataset_factory,
+            make_trainer=lambda config, context, selected=variant: make_trainer(
                 config, context, normalizer, n_radial, pde_name=pde_name,
                 radial_spacing=radial_spacing, variant=selected,
             ),
-            search_space(variant),
-            lambda trainer, data, context: evaluate_run(
+            search_space=search_space(variant),
+            evaluate=lambda trainer, data, context: evaluate_run(
                 trainer, data, context, normalizer, args.data_dir, n_radial,
                 cases=args.plot_cases, max_cases=args.max_cases,
             ),
             tune_metric="best_valid_relative_l2",
-        )
+            protocol=ROLLOUT_PROTOCOL,
+        ))
 
 
 if __name__ == "__main__":

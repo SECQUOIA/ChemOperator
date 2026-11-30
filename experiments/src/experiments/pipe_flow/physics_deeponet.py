@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping
-from functools import partial
 import time
 from typing import Any
 
@@ -20,11 +19,10 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     LossTerm,
     OperatorTrainer,
+    OperatorExperiment,
     StreamingRegressionMetrics,
-    operator_spec,
     parse_operator_args,
     reader_split,
-    resolve_data_cache,
     run_operator,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
@@ -41,7 +39,6 @@ from experiments.pipe_flow.physics_data import (
 
 
 MODEL_IDS = {"data": "physics_deeponet_data", "physics": "physics_deeponet_physics"}
-SEED = 42
 PHYSICS_WEIGHT_RANGE = (1.0e-4, 1.0e-1)
 
 
@@ -251,29 +248,26 @@ def main() -> None:
     verify_exact_residual()
     statistics = fit_physics_normalization(load_physics_split(args.data_dir, "train", args.max_cases))
 
-    def dataset_factory(split: str, cache: bool = False):
+    def dataset_factory(split: str, cache: bool):
         return reader_split(
             lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
             lambda reader: PhysicsPipeDataset(PipeCases(reader), statistics),
             cache=cache,
         )
 
-    resolve_data_cache(args, dataset_factory)
-
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
-        run_operator(
-            args, PROBLEM, operator_spec(args, PROBLEM, model_id),
-            partial(dataset_factory, cache=args.cache_data),
-            lambda config, run_context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config, run_context, selected=variant: make_trainer(
                 dict(config, physics_weight=0.0) if selected == "data" else config, run_context, statistics
             ),
-            search_space(variant),
-            lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
-            seed=SEED,
+            search_space=search_space(variant),
+            evaluate=lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
             tune_metric="best_valid_relative_l2",
-        )
+        ))
 
 
 if __name__ == "__main__":

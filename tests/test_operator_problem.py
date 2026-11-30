@@ -14,7 +14,6 @@ from chem_operator.experiments import (
     operator_ray_runtime,
     operator_spec,
     parse_operator_args,
-    run_operator,
 )
 
 
@@ -124,21 +123,6 @@ def test_parse_operator_args_reads_the_problem_defaults(tmp_path: Path, monkeypa
                                       "--tune-epochs", "7", "--samples", "2"])
     args = parse_operator_args(problem(tmp_path))
     assert (args.data_dir, args.tune_epochs, args.samples) == (tmp_path / "other", 7, 2)
-
-
-def test_run_operator_rejects_a_spec_for_another_problem(tmp_path: Path, monkeypatch) -> None:
-    write_splits(tmp_path / "data", "other")
-    monkeypatch.setattr(sys, "argv", ["model.py", "--device", "cpu", "--run-id", "r"])
-    synthetic = problem(tmp_path)
-    args = parse_operator_args(synthetic)
-    spec = operator_spec(args, problem(tmp_path, problem_id="other"), "fno")
-
-    def no_datasets(split):
-        raise AssertionError("datasets must not open")
-
-    with pytest.raises(ValueError, match="'other', not 'synthetic'"):
-        run_operator(args, synthetic, spec, no_datasets, None, {}, None, tune_metric="best_valid_loss")
-    assert not (tmp_path / "runs").exists()
 
 
 def test_operator_ray_runtime_uses_the_given_directory(tmp_path: Path) -> None:

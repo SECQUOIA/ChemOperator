@@ -168,20 +168,16 @@ def test_both_variant_uses_explicit_independent_model_ids(monkeypatch, tmp_path)
     monkeypatch.setattr(NEMO_FNO, "open_field_split",
                         lambda *args, **kwargs: nullcontext(SimpleNamespace(dataset=None)))
     factories = []
-    monkeypatch.setattr(NEMO_FNO, "field_split_factory", lambda *args: factories.append(args) or object())
+    monkeypatch.setattr(NEMO_FNO, "field_split_factory",
+                        lambda *args: factories.append(args) or (lambda split, cache: None))
     monkeypatch.setattr(NEMO_FNO, "dataset_pde_name", lambda *args: "TransientHagenPoiseuille")
     monkeypatch.setattr(NEMO_FNO, "adapter_radial_spacing", lambda data: 0.1)
-    monkeypatch.setattr(
-        NEMO_FNO,
-        "operator_spec",
-        lambda _args, _problem, model_id: SimpleNamespace(model_id=model_id),
-    )
     calls = []
     monkeypatch.setattr(
         NEMO_FNO,
         "run_operator",
-        lambda _args, _paths, spec, _data, _trainer, space, _evaluator, **_options: calls.append(
-            (spec.model_id, space)
+        lambda _args, _problem, experiment: calls.append(
+            (experiment.model_id, experiment.search_space)
         ),
     )
 

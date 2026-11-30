@@ -68,9 +68,12 @@ class ExperimentSpec:
 
 @dataclass(frozen=True, slots=True)
 class ExperimentResult:
+    """One trained and evaluated run. ``timings`` are the ones it is completed with."""
+
     context: RunContext
     training: TrainingOutcome
     evaluation: EvaluationOutcome
+    timings: Mapping[str, float] = field(default_factory=dict)
 
 
 class ExperimentRunner:
@@ -182,7 +185,13 @@ class ExperimentRunner:
         evaluator: Evaluator,
         tuning: TuningOutcome | None = None,
         data_generation_seconds: float = 0.0,
+        complete: bool = True,
     ) -> ExperimentResult:
+        """Train, evaluate and write the run's artifacts, then mark it completed.
+
+        With ``complete=False`` the run stays ``running``: the caller does any
+        follow-up work and then calls :meth:`complete` with the returned result.
+        """
         self.start(timings={"data_generation_seconds": data_generation_seconds})
         try:
             self.artifacts.write_best_config(config)
@@ -210,15 +219,28 @@ class ExperimentRunner:
             self.artifacts.write_metrics(evaluation.metrics)
             self.artifacts.write_reconstructions(**evaluation.reconstructions)
             self.artifacts.update_manifest(evaluation_metadata=dict(evaluation.metadata))
-            self.artifacts.mark_completed(
+            result = ExperimentResult(
+                self.context,
+                training,
+                evaluation,
                 timings={
                     "data_generation_seconds": data_generation_seconds,
                     "tuning_seconds": tuning_seconds,
                     "final_training_seconds": float(training.timings.get("final_training_seconds", 0.0)),
                     "inference_seconds": evaluation.inference_seconds,
-                }
+                },
             )
-            return ExperimentResult(self.context, training, evaluation)
+            if complete:
+                self.artifacts.mark_completed(timings=result.timings)
+            return result
+        except BaseException as error:
+            self.artifacts.mark_failed(error)
+            raise
+
+    def complete(self, result: ExperimentResult) -> None:
+        """Mark a run completed that :meth:`run` left running (``complete=False``)."""
+        try:
+            self.artifacts.mark_completed(timings=result.timings)
         except BaseException as error:
             self.artifacts.mark_failed(error)
             raise

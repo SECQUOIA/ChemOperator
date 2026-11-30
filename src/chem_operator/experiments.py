@@ -1,7 +1,7 @@
 """Public facade for reusable experiment infrastructure."""
 
 from chem_operator._experiments import (
-    OperatorProblem,
+    OperatorExperiment, OperatorProblem,
     parse_operator_args, final_epochs, operator_spec, operator_ray_runtime, run_operator, evaluate_fields,
     unwrap_dataset, reader_split, CachedSplit,
     ARTIFACT_SCHEMA_VERSION,

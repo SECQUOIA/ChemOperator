@@ -25,21 +25,19 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     OperatorTrainer,
     LossTerm,
+    OperatorExperiment,
     OperatorProblem,
     RunContext,
     deeponet_training_config,
     evaluate_fields,
-    operator_spec,
     parse_operator_args,
     reader_split,
-    resolve_data_cache,
     run_operator,
     unwrap_dataset,
 )
 from ray import tune
 
 PROBLEM_ID = "q2d_cmr"
-SEED = 42
 
 TUNE_SAMPLES = 15
 # Default for --tune-epochs; final training runs 2 x --tune-epochs unless --epochs is given.
@@ -479,7 +477,7 @@ def run_model(
     """
     normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5", args.max_cases)
 
-    def dataset_factory(split: str, cache: bool = False):
+    def dataset_factory(split: str, cache: bool):
         return reader_split(
             lambda: raw_dataset(args.data_dir / f"{PROBLEM_ID}_{split}.h5",
                                 preload=cache, max_cases=args.max_cases),
@@ -487,30 +485,26 @@ def run_model(
             cache=cache,
         )
 
-    resolve_data_cache(args, dataset_factory)
-
     def evaluate_run(trainer: OperatorTrainer, data: FNOAdapter, context: Any):
         return evaluate_fields(
             trainer, data, context, labels=OUTPUT_LABELS, coordinate_names=COORDINATE_NAMES,
             cases=args.plot_cases, normalized_relative_l2=True,
         )
 
-    run_operator(
-        args,
-        PROBLEM,
-        operator_spec(args, PROBLEM, model_id),
-        partial(dataset_factory, cache=args.cache_data),
-        lambda config, context: make_trainer(
+    run_operator(args, PROBLEM, OperatorExperiment(
+        model_id=model_id,
+        open_split=dataset_factory,
+        make_trainer=lambda config, context: make_trainer(
             model_factory, config, context, normalizer, geometry, shape
         ),
-        search_space,
-        evaluate_run,
+        search_space=search_space,
+        evaluate=evaluate_run,
         tune_metric="best_valid_data_loss",
         after_run=partial(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
             geometry=geometry, shape=shape,
         ) if after_run is not None else None,
-    )
+    ))
 
 
 class Q2DDeepONetAdapter(Dataset):
@@ -704,13 +698,11 @@ def run_deeponet(
     shape = tuple(len(value) for value in coordinates)
     metadata = checkpoint_metadata(normalizer, geometry, shape, coordinates=coordinates)
 
-    def dataset_factory(split: str, cache: bool = False):
+    def dataset_factory(split: str, cache: bool):
         return deeponet_split(
             args.data_dir / f"{PROBLEM_ID}_{split}.h5", normalizer, geometry, coordinates,
             max_cases=args.max_cases, cache=cache,
         )
-
-    resolve_data_cache(args, dataset_factory)
 
     def trainer_factory(config: Mapping[str, Any], context: RunContext) -> DeepONetTrainer:
         config = dict(config, loss="relative_l2")
@@ -721,9 +713,11 @@ def run_deeponet(
             pin_memory=context.device.type == "cuda", checkpoint_metadata=metadata,
         )
 
-    return run_operator(
-        args, PROBLEM, operator_spec(args, PROBLEM, model_id), partial(dataset_factory, cache=args.cache_data),
-        trainer_factory,
-        search_space, partial(evaluate_q2d_deeponet, cases=args.plot_cases),
-        seed=SEED, tune_metric="best_valid_loss",
-    )
+    return run_operator(args, PROBLEM, OperatorExperiment(
+        model_id=model_id,
+        open_split=dataset_factory,
+        make_trainer=trainer_factory,
+        search_space=search_space,
+        evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
+        tune_metric="best_valid_loss",
+    ))

@@ -18,6 +18,7 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     ExperimentRunner,
     ExperimentSpec,
+    OperatorExperiment,
     OperatorProblem,
     OperatorTrainer,
     RunContext,
@@ -60,7 +61,7 @@ def problem(tmp_path: Path, *, ray_dir: Path | None = None, tune_epochs: int = 1
         problem_id="synthetic", fields=("temperature",), units={"temperature": "K"},
         coordinates=("x", "y"), protocol="test-v1", tune_epochs=tune_epochs, samples=samples,
         project_root=tmp_path, data_dir=tmp_path, runs_root=tmp_path / "runs",
-        ray_dir=ray_dir or tmp_path / "ray",
+        ray_dir=ray_dir or tmp_path / "ray", fingerprint=lambda data_dir, split: f"synthetic-{split}",
     )
 
 
@@ -114,11 +115,14 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
         "--device", "cpu", "--runs-root", str(tmp_path / "runs"), "--run-id", "r",
     ])
     args = parse_operator_args(synthetic)
-    context = run_operator(
-        args, synthetic, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: TinyFields()),
-        trainer_factory, {"learning_rate": tune.choice([1.0e-2])}, evaluate,
+    context = run_operator(args, synthetic, OperatorExperiment(
+        model_id="fno",
+        open_split=lambda split, cache: reader_split(Reader, lambda reader: TinyFields(), cache=cache),
+        make_trainer=trainer_factory,
+        search_space={"learning_rate": tune.choice([1.0e-2])},
+        evaluate=evaluate,
         tune_metric="best_valid_relative_l2",
-    )
+    ))
 
     records = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
     trials = [record for record in records if record["trial"]]
@@ -267,9 +271,12 @@ def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_pa
                                  "--gpus-per-trial", "0.5", "--concurrent-trials", "2",
                                  "--time-budget", "90")
     with pytest.raises(Captured) as captured:
-        run_operator(args, synthetic, spec(tmp_path), lambda split: reader_split(Reader, lambda reader: [0, 1, 2]),
-                     trainer_factory=None, search_space={"width": 1}, evaluator=None,
-                     tune_metric="best_valid_data_loss")
+        run_operator(args, synthetic, OperatorExperiment(
+            model_id="fno",
+            open_split=lambda split, cache: reader_split(Reader, lambda reader: [0, 1, 2], cache=cache),
+            make_trainer=lambda config, context: None, search_space={"width": 1},
+            evaluate=lambda trainer, data, context: None, tune_metric="best_valid_data_loss",
+        ))
     config = captured.value.args[0]
     assert config.metric == "best_valid_data_loss"
     assert config.resources_per_trial == {"cpu": 3.0, "gpu": 0.5}

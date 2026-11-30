@@ -19,7 +19,6 @@ from experiments.pipe_flow_transient.common import (
     rollout_architecture,
     rollout_raw_dataset,
     rollout_search_space,
-    rollout_split_factory,
     run_rollout_experiment,
 )
 
@@ -85,12 +84,11 @@ def search_space(pod: PODTransform) -> dict[str, Any]:
 
 def main() -> None:
     args, normalizer, n_radial = prepare_rollout_run()
-    dataset_factory = rollout_split_factory(args, normalizer, n_radial)
-    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, args.max_cases, preload=args.cache_data)
+    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, args.max_cases)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: PODRolloutDeepXDETrainer(config, normalizer, n_radial, pod),
-        search_space(pod), dataset_factory=dataset_factory,
+        search_space(pod),
     )
 
 
