@@ -1,10 +1,8 @@
-"""CLI contracts shared by model and plotting scripts."""
+"""Library CLI contracts: workflow stages, operator arguments and final epochs."""
 
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
-import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -13,12 +11,11 @@ import pytest
 from chem_operator.experiments import (
     WorkflowStages,
     add_workflow_arguments,
+    final_epochs,
     parse_operator_args,
     parse_workflow_args,
+    run_context_from_namespace,
 )
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_workflow_stages_require_an_enabled_stage() -> None:
@@ -60,7 +57,7 @@ def test_workflow_parsers_report_validation_as_cli_errors(
     monkeypatch.setattr(sys, "argv", ["model.py", *argv])
     for parse in (
         lambda: parse_workflow_args(parser),
-        lambda: parse_operator_args(paths, epochs=1, tune_epochs=1, samples=1),
+        lambda: parse_operator_args(paths, tune_epochs=1, samples=1),
     ):
         with pytest.raises(SystemExit) as error:
             parse()
@@ -71,23 +68,51 @@ def test_workflow_parsers_report_validation_as_cli_errors(
         assert "Traceback" not in stderr
 
 
-@pytest.mark.parametrize("problem", ("cstr", "packed_bed_1d", "pfr", "pipe_flow"))
-def test_model_parsers_validate_before_resolving_cache(problem, monkeypatch, capsys) -> None:
-    import importlib
+def _operator_args(monkeypatch, tmp_path, argv, *, tune_epochs=5):
+    monkeypatch.setattr(sys, "argv", ["model.py", *argv])
+    paths = SimpleNamespace(root=tmp_path, data=tmp_path)
+    return parse_operator_args(paths, tune_epochs=tune_epochs, samples=1)
 
-    common = importlib.import_module(f"scripts.{problem}.common")
 
-    def unexpected_cache_resolution(*args, **kwargs):
-        pytest.fail("Invalid workflow reached cache resolution")
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    (([], 10), (["--tune-epochs", "3"], 6), (["--epochs", "7"], 7),
+     (["--tune-epochs", "3", "--epochs", "1"], 1)),
+)
+def test_final_epochs_is_twice_tune_epochs_unless_overridden(
+    argv, expected, monkeypatch, tmp_path,
+) -> None:
+    args = _operator_args(monkeypatch, tmp_path, argv)
+    assert final_epochs(args) == expected
 
-    monkeypatch.setattr(common, "resolve_data_cache", unexpected_cache_resolution)
-    monkeypatch.setattr(sys, "argv", ["model.py", "--no-tune", "--no-train"])
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    (([], {"final_epochs": 10, "final_epochs_source": "2x_tune"}),
+     (["--epochs", "3"], {"final_epochs": 3, "final_epochs_source": "override"})),
+)
+def test_run_provenance_records_final_epochs_and_source(
+    argv, expected, monkeypatch, tmp_path,
+) -> None:
+    args = _operator_args(monkeypatch, tmp_path, ["--runs-root", str(tmp_path), *argv])
+    context = run_context_from_namespace(args, problem="p", model="m", seed=1)
+    assert {key: context.provenance[key] for key in expected} == expected
+
+
+@pytest.mark.parametrize("value", ("0", "-2"))
+def test_non_positive_epochs_override_is_rejected(value, monkeypatch, tmp_path, capsys) -> None:
     with pytest.raises(SystemExit) as error:
-        common.parse_args()
+        _operator_args(monkeypatch, tmp_path, ["--epochs", value])
     assert error.value.code == 2
-    stderr = capsys.readouterr().err
-    assert "At least one of tuning or training" in stderr
-    assert "Traceback" not in stderr
+    assert "Epochs and samples must be positive" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="--epochs must be positive"):
+        final_epochs(SimpleNamespace(epochs=int(value), tune_epochs=5))
+
+
+def test_optional_epochs_help_names_the_default(monkeypatch, tmp_path, capsys) -> None:
+    with pytest.raises(SystemExit):
+        _operator_args(monkeypatch, tmp_path, ["--help"])
+    assert "2 x --tune-epochs" in " ".join(capsys.readouterr().out.split())
 
 
 def test_model_workflow_help_omits_removed_flags() -> None:
@@ -103,37 +128,3 @@ def test_model_workflow_help_omits_removed_flags() -> None:
         parser.parse_args(["--generate"])
     with pytest.raises(SystemExit):
         parser.parse_args(["--plot"])
-
-
-@pytest.mark.parametrize(
-    "script",
-    (
-        "scripts/cstr/plot.py",
-        "scripts/packed_bed_1d/plot.py",
-        "scripts/pfr/plot.py",
-        "scripts/pfr_heat/plot.py",
-        "scripts/pipe_flow/plot.py",
-        "scripts/pipe_flow_transient/plot.py",
-        "scripts/q2d/plot.py",
-        "scripts/cstr/plot.py",
-    ),
-)
-def test_plot_scripts_require_run_paths(script: str) -> None:
-    command = [sys.executable, str(ROOT / script)]
-    help_result = subprocess.run(
-        [*command, "--help"], cwd=ROOT, capture_output=True, text=True,
-        check=False,
-    )
-    assert help_result.returncode == 0, help_result.stderr
-    assert "--run RUN" in help_result.stdout
-    assert "--recent" in help_result.stdout
-    assert "--runs-root RUNS_ROOT" in help_result.stdout
-    assert "--output-dir OUTPUT_DIR" in help_result.stdout
-    assert "--cases CASES" in help_result.stdout
-    assert "--deeponet-run" not in help_result.stdout
-
-    missing_result = subprocess.run(
-        command, cwd=ROOT, capture_output=True, text=True, check=False,
-    )
-    assert missing_result.returncode != 0
-    assert "--run" in missing_result.stderr

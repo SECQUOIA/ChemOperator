@@ -42,10 +42,6 @@ from .data_loading import (
     resolve_data_cache,
 )
 from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker
-from .deeponet_workflow import (
-    DeepONetTuningSettings,
-    deeponet_tuner,
-)
 from .evaluation import deeponet_training_config, evaluate_deeponet
 from .metrics import History, MetricEvent, StreamingRegressionMetrics, TimingRecorder
 from .runner import ExperimentResult, ExperimentRunner, ExperimentSpec, SeedTrainer
@@ -60,7 +56,7 @@ from .trainers import (
     default_metric_adapter,
     mse_loss_term,
 )
-from .tuning import RayRuntimeConfig, Tuner, TuningConfig, TuningOutcome
+from .tuning import RayRuntimeConfig, Tuner, TuningConfig, TuningOutcome, build_tuning_config
 from .types import EvaluationOutcome, RunContext, RunPaths, Trainer, TrainingOutcome
 from .workflow import (
     WorkflowStages,
@@ -68,14 +64,16 @@ from .workflow import (
     add_workflow_arguments,
     parse_workflow_args,
     run_context_from_namespace,
+    tuning_resources,
 )
 
 from .operator_workflow import (
-    parse_operator_args, operator_spec, operator_ray_runtime, run_operator, evaluate_fields, unwrap_dataset,
+    parse_operator_args, final_epochs, operator_spec, operator_ray_runtime, run_operator, evaluate_fields,
+    unwrap_dataset,
 )
 
 __all__ = [
-    "parse_operator_args", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
+    "parse_operator_args", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
     "unwrap_dataset",
     "ARTIFACT_SCHEMA_VERSION",
     "AggregateSeries",
@@ -93,7 +91,6 @@ __all__ = [
     "validate_complete_run",
     "OperatorTrainer",
     "DeepONetTrainer",
-    "DeepONetTuningSettings",
     "EvaluationOutcome",
     "ExperimentResult",
     "ExperimentRunner",
@@ -118,13 +115,13 @@ __all__ = [
     "parse_workflow_args",
     "add_run_arguments",
     "build_manifest",
+    "build_tuning_config",
     "count_parameters",
     "comparison_records",
     "default_batch_size",
     "default_fno_batch_adapter",
     "default_metric_adapter",
     "deeponet_training_config",
-    "deeponet_tuner",
     "dependency_lock_hash",
     "final_metrics",
     "fingerprint_path",
@@ -142,6 +139,7 @@ __all__ = [
     "resolve_dtype",
     "resolve_train_config",
     "run_context_from_namespace",
+    "tuning_resources",
     "DATA_CACHE_MODES",
     "data_loading_provenance",
     "estimate_cache_nbytes",
