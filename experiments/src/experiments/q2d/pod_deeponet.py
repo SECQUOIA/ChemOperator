@@ -47,7 +47,7 @@ def search_space(pod_components: int) -> dict[str, Any]:
 
 def main() -> None:
     args = parse_args(model_name="POD-DeepONet", benchmark=False)
-    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir)
+    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, args.max_cases)
     pod = prepare_pod(args.data_dir, normalizer, geometry, coordinates, args.max_cases)
     run_deeponet(
         args, MODEL_ID, search_space(pod.n_components), normalizer, geometry,

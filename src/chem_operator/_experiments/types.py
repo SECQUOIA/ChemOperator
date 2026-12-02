@@ -241,3 +241,6 @@ class Trainer(Protocol):
 
     def resolved_config(self) -> Mapping[str, Any]:
         """Return the JSON-compatible hyperparameters this trainer trains with."""
+
+    def reported_metrics(self) -> frozenset[str]:
+        """Return the metric names every epoch reports; a tuner ranks trials on one of them."""

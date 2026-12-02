@@ -13,13 +13,11 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, ModelConstants, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics
-from chem_operator.experiments import run_operator
+from chem_operator.experiments import OperatorExperiment, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
-    PATHS,
+    PROBLEM,
     CHECKPOINT,
-    SEED,
-    METRIC,
     PFR_INPUTS,
     PFR_OUTPUTS,
     WALL_CONDITIONS,
@@ -40,9 +38,9 @@ from experiments.pfr_heat.common import (
     make_normalizer,
     fit_normalizers,
     CoupledPFRHeatDataset,
-    make_adapter,
+    fit_training_normalizers,
+    split_factory,
     PROBLEM_ID,
-    experiment_spec,
     parse_args,
 )
 
@@ -236,6 +234,7 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
         terms.append(LossTerm(name + "_loss", lambda p,t,b,n=name: b["physics_losses"][n], float(config[key]), physics=True))
     return OperatorTrainer(lambda cfg: model_from_config(cfg,pfr,wall,context.device), config,
         batch_adapter=adapt, forward_adapter=forward, loss_terms=terms, metric_adapter=metric,
+        checkpoint_metric="relative_l2",
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
@@ -279,23 +278,23 @@ def parse_cli_args():
 
 def main():
     args = parse_cli_args()
-    raw = raw_dataset(args.data_dir,"train")
-    try: pfr,wall,shape = fit_normalizers(raw)
-    finally: raw.close()
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
+    dataset_factory = split_factory(args, pfr, wall, shape)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
-        run_operator(
-            args, PATHS, experiment_spec(args, model_id),
-            lambda split: make_adapter(args.data_dir,split,pfr,wall,shape, preload=getattr(args, "cache_data", False)),
-            lambda config,context,selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config,context,selected=variant: make_trainer(
                 config,context,pfr,wall,shape,variant=selected
             ),
-            search_space(variant),
-            lambda trainer,data,context: evaluate_run(
+            search_space=search_space(variant),
+            evaluate=lambda trainer,data,context: evaluate_run(
                 trainer,data,context,pfr,wall,args.plot_cases
             ),
-        )
+            tune_metric="best_valid_relative_l2",
+        ))
 
 if __name__ == "__main__":
     main()

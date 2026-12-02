@@ -6,18 +6,18 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import torch
-from torch.utils.data import Subset
 
 from chem_operator._models.deeponet import _PODOnlyDeepONet
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import normalizer_from_state_dict
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
+    RolloutAdapter,
     RolloutDeepXDEGrid,
     RolloutTrainerBase,
-    make_rollout_adapter,
     prepare_rollout_run,
     rollout_architecture,
+    rollout_raw_dataset,
     rollout_search_space,
     run_rollout_experiment,
 )
@@ -66,16 +66,11 @@ class PODRolloutDeepXDETrainer(RolloutTrainerBase):
 
 def fit_rollout_pod(data_dir: Path, normalizer, n_radial: int,
                     max_cases: int | None = None, *, preload: bool = False) -> PODTransform:
-    raw, adapter = make_rollout_adapter(
-        data_dir, "train", normalizer, n_radial, preload=preload
-    )
+    """Fit the POD basis on every one-step pair of the first ``max_cases`` training trajectories."""
+    raw = rollout_raw_dataset(data_dir, "train", preload=preload, max_cases=max_cases)
     try:
-        selected = (
-            adapter if max_cases is None
-            else Subset(adapter, range(min(len(adapter), max_cases)))
-        )
         return fit_incremental_pod_dataset(
-            selected, variance_threshold=POD_VARIANCE_THRESHOLD
+            RolloutAdapter(raw, normalizer, n_radial), variance_threshold=POD_VARIANCE_THRESHOLD
         )
     finally:
         raw.close()
@@ -89,9 +84,7 @@ def search_space(pod: PODTransform) -> dict[str, Any]:
 
 def main() -> None:
     args, normalizer, n_radial = prepare_rollout_run()
-    pod = fit_rollout_pod(
-        args.data_dir, normalizer, n_radial, args.max_cases, preload=getattr(args, "cache_data", False)
-    )
+    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, args.max_cases)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: PODRolloutDeepXDETrainer(config, normalizer, n_radial, pod),

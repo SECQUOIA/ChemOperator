@@ -13,13 +13,8 @@ import torch
 
 from chem_operator._experiments.artifacts import ArtifactStore
 from chem_operator._experiments.tuning import _configure_validation_physics
-from chem_operator.experiments import (
-    RayRuntimeConfig,
-    RunContext,
-    RunPaths,
-    Tuner,
-    TuningConfig,
-)
+from chem_operator.experiments import RayRuntimeConfig, RunContext, RunPaths
+from chem_operator._experiments import Tuner, TuningConfig
 from ray import tune
 
 
@@ -140,6 +135,9 @@ def test_tuner_trial_trainers_skip_validation_physics(tmp_path: Path) -> None:
             del metric
             return False
 
+        def reported_metrics(self):
+            return frozenset({"best_valid_relative_l2"})
+
         def fit(self, _train, _validation, _context):
             self.reporter({
                 "epoch": 1,
@@ -179,4 +177,3 @@ def test_tuner_trial_trainers_skip_validation_physics(tmp_path: Path) -> None:
 def test_tuning_config_startup_trials_scale_with_samples() -> None:
     assert TuningConfig(num_samples=15).optuna_startup_trials == 3
     assert TuningConfig(num_samples=15, optuna_startup_trials=7).optuna_startup_trials == 7
-    assert TuningConfig().reduction_factor == 3

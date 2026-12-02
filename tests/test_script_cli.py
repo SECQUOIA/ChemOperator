@@ -9,13 +9,21 @@ from types import SimpleNamespace
 import pytest
 
 from chem_operator.experiments import (
-    WorkflowStages,
+    OperatorProblem,
     add_workflow_arguments,
     final_epochs,
     parse_operator_args,
     parse_workflow_args,
-    run_context_from_namespace,
 )
+from chem_operator._experiments import WorkflowStages, run_context_from_namespace
+
+
+def problem(tmp_path, *, tune_epochs: int = 1) -> OperatorProblem:
+    return OperatorProblem(
+        problem_id="synthetic", fields=("u",), units={"u": "-"}, coordinates=("x",),
+        protocol="test-v1", tune_epochs=tune_epochs, samples=1, project_root=tmp_path,
+        data_dir=tmp_path, runs_root=tmp_path / "runs", ray_dir=tmp_path / "ray",
+    )
 
 
 def test_workflow_stages_require_an_enabled_stage() -> None:
@@ -53,11 +61,10 @@ def test_workflow_parsers_report_validation_as_cli_errors(
     # Exercise the helper and the operator parser used by the other examples.
     parser = argparse.ArgumentParser()
     add_workflow_arguments(parser)
-    paths = SimpleNamespace(root=tmp_path, data=tmp_path)
     monkeypatch.setattr(sys, "argv", ["model.py", *argv])
     for parse in (
         lambda: parse_workflow_args(parser),
-        lambda: parse_operator_args(paths, tune_epochs=1, samples=1),
+        lambda: parse_operator_args(problem(tmp_path)),
     ):
         with pytest.raises(SystemExit) as error:
             parse()
@@ -70,8 +77,7 @@ def test_workflow_parsers_report_validation_as_cli_errors(
 
 def _operator_args(monkeypatch, tmp_path, argv, *, tune_epochs=5):
     monkeypatch.setattr(sys, "argv", ["model.py", *argv])
-    paths = SimpleNamespace(root=tmp_path, data=tmp_path)
-    return parse_operator_args(paths, tune_epochs=tune_epochs, samples=1)
+    return parse_operator_args(problem(tmp_path, tune_epochs=tune_epochs))
 
 
 @pytest.mark.parametrize(
@@ -107,12 +113,6 @@ def test_non_positive_epochs_override_is_rejected(value, monkeypatch, tmp_path, 
     assert "Epochs and samples must be positive" in capsys.readouterr().err
     with pytest.raises(ValueError, match="--epochs must be positive"):
         final_epochs(SimpleNamespace(epochs=int(value), tune_epochs=5))
-
-
-def test_optional_epochs_help_names_the_default(monkeypatch, tmp_path, capsys) -> None:
-    with pytest.raises(SystemExit):
-        _operator_args(monkeypatch, tmp_path, ["--help"])
-    assert "2 x --tune-epochs" in " ".join(capsys.readouterr().out.split())
 
 
 def test_model_workflow_help_omits_removed_flags() -> None:

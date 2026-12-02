@@ -11,18 +11,13 @@ import h5py
 import numpy as np
 import pytest
 import torch
-from torch.utils.data import Subset, TensorDataset
+from torch.utils.data import TensorDataset
 
 from chem_operator._experiments import data_loading
 from chem_operator._experiments.trainers import _resolve_num_workers
-from chem_operator.datasets import ChemOperatorDataset, TrajectoryResamplingDataset
-from chem_operator.experiments import (
-    OperatorTrainer,
-    RunContext,
-    add_run_arguments,
-    resolve_data_cache,
-    run_context_from_namespace,
-)
+from chem_operator.datasets import ChemOperatorDataset
+from chem_operator.experiments import OperatorTrainer, RunContext, add_run_arguments
+from chem_operator._experiments import resolve_data_cache, run_context_from_namespace
 
 
 def _write_dataset(path, *, n_cases: int = 3, n_steps: int = 7) -> None:
@@ -136,37 +131,6 @@ def test_pickling_a_warmed_dataset_drops_its_cache(tmp_path) -> None:
             clone.close()
     finally:
         dataset.close()
-
-
-@pytest.mark.parametrize("subset", (False, True))
-def test_resampling_estimate_matches_its_warmed_cache(tmp_path, subset) -> None:
-    path = tmp_path / "data.h5"
-    _write_dataset(path)
-    raw = _dataset(
-        path,
-        task="operator_cartesian",
-        input_fields=("u", "T"),
-        output_fields=("u", "T"),
-        dtype=torch.float32,
-    )
-    source = Subset(raw, [2, 0]) if subset else raw
-    target = torch.linspace(0.0, 2.0, 11)
-    dataset = TrajectoryResamplingDataset(
-        source, coordinate_name="t", target_coordinate=target, cache=True
-    )
-    try:
-        estimate = dataset.estimated_cache_nbytes()
-        assert dataset._cache == {}
-        for index in range(len(dataset)):
-            dataset[index]
-        actual = 0
-        for sample in dataset._cache.values():
-            for window in ("input", "output"):
-                actual += sum(value.nbytes for value in sample[f"{window}_fields"].values())
-                actual += sample[f"{window}_coordinates"]["t"].nbytes
-        assert estimate == actual
-    finally:
-        raw.close()
 
 
 class _Estimated:

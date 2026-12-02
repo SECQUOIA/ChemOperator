@@ -236,10 +236,6 @@ def test_trainers_skip_validation_residuals_when_told(monkeypatch, variant) -> N
 def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) -> None:
     """Each PFR-heat runner launches independent, explicitly named variants."""
 
-    class Raw:
-        def close(self):
-            return None
-
     class Normalizer:
         pass
 
@@ -258,29 +254,29 @@ def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) ->
             variant="both", data_dir=tmp_path, plot_cases=2, max_cases=None
         )
         monkeypatch.setattr(module, "parse_cli_args", lambda: args)
-        monkeypatch.setattr(module, "raw_dataset", lambda *args: Raw())
+        fitted = []
         monkeypatch.setattr(
             module,
-            "fit_normalizers",
-            lambda raw: (Normalizer(), Normalizer(), (9, 7)),
+            "fit_training_normalizers",
+            lambda data_dir, max_cases: fitted.append(max_cases) or (Normalizer(), Normalizer(), (9, 7)),
         )
-        monkeypatch.setattr(
-            module,
-            "experiment_spec",
-            lambda _args, model_id: SimpleNamespace(model_id=model_id),
-        )
+        factories = []
+        monkeypatch.setattr(module, "split_factory",
+                            lambda *args: factories.append(args) or (lambda split, cache: None))
         calls = []
         monkeypatch.setattr(
             module,
             "run_operator",
-            lambda _args, _paths, spec, _data, _trainer, space, _evaluator, **_options: calls.append(
-                (spec.model_id, space)
+            lambda _args, _problem, experiment: calls.append(
+                (experiment.model_id, experiment.search_space)
             ),
         )
 
         module.main()
 
         assert tuple(model_id for model_id, _ in calls) == model_ids
+        # Normalizers fit on the selected cases; one split factory serves both variants.
+        assert fitted == [None] and len(factories) == 1
         assert all(
             calls[0][1][key] == 0.0 for key in FNO_SCRIPT.PHYSICS_WEIGHT_KEYS
         )
@@ -409,10 +405,10 @@ def test_coupled_fno_adapter_shapes_and_wall_gradient(tmp_path) -> None:
             raw, pfr_normalizer, wall_normalizer, shape
         )
         sample = dataset[0]
-        assert sample["pfr_x"].shape == (9, 9)
-        assert sample["pfr_branch"].shape == (9,)
+        assert sample["pfr_x"].shape == (4, 9)
+        assert sample["pfr_branch"].shape == (4,)
         assert sample["pfr_y"].shape == (4, 9)
-        assert sample["wall_conditions"].shape == (5, 9, 7)
+        assert sample["wall_conditions"].shape == (1, 9, 7)
         assert sample["wall_y"].shape == (1, 9, 7)
         assert PFR_OUTPUTS == ("F_A", "F_B", "F_C", "T_gas")
         batch = {

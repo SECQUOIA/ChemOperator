@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
 from typing import Any, Mapping
 
 import torch
@@ -16,23 +15,25 @@ from torch.nn import functional as F
 from chem_operator.experiments import (
     OperatorTrainer,
     LossTerm,
+    OperatorExperiment,
     run_operator,
 )
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     FIELD_NAMES,
-    PATHS,
     PDE_REGISTRY,
+    PROBLEM,
+    ROLLOUT_PROTOCOL,
     RolloutAdapter,
     dataset_pde_name,
     evaluate_rollout_run as evaluate_run,
-    experiment_spec,
     fit_rollout_normalizer as fit_normalizer,
     fourier_times as _fourier_times,
-    make_rollout_adapter as make_adapter,
+    open_rollout_split,
     parse_args,
     rollout_constants as _physics_constants,
     rollout_raw_dataset as raw_dataset,
+    rollout_split_factory,
 )
 
 CONSTANT_NAMES = BRANCH_CONSTANT_NAMES
@@ -177,6 +178,7 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
             LossTerm("constraint_loss", lambda p, t, b: b["constraint_loss"], float(config["constraint_weight"]), physics=True),
         ],
         metric_adapter=lambda p, t, b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
+        checkpoint_metric="relative_l2",
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(), "n_radial": n_radial,
             "pde_name": pde_name, "radial_spacing": radial_spacing,
@@ -195,10 +197,10 @@ def parse_cli_args():
 
 def main():
     args = parse_cli_args()
-    normalizer = fit_normalizer(args.data_dir)
+    normalizer = fit_normalizer(args.data_dir, args.max_cases)
     # One sample per case: the PDE name and first profile match the rollout
     # windows without reading every one-step pair.
-    raw = raw_dataset(args.data_dir, "train", full_trajectory=True)
+    raw = raw_dataset(args.data_dir, "train", full_trajectory=True, max_cases=args.max_cases)
     try:
         pde_name = dataset_pde_name(raw)
         first = raw[0]
@@ -209,24 +211,24 @@ def main():
         radial_spacing = float(x[1] - x[0])
     finally:
         raw.close()
+    dataset_factory = rollout_split_factory(args, normalizer, n_radial)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
-        spec = replace(experiment_spec(args, MODEL_IDS[variant]), benchmark_protocol_id="rollout-one-step-v1")
-        run_operator(
-            args, PATHS, spec,
-            lambda split: make_adapter(
-                args.data_dir, split, normalizer, n_radial, preload=getattr(args, "cache_data", False)
-            ),
-            lambda config, context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=MODEL_IDS[variant],
+            open_split=dataset_factory,
+            make_trainer=lambda config, context, selected=variant: make_trainer(
                 config, context, normalizer, n_radial, pde_name=pde_name,
                 radial_spacing=radial_spacing, variant=selected,
             ),
-            search_space(variant),
-            lambda trainer, data, context: evaluate_run(
+            search_space=search_space(variant),
+            evaluate=lambda trainer, data, context: evaluate_run(
                 trainer, data, context, normalizer, args.data_dir, n_radial,
                 cases=args.plot_cases, max_cases=args.max_cases,
             ),
-        )
+            tune_metric="best_valid_relative_l2",
+            protocol=ROLLOUT_PROTOCOL,
+        ))
 
 
 if __name__ == "__main__":

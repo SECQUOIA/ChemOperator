@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import math
 from dataclasses import replace
 
@@ -18,11 +19,11 @@ from experiments.pipe_flow_transient.dataset_generator import (
 )
 from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient import field_fno as FNO_SCRIPT
+from experiments.pipe_flow_transient.common import open_field_split
 
 
 CONSTANT_NAMES = FNO_SCRIPT.CONSTANT_NAMES
 FIELD_NAMES = FNO_SCRIPT.FIELD_NAMES
-make_adapter = FNO_SCRIPT.make_adapter
 raw_dataset = FNO_SCRIPT.raw_dataset
 
 
@@ -125,8 +126,7 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
         records.append(record)
     SimulationDatasetGenerator(simulator, tmp_path).save_split("train", records)
 
-    raw, adapter = make_adapter(tmp_path, "train", fno_normalizer, None)
-    try:
+    with open_field_split(tmp_path, "train", fno_normalizer) as adapter:
         short, long = adapter[0], adapter[1]
         torch.testing.assert_close(short["t"], long["t"])
         torch.testing.assert_close(short["r"], long["r"])
@@ -143,18 +143,15 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
             torch.testing.assert_close(
                 physical_length, torch.full_like(physical_length, expected_length)
             )
-    finally:
-        raw.close()
 
     # The first rollout window has the same zero profile and time features;
     # its branch must still distinguish the forcing from each pipe length.
     from experiments.pipe_flow_transient.common import (
-        BRANCH_CONSTANT_NAMES, fit_rollout_normalizer, make_rollout_adapter,
+        BRANCH_CONSTANT_NAMES, fit_rollout_normalizer, open_rollout_split,
     )
 
     normalizer = fit_rollout_normalizer(tmp_path)
-    raw, adapter = make_rollout_adapter(tmp_path, "train", normalizer, 8)
-    try:
+    with open_rollout_split(tmp_path, "train", normalizer, 8) as adapter:
         short, long = adapter[0], adapter[7]
         torch.testing.assert_close(short["branch"][:8], long["branch"][:8])
         torch.testing.assert_close(short["branch"][-2:], long["branch"][-2:])
@@ -168,18 +165,17 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
             assert float(normalizer.denormalize(
                 sample["branch"][length_index], "length"
             )) == pytest.approx(expected_length)
-    finally:
-        raw.close()
 
 
 def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
     """A canonical CPU run reloads its checkpoint and plots without its data."""
     from argparse import Namespace
-    from chem_operator.experiments import ExperimentRunner, RunContext, load_run
+    from chem_operator.experiments import ExperimentRunner, RunContext, load_run, operator_spec
     from chem_operator.plotting import plot_operator_runs
     from chem_operator.normalization import normalizer_from_state_dict
-    raw, train = make_adapter(fno_data_dir, "train", fno_normalizer, 4)
-    valid_raw, valid = make_adapter(fno_data_dir, "valid", fno_normalizer, 1)
+    splits = ExitStack()
+    train = splits.enter_context(open_field_split(fno_data_dir, "train", fno_normalizer, max_cases=4))
+    valid = splits.enter_context(open_field_split(fno_data_dir, "valid", fno_normalizer, max_cases=1))
     config = dict(modes=2, hidden_channels=4, n_layers=2, learning_rate=1e-3,
                   weight_decay=1e-8, batch_size=2, epochs=1)
     context = RunContext.create(tmp_path / "runs", problem="pipe_flow_transient",
@@ -187,7 +183,7 @@ def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
     args = Namespace(data_dir=fno_data_dir, samples=1, tune_epochs=1, plot_cases=1, max_cases=1)
     try:
         trainer = FNO_SCRIPT.make_trainer(config, context, fno_normalizer)
-        result = ExperimentRunner(context, FNO_SCRIPT.experiment_spec(args, "transient_fno")).run(
+        result = ExperimentRunner(context, operator_spec(args, FNO_SCRIPT.PROBLEM, "transient_fno")).run(
             trainer, train, valid, valid, config=config,
             evaluator=lambda t,d,c: FNO_SCRIPT.evaluate_fields(t,d,c,labels=("velocity",),coordinate_names=("t","r"),cases=1))
         assert all(math.isfinite(v) for v in result.evaluation.metrics.values())
@@ -199,7 +195,6 @@ def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
         torch.testing.assert_close(restored.predict(valid,context), trainer.predict(valid,context))
         assert load_run(context.paths.run_dir).manifest["status"] == "completed"
     finally:
-        raw.close()
-        valid_raw.close()
+        splits.close()
     for path in plot_operator_runs([context.paths.run_dir], tmp_path / "plots", cases=1):
         assert path.stat().st_size > 0

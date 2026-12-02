@@ -6,14 +6,14 @@ identity, trial readers, CLI overrides, and portable evaluation arrays.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 import time
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader, Dataset, Subset
 
 from .runner import ExperimentRunner, ExperimentSpec
 from .seeds import resolve_train_config, train_final
@@ -23,25 +23,27 @@ from .workflow import (
     WorkflowStages, add_run_arguments, add_workflow_arguments, final_epochs, parse_workflow_args,
     run_context_from_namespace, tuning_resources,
 )
-from .artifacts import fingerprint_path
 from .metrics import StreamingRegressionMetrics
+from .problem import OperatorExperiment, OperatorProblem
+from .data_loading import resolve_data_cache
 from chem_operator._models.deeponet import relative_l2_loss
 
 
-def parse_operator_args(paths, *, tune_epochs, samples, description=None, parser=None):
-    """Parse the standard operator CLI with the problem's tuning budget.
+def parse_operator_args(problem: OperatorProblem, *, description=None, parser=None):
+    """Parse the standard operator CLI with the problem's defaults.
 
-    Problems set only the tuning defaults. ``--epochs`` is an optional override of
-    final-training epochs; read the resolved value with :func:`final_epochs`.
+    ``--data-dir``, ``--runs-root``, ``--tune-epochs`` and ``--samples`` default to
+    the problem's values. ``--epochs`` is an optional override of final-training
+    epochs; read the resolved value with :func:`final_epochs`.
     """
     parser = parser or argparse.ArgumentParser(description=description)
     add_workflow_arguments(parser)
-    add_run_arguments(parser, default_runs_root=paths.root / "artifacts" / "runs")
-    parser.add_argument("--data-dir", type=Path, default=paths.data)
+    add_run_arguments(parser, default_runs_root=problem.runs_root)
+    parser.add_argument("--data-dir", type=Path, default=problem.data_dir)
     parser.add_argument("--epochs", type=int, default=None,
                         help="Final-training epochs (default: 2 x --tune-epochs).")
-    parser.add_argument("--tune-epochs", type=int, default=tune_epochs)
-    parser.add_argument("--samples", type=int, default=samples)
+    parser.add_argument("--tune-epochs", type=int, default=problem.tune_epochs)
+    parser.add_argument("--samples", type=int, default=problem.samples)
     parser.add_argument("--max-cases", type=int, default=None)
     args = parse_workflow_args(parser)
     if (args.epochs is not None and args.epochs < 1) or min(args.tune_epochs, args.samples) < 1:
@@ -51,91 +53,197 @@ def parse_operator_args(paths, *, tune_epochs, samples, description=None, parser
     return args
 
 
-def operator_spec(args, paths, problem, model, fields, units, coordinates, *, channels=None):
+def operator_spec(args, problem: OperatorProblem, model_id, *, protocol=None):
+    """Return the run metadata of *model_id* on *problem*.
+
+    ``protocol`` overrides the problem's default benchmark protocol for a task that
+    is scored differently, such as one-step rollouts. The dataset fingerprints come
+    from the problem's fingerprint function applied to ``--data-dir``.
+    """
     return ExperimentSpec(
-        problem_id=problem, model_id=model, benchmark_protocol_id="operator-cartesian-v1",
-        dataset_fingerprints={name: fingerprint_path(args.data_dir / f"{problem}_{split}.h5")
-                              for name, split in (("train", "train"), ("validation", "valid"), ("test", "test"))},
-        fields=fields, channels=channels or fields, units=units, coordinates=coordinates,
+        problem_id=problem.problem_id, model_id=model_id,
+        benchmark_protocol_id=problem.protocol if protocol is None else protocol,
+        dataset_fingerprints=problem.dataset_fingerprints(args.data_dir),
+        fields=problem.fields, channels=problem.channels, units=problem.units,
+        coordinates=problem.coordinates,
         selected_test_case_ids=range(min(args.plot_cases, args.max_cases or args.plot_cases)),
-        tuning_budget={"samples": args.samples, "epochs": args.tune_epochs}, project_root=paths.root,
+        tuning_budget={"samples": args.samples, "epochs": args.tune_epochs},
+        project_root=problem.project_root,
     )
 
 
+class CachedSplit(Dataset):
+    """Every sample of a dataset, computed once and kept in memory.
+
+    Indexing returns the stored samples as they are; ``DataLoader`` batching
+    copies them. Any other attribute is looked up on the source dataset, so
+    adapter methods such as ``denormalize_output`` keep working. Those methods
+    must not read the source's reader: :func:`reader_split` closes it once the
+    samples are stored.
+
+    Samples are computed with CPU as the default device, like the lazy reads
+    inside the trainers, so a library that changed the default device (DeepXDE
+    selects CUDA on import) cannot place the cache on a GPU.
+    """
+
+    def __init__(self, dataset):
+        self.source = dataset
+        with torch.device("cpu"):
+            self.samples = [dataset[index] for index in range(len(dataset))]
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, index):
+        return self.samples[index]
+
+    def __getattr__(self, name):
+        # Only reached when normal lookup fails; never forward dunders or the
+        # wrapper's own fields (unpickling looks some up before they exist).
+        if name.startswith("__") or name in ("source", "samples"):
+            raise AttributeError(name)
+        return getattr(self.source, name)
+
+
 @contextmanager
-def opened_datasets(factory, splits, maximum=None):
-    opened = []
+def reader_split(open_reader, wrap, *, cache=False):
+    """Open one split: a reader and the dataset that wraps it.
+
+    ``open_reader()`` returns the reader (anything with ``close()``, such as a
+    ``ChemOperatorDataset``), and ``wrap(reader)`` returns the dataset the model
+    sees. The reader is closed on exit, and also when ``wrap`` fails.
+
+    With ``cache=True`` the wrapped dataset is evaluated once over every sample
+    and the reader is closed before the split is yielded; the split is then a
+    :class:`CachedSplit`. Apply ``--max-cases`` in ``open_reader`` (the reader's
+    ``max_cases``), so only the selected cases are read and cached.
+    """
+    reader = open_reader()
+    reader_open = True
     try:
+        dataset = wrap(reader)
+        if cache:
+            dataset = CachedSplit(dataset)
+            reader_open = False
+            reader.close()
+        yield dataset
+    finally:
+        if reader_open:
+            reader.close()
+
+
+@contextmanager
+def opened_datasets(factory, splits):
+    """Open ``splits`` with ``factory(split) -> ContextManager[Dataset]``.
+
+    Every split opened is closed on exit, in reverse order. If a factory fails
+    partway, the splits already open are closed. If closing one split fails,
+    the others are still closed and the error is raised.
+    """
+    with ExitStack() as stack:
         datasets = []
         for split in splits:
-            raw, data = factory(split)
-            opened.append(raw)
-            datasets.append(Subset(data, range(min(len(data), maximum))) if maximum else data)
+            opened = factory(split)
+            if not isinstance(opened, AbstractContextManager):
+                raise TypeError(
+                    "A dataset factory must return a context manager that yields the split "
+                    f"(see reader_split); factory({split!r}) returned {type(opened).__name__}."
+                )
+            datasets.append(stack.enter_context(opened))
         yield tuple(datasets)
-    finally:
-        for raw in opened:
-            raw.close()
 
 
-def operator_ray_runtime(paths, *, cpus, gpus, runtime_env=None):
-    """Local Ray runtime for operator tuning, with its temporary directory under ``paths.ray``.
+def operator_ray_runtime(ray_dir, *, cpus, gpus, runtime_env=None):
+    """Local Ray runtime for operator tuning, with its temporary directory at *ray_dir*.
 
     Workers run in the driver's environment and import installed packages, so no
     ``runtime_env`` is needed locally. A caller targeting a remote cluster may pass
     one (for example Ray's ``working_dir``, ``py_modules`` or ``pip``); it is used unchanged.
     """
-    return RayRuntimeConfig(temp_dir=paths.ray.resolve(), num_cpus=cpus, num_gpus=gpus,
+    return RayRuntimeConfig(temp_dir=Path(ray_dir).resolve(), num_cpus=cpus, num_gpus=gpus,
                             object_store_memory=100 * 1024**2, runtime_env=runtime_env)
 
 
-def run_operator(args, paths, spec, dataset_factory, trainer_factory, search_space, evaluator,
-                 *, seed=42, selection_metric="relative_l2", after_run=None, runtime_env=None):
+def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment, *, seed=42,
+                 runtime_env=None):
     """Tune, train, and evaluate one operator model under the canonical artifact contract.
 
+    ``experiment`` (an :class:`OperatorExperiment`) supplies the splits, trainer,
+    search space, evaluator and tuning metric; ``problem`` supplies the run
+    metadata and ``ray_dir``, Ray's temporary directory. The spec recorded in the
+    manifest is :func:`operator_spec` of the two, with ``experiment.protocol``
+    overriding the problem's protocol when given.
+
+    ``--data-cache`` is resolved first, from ``experiment.open_split(split, False)``
+    (see :func:`resolve_data_cache`); every split is then opened with the result.
+
     Tuning trials and final training both build their trainer with
-    ``trainer_factory(config, context)``. The library sets ``config["seed"]`` to the
-    context seed and ``config["epochs"]`` to ``--tune-epochs`` in trials and to
-    :func:`final_epochs` in final training, so ``search_space`` sets neither.
-    Tuning resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
-    ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed to
-    Ray unchanged (for example for a remote cluster).
+    ``experiment.make_trainer(config, context)``. The library sets
+    ``config["seed"]`` to the context seed and ``config["epochs"]`` to
+    ``--tune-epochs`` in trials and to :func:`final_epochs` in final training.
+
+    Two metrics have separate roles. ``experiment.tune_metric`` is the reported key
+    that ASHA and Optuna minimize across trials; the tuner checks that the trainer
+    reports it before any trial runs. The trainer's own checkpoint metric
+    (``OperatorTrainer(checkpoint_metric=...)``) picks the kept epoch within each
+    training run. Test metrics come from ``experiment.evaluate`` and play no part
+    in either.
+
+    Each final-training run (one per seed with ``--seeds``) opens the splits,
+    trains, evaluates and writes its artifacts, closes the splits, calls
+    ``experiment.after_run(trainer, result)`` if given, and only then is marked
+    completed. If ``after_run`` raises or is interrupted, the run is marked failed.
+
+    ``seed`` is the default run seed; ``--tune-seed`` overrides it. Tuning
+    resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
+    ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed
+    to Ray unchanged (for example for a remote cluster).
     """
+    resolve_data_cache(args, lambda split: experiment.open_split(split, False))
+
+    def open_splits(splits):
+        return opened_datasets(lambda split: experiment.open_split(split, args.cache_data), splits)
+
     stages = WorkflowStages.from_namespace(args)
-    context = run_context_from_namespace(args, problem=spec.problem_id, model=spec.model_id, seed=seed,
-                                         provenance={"max_cases": args.max_cases})
-    with opened_datasets(dataset_factory, ("test",), args.max_cases) as (test,):
+    spec = operator_spec(args, problem, experiment.model_id, protocol=experiment.protocol)
+    context = run_context_from_namespace(args, problem=problem.problem_id, model=experiment.model_id,
+                                         seed=seed, provenance={"max_cases": args.max_cases})
+    # Only the length is needed, so the test split is opened without caching.
+    with opened_datasets(lambda split: experiment.open_split(split, False), ("test",)) as (test,):
         spec = replace(spec, selected_test_case_ids=range(min(args.plot_cases, len(test))))
     runner = ExperimentRunner(context, spec)
 
     def trial_data(_context):
-        return opened_datasets(dataset_factory, ("train", "valid"), args.max_cases)
+        return open_splits(("train", "valid"))
 
     def trial_trainer(config, *, context):
-        return trainer_factory(config, context)
+        return experiment.make_trainer(config, context)
 
     tuning = None
     if stages.tune:
-        tuner = Tuner(trial_trainer, search_space, dataset_factory=trial_data, config=build_tuning_config(
-            metric=f"best_valid_{selection_metric}", samples=args.samples, epochs=args.tune_epochs,
-            seed=context.seed, device=context.device, **tuning_resources(args),
-            temp_dir=paths.ray, runtime_env=runtime_env))
+        tuner = Tuner(trial_trainer, experiment.search_space, dataset_factory=trial_data,
+                      config=build_tuning_config(
+                          metric=experiment.tune_metric, samples=args.samples, epochs=args.tune_epochs,
+                          seed=context.seed, device=context.device, **tuning_resources(args),
+                          temp_dir=problem.ray_dir, runtime_env=runtime_env))
         tuning = runner.tune(tuner, None, None)
     if stages.train:
         config, source = resolve_train_config(stages.train_config, runner, tuning=tuning)
         config["epochs"] = final_epochs(args)
 
         def train_one(run_runner, run_context, run_config):
-            trainer = trainer_factory(dict(run_config, seed=run_context.seed), run_context)
-            with opened_datasets(dataset_factory, ("train", "valid", "test"), args.max_cases) as data:
-                result = run_runner.run(trainer, data[0], data[1], data[2],
-                                        config=trainer.resolved_config(), evaluator=evaluator,
-                                        tuning=tuning if run_runner is runner else None)
-            if after_run is not None:
+            trainer = experiment.make_trainer(dict(run_config, seed=run_context.seed), run_context)
+            with open_splits(("train", "valid", "test")) as (train, valid, test):
+                result = run_runner.run(trainer, train, valid, test,
+                                        config=trainer.resolved_config(), evaluator=experiment.evaluate,
+                                        tuning=tuning if run_runner is runner else None, complete=False)
+            if experiment.after_run is not None:
                 try:
-                    after_run(trainer, result)
+                    experiment.after_run(trainer, result)
                 except BaseException as error:
                     run_runner.artifacts.mark_failed(error)
                     raise
+            run_runner.complete(result)
             return result
 
         train_final(runner, stages, config=config, tuning=tuning, train_one=train_one,

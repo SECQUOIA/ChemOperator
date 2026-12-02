@@ -10,8 +10,8 @@ import experiments
 PACKAGE = Path(experiments.__file__).resolve().parent
 TESTS = Path(__file__).resolve().parent
 
-# Private names the pipe_flow_transient rollout scripts still import. Steps 7-8 decide
-# whether chem_operator gets public builders for them; remove an entry once it is fixed.
+# Private names the pipe_flow_transient rollout scripts still import, until chem_operator
+# gets public builders for these networks; remove an entry once it is fixed.
 ALLOWED = {
     ("pipe_flow_transient/rollout_deeponet.py", "chem_operator._models.deeponet._network"),
     ("pipe_flow_transient/rollout_pod_deeponet.py",

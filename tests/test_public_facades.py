@@ -33,3 +33,13 @@ def test_legacy_deeponet_benchmark_exports_are_removed() -> None:
 
 def test_variant_specific_deeponet_runner_is_not_public() -> None:
     assert not hasattr(experiments, "run_deeponet_variant")
+
+
+def test_run_operator_helpers_are_not_public() -> None:
+    # run_operator owns tuning, stages, seeds and the data cache; scripts never call these.
+    for name in (
+        "Tuner", "TuningConfig", "build_tuning_config", "tuning_resources", "WorkflowStages",
+        "run_context_from_namespace", "resolve_train_config", "train_final", "resolve_data_cache",
+    ):
+        assert not hasattr(experiments, name), name
+    assert experiments.ExperimentRunner and experiments.operator_spec

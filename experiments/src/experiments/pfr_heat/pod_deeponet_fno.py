@@ -11,19 +11,18 @@ import torch
 from physicsnemo.models.mlp.fully_connected import FullyConnected
 from ray import tune
 from torch import nn
-from torch.utils.data import Dataset, Subset
+from torch.utils.data import Dataset
 
-from chem_operator.experiments import run_operator
+from chem_operator.experiments import OperatorExperiment, run_operator
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from experiments.pfr_heat import deeponet_fno
 from experiments.pfr_heat.common import (
-    PATHS,
     PFR_INPUTS,
     PFR_OUTPUTS,
-    experiment_spec,
-    fit_normalizers,
-    make_adapter,
-    raw_dataset,
+    PROBLEM,
+    fit_training_normalizers,
+    open_split,
+    split_factory,
 )
 from experiments.pfr_heat.deeponet_fno import (
     check_inputs,
@@ -121,16 +120,11 @@ class _ReactorTargets(Dataset):
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def fit_reactor_pod(data_dir, pfr, wall, shape, max_cases=None) -> PODTransform:
-    """Fit the reactor POD basis on the (optionally truncated) training split."""
-    raw, data = make_adapter(data_dir, "train", pfr, wall, shape)
-    try:
-        if max_cases is not None:
-            data = Subset(data, range(min(len(data), max_cases)))
+    """Fit the reactor POD basis on the first ``max_cases`` training cases."""
+    with open_split(data_dir, "train", pfr, wall, shape, max_cases=max_cases) as data:
         pod = fit_incremental_pod_dataset(
             _ReactorTargets(data), variance_threshold=POD_VARIANCE_THRESHOLD
         )
-    finally:
-        raw.close()
     print(
         f"Reactor POD: {pod.n_components} components explain "
         f"{pod.cumulative_explained_variance:.6f} of the variance."
@@ -171,28 +165,24 @@ def make_trainer(config, context, pod, pfr, wall, shape, *, variant="physics"):
 def main():
     """Tune, train, and evaluate a canonical POD hybrid experiment run."""
     args = parse_cli_args()
-    raw = raw_dataset(args.data_dir, "train")
-    try:
-        pfr, wall, shape = fit_normalizers(raw)
-    finally:
-        raw.close()
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
     pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, args.max_cases)
+    dataset_factory = split_factory(args, pfr, wall, shape)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
-        run_operator(
-            args,
-            PATHS,
-            experiment_spec(args, model_id),
-            lambda split: make_adapter(args.data_dir, split, pfr, wall, shape, preload=getattr(args, "cache_data", False)),
-            lambda config, context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config, context, selected=variant: make_trainer(
                 config, context, pod, pfr, wall, shape, variant=selected
             ),
-            search_space(variant, pod),
-            lambda trainer, data, context: evaluate_run(
+            search_space=search_space(variant, pod),
+            evaluate=lambda trainer, data, context: evaluate_run(
                 trainer, data, context, pfr, wall, args.plot_cases
             ),
-        )
+            tune_metric="best_valid_relative_l2",
+        ))
 
 
 if __name__ == "__main__":

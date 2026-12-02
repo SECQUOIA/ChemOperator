@@ -473,6 +473,22 @@ Run them as installed modules, for example
 the budget and resource options documented in [Model Usage](USAGE.md).
 Direct and POD-DeepONets have separate entry points and write canonical run directories.
 
+New model entry points use `OperatorProblem`, `OperatorExperiment`,
+`parse_operator_args`, and `run_operator` from `chem_operator.experiments`.
+`OperatorProblem` holds shared problem metadata, paths, and budget defaults;
+`OperatorExperiment` supplies a model's split opener, trainer factory, search
+space, evaluator, and tuning metric. `run_operator(args, problem, experiment)`
+owns tuning, final training, seeds, caching, and run artifacts. See
+[`experiments.pfr.deeponet`](experiments/src/experiments/pfr/deeponet.py) for an
+entry point and its [`common` module](experiments/src/experiments/pfr/common.py)
+for the shared problem and dataset setup.
+
+Split openers return context managers built with `reader_split`, apply
+`max_cases` at the underlying reader, and pass through the workflow's `cache`
+choice. The public facade exposes these building blocks; orchestration helpers
+such as `Tuner`, `build_tuning_config`, and `resolve_data_cache` are internal to
+`chem_operator._experiments`.
+
 | Script | Workflow |
 | --- | --- |
 | `experiments.{cstr,packed_bed_1d,pfr,pipe_flow}.deeponet` | Tune and train one direct DeepONet |

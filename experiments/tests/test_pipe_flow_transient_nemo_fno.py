@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, nullcontext
 import math
 import sys
 from types import SimpleNamespace
@@ -163,26 +164,20 @@ def test_both_variant_uses_explicit_independent_model_ids(monkeypatch, tmp_path)
         variant="both", data_dir=tmp_path, max_cases=None, plot_cases=2
     )
     monkeypatch.setattr(NEMO_FNO, "parse_cli_args", lambda: args)
-    monkeypatch.setattr(NEMO_FNO, "fit_normalizer", lambda path: object())
-
-    class Raw:
-        def close(self):
-            return None
-
-    monkeypatch.setattr(NEMO_FNO, "make_adapter", lambda *args: (Raw(), object()))
+    monkeypatch.setattr(NEMO_FNO, "fit_normalizer", lambda *_args: object())
+    monkeypatch.setattr(NEMO_FNO, "open_field_split",
+                        lambda *args, **kwargs: nullcontext(SimpleNamespace(dataset=None)))
+    factories = []
+    monkeypatch.setattr(NEMO_FNO, "field_split_factory",
+                        lambda *args: factories.append(args) or (lambda split, cache: None))
     monkeypatch.setattr(NEMO_FNO, "dataset_pde_name", lambda *args: "TransientHagenPoiseuille")
     monkeypatch.setattr(NEMO_FNO, "adapter_radial_spacing", lambda data: 0.1)
-    monkeypatch.setattr(
-        NEMO_FNO,
-        "experiment_spec",
-        lambda _args, model_id: SimpleNamespace(model_id=model_id),
-    )
     calls = []
     monkeypatch.setattr(
         NEMO_FNO,
         "run_operator",
-        lambda _args, _paths, spec, _data, _trainer, space, _evaluator, **_options: calls.append(
-            (spec.model_id, space)
+        lambda _args, _problem, experiment: calls.append(
+            (experiment.model_id, experiment.search_space)
         ),
     )
 
@@ -194,6 +189,7 @@ def test_both_variant_uses_explicit_independent_model_ids(monkeypatch, tmp_path)
     ]
     assert calls[0][1]["physics_weight"] == 0.0
     assert calls[0][1]["constraint_weight"] == 0.0
+    assert len(factories) == 1
 
 
 def test_dataset_pde_resolution_uses_metadata() -> None:
@@ -230,10 +226,9 @@ def test_adapter_and_exact_solution_physics_loss(
     nemo_normalizer,
 ) -> None:
     """Generated truth has correct tensors and a small differentiable residual."""
-    raw, adapter = NEMO_FNO.make_adapter(
-        nemo_data_dir, "train", nemo_normalizer, maximum=2
-    )
-    try:
+    with NEMO_FNO.open_field_split(
+        nemo_data_dir, "train", nemo_normalizer, max_cases=2
+    ) as adapter:
         sample = adapter[0]
         assert sample["x"].shape == (4, 8, 8)
         assert sample["y"].shape == (1, 8, 8)
@@ -262,8 +257,6 @@ def test_adapter_and_exact_solution_physics_loss(
         (physics_loss + constraint_loss).backward()
         assert prediction.grad is not None
         assert torch.isfinite(prediction.grad).all()
-    finally:
-        raw.close()
 
 
 def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-locals
@@ -272,12 +265,13 @@ def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-l
     tmp_path,
 ) -> None:
     """One CPU epoch trains, evaluates, and round-trips a PhysicsNeMo FNO."""
-    train_raw, train_data = NEMO_FNO.make_adapter(
-        nemo_data_dir, "train", nemo_normalizer, maximum=4
-    )
-    valid_raw, valid_data = NEMO_FNO.make_adapter(
-        nemo_data_dir, "valid", nemo_normalizer, maximum=1
-    )
+    splits = ExitStack()
+    train_data = splits.enter_context(NEMO_FNO.open_field_split(
+        nemo_data_dir, "train", nemo_normalizer, max_cases=4
+    ))
+    valid_data = splits.enter_context(NEMO_FNO.open_field_split(
+        nemo_data_dir, "valid", nemo_normalizer, max_cases=1
+    ))
     config = small_config()
     pde_name = "TransientHagenPoiseuille"
     from chem_operator.experiments import RunContext
@@ -302,8 +296,7 @@ def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-l
         torch.testing.assert_close(restored.predict(valid_data,context),trainer.predict(valid_data,context))
 
     finally:
-        train_raw.close()
-        valid_raw.close()
+        splits.close()
 
 
 def test_normalizer_can_fit_a_subset(nemo_data_dir) -> None:

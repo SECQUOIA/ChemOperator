@@ -6,33 +6,22 @@ import gc
 from typing import Any
 
 from experiments.pipe_flow.common import (
-    PATHS,
     PIN_MEMORY,
-    PROBLEM_ID,
-    SEED,
+    PROBLEM,
     adapter,
-    experiment_spec,
-    final_data,
-    limited,
     parse_args,
     prepare_normalizer,
     raw_dataset,
-    tuning_data,
-    tuning_settings,
+    split_factory,
 )
 from ray import tune
 
 from chem_operator.experiments import (
     DeepONetTrainer,
-    ExperimentRunner,
-    Tuner,
-    WorkflowStages,
+    OperatorExperiment,
     deeponet_training_config,
     evaluate_deeponet,
-    final_epochs,
-    resolve_train_config,
-    run_context_from_namespace,
-    train_final,
+    run_operator,
 )
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer
@@ -58,10 +47,10 @@ def search_space(pod_components: int) -> dict[str, Any]:
 
 def prepare_pod(normalizer: ZScoreNormalizer, args: argparse.Namespace) -> PODTransform:
     """Fit the POD basis on the selected training cases (``--max-cases``)."""
-    raw = raw_dataset(args.data_dir, "train")
+    raw = raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
     try:
         pod = fit_incremental_pod_dataset(
-            adapter(limited(raw, args.max_cases), normalizer),
+            adapter(raw, normalizer),
             variance_threshold=POD_VARIANCE_THRESHOLD,
             num_workers=getattr(args, "num_workers", 0),
         )
@@ -73,21 +62,10 @@ def prepare_pod(normalizer: ZScoreNormalizer, args: argparse.Namespace) -> PODTr
 
 def main() -> None:
     args = parse_args()
-    stages = WorkflowStages.from_namespace(args)
     normalizer = prepare_normalizer(args)
     pod = prepare_pod(normalizer, args)
-    context = run_context_from_namespace(
-        args,
-        problem=PROBLEM_ID,
-        model=MODEL_ID,
-        seed=SEED,
-        provenance={"max_cases": args.max_cases},
-    )
-    runner = ExperimentRunner(context, experiment_spec(MODEL_ID, args))
-    tuning = None
-    result = None
 
-    def make_trainer(config, context=None):
+    def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
         del context
         return DeepONetTrainer(
@@ -97,48 +75,14 @@ def main() -> None:
             checkpoint_metadata={"normalizer": normalizer.state_dict()},
         )
 
-    if stages.tune:
-        PATHS.ray.mkdir(parents=True, exist_ok=True)
-        tuning = runner.tune(
-            Tuner(
-                make_trainer,
-                search_space(pod.n_components),
-                config=tuning_settings(args, context),
-                dataset_factory=partial(tuning_data, args=args, normalizer=normalizer),
-            ),
-            None,
-            None,
-            experiment_name=f"{PROBLEM_ID}_{MODEL_ID}_{context.paths.run_dir.name}",
-        )
-        result = tuning
-
-    if stages.train:
-        config, source = resolve_train_config(stages.train_config, runner, tuning=tuning)
-        config["epochs"] = final_epochs(args)
-
-        def train_one(run_runner, run_context, run_config):
-            trainer = make_trainer(run_config, run_context)
-            with final_data(args, normalizer=normalizer) as (training, validation, test):
-                return run_runner.run(
-                    trainer,
-                    training,
-                    validation,
-                    test,
-                    config=run_config,
-                    tuning=tuning if run_runner is runner else None,
-                    evaluator=partial(
-                        evaluate_deeponet,
-                        normalizer=normalizer,
-                        reconstruction_cases=args.plot_cases,
-                    ),
-                )
-
-        result = train_final(
-            runner, stages, config=config, tuning=tuning,
-            train_one=train_one, train_config_source=source,
-        )
-
-    print(f"{MODEL_ID}: {result}")
+    run_operator(args, PROBLEM, OperatorExperiment(
+        model_id=MODEL_ID,
+        open_split=split_factory(args, normalizer),
+        make_trainer=make_trainer,
+        search_space=search_space(pod.n_components),
+        evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
+        tune_metric="best_valid_loss",
+    ))
 
 
 if __name__ == "__main__":

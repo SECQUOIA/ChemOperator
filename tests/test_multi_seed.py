@@ -18,12 +18,16 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     ExperimentRunner,
     ExperimentSpec,
+    OperatorExperiment,
+    OperatorProblem,
     OperatorTrainer,
     RunContext,
-    WorkflowStages,
     add_run_arguments,
     add_workflow_arguments,
     load_run,
+)
+from chem_operator._experiments import (
+    WorkflowStages,
     resolve_train_config,
     run_context_from_namespace,
     train_final,
@@ -208,8 +212,6 @@ def test_run_seeds_rejects_resume_with_different_config(
 
 
 def test_run_operator_passes_tune_seed_to_optuna(tmp_path: Path, monkeypatch) -> None:
-    from types import SimpleNamespace
-
     from chem_operator._experiments import operator_workflow
 
     class Captured(Exception):
@@ -222,16 +224,23 @@ def test_run_operator_passes_tune_seed_to_optuna(tmp_path: Path, monkeypatch) ->
         def close(self) -> None:
             pass
 
-    paths = SimpleNamespace(root=tmp_path, data=tmp_path, ray=tmp_path / "ray")
+    synthetic = OperatorProblem(
+        problem_id="synthetic", fields=("temperature",), units={"temperature": "K"},
+        coordinates=("x", "y"), protocol="test-v1", tune_epochs=1, samples=1,
+        project_root=tmp_path, data_dir=tmp_path, runs_root=tmp_path / "runs", ray_dir=tmp_path / "ray",
+        fingerprint=lambda data_dir, split: split,
+    )
     monkeypatch.setattr(operator_workflow, "Tuner", fake_tuner)
     monkeypatch.setattr("sys.argv", ["fno.py", "--no-train", "--tune-seed", "19", "--device", "cpu",
                                      "--runs-root", str(tmp_path / "runs"), "--run-id", "r"])
-    args = operator_workflow.parse_operator_args(paths, tune_epochs=1, samples=1)
+    args = operator_workflow.parse_operator_args(synthetic)
     with pytest.raises(Captured) as captured:
-        operator_workflow.run_operator(
-            args, paths, spec(tmp_path), lambda split: (Raw(), TinyFields()),
-            trainer_factory=None, search_space={}, evaluator=evaluate, seed=42,
-        )
+        operator_workflow.run_operator(args, synthetic, OperatorExperiment(
+            model_id="fno",
+            open_split=lambda split, cache: operator_workflow.reader_split(Raw, lambda raw: TinyFields(), cache=cache),
+            make_trainer=lambda config, context: None, search_space={}, evaluate=evaluate,
+            tune_metric="best_valid_relative_l2",
+        ), seed=42)
     assert captured.value.args[0].optuna_seed == 19
 
 

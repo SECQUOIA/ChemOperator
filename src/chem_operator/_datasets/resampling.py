@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 import torch
-from torch.utils.data import Dataset, Subset
+from torch.utils.data import Dataset
 
 
 class TrajectoryResamplingDataset(Dataset):
@@ -18,6 +18,10 @@ class TrajectoryResamplingDataset(Dataset):
     :class:`ChemOperatorDataset`. The selected input and output field windows
     are joined, interpolated in physical-coordinate space, and split back into
     one initial input point followed by the remaining output points.
+
+    Every access resamples again; nothing is kept. To keep the samples in
+    memory, cache the split that wraps this dataset (``reader_split(...,
+    cache=True)``, which ``--data-cache`` controls).
     """
 
     def __init__(
@@ -26,7 +30,6 @@ class TrajectoryResamplingDataset(Dataset):
         *,
         coordinate_name: str,
         target_coordinate: Sequence[float] | np.ndarray | torch.Tensor,
-        cache: bool = True,
     ) -> None:
         if not coordinate_name:
             raise ValueError("coordinate_name must be non-empty.")
@@ -43,8 +46,6 @@ class TrajectoryResamplingDataset(Dataset):
         self.dataset = dataset
         self.coordinate_name = coordinate_name
         self.target_coordinate = target
-        self.cache = bool(cache)
-        self._cache: dict[int, dict[str, Any]] = {}
 
     def __len__(self) -> int:
         return len(self.dataset)
@@ -94,7 +95,7 @@ class TrajectoryResamplingDataset(Dataset):
             return result.to(original_dtype)
         return result
 
-    def _resample(self, index: int) -> dict[str, Any]:
+    def __getitem__(self, index: int) -> dict[str, Any]:
         sample = self.dataset[index]
         input_coordinate = self._coordinate(
             sample, "input", self.coordinate_name
@@ -186,47 +187,9 @@ class TrajectoryResamplingDataset(Dataset):
             "metadata": metadata,
         }
 
-    def estimated_cache_nbytes(self) -> int:
-        """Estimate the memory of a fully warmed cache without resampling.
-
-        Each cached sample holds every field on the target grid plus the
-        target coordinate. The wrapped dataset, possibly inside ``Subset``
-        views, must provide ``sample_step_nbytes(index)``.
-        """
-        dataset: Any = self.dataset
-        indices: Sequence[int] = range(len(dataset))
-        while isinstance(dataset, Subset):
-            indices = [int(dataset.indices[index]) for index in indices]
-            dataset = dataset.dataset
-        step_nbytes = getattr(dataset, "sample_step_nbytes", None)
-        if not callable(step_nbytes):
-            raise TypeError(
-                "The wrapped dataset cannot report sample_step_nbytes()."
-            )
-        points = int(self.target_coordinate.numel())
-        coordinate_nbytes = points * self.target_coordinate.element_size()
-        return sum(
-            points * int(step_nbytes(index)) + coordinate_nbytes
-            for index in indices
-        )
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        if self.cache and index in self._cache:
-            return self._cache[index]
-        sample = self._resample(index)
-        if self.cache:
-            self._cache[index] = sample
-        return sample
-
     def close(self) -> None:
-        """Clear cached trajectories and close the underlying dataset."""
+        """Close the underlying dataset."""
 
-        self._cache.clear()
         close = getattr(self.dataset, "close", None)
         if callable(close):
             close()
-
-    def __getstate__(self) -> dict[str, Any]:
-        state = self.__dict__.copy()
-        state["_cache"] = {}
-        return state

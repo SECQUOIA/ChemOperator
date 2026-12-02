@@ -143,6 +143,11 @@ class Tuner:
     ``trainer_factory(config[, context=...])`` receives each sampled configuration
     with ``seed`` set to the trial context's seed and ``epochs`` set to
     ``config.max_epochs``, so the search space must not define either.
+
+    Before Ray starts, :meth:`fit` builds one trainer from a configuration drawn
+    from the search space and checks that its ``reported_metrics()`` include
+    ``config.metric``. A misnamed tuning metric then fails the run at once,
+    instead of erroring every trial while Ray carries on.
     """
 
     def __init__(
@@ -207,16 +212,17 @@ class Tuner:
 
         if not experiment_name or Path(experiment_name).name != experiment_name:
             raise ValueError("experiment_name must be one path component.")
-        owned_ray = not ray.is_initialized()
-        if owned_ray:
-            _local_ray_defaults()
-            ray.init(**self.config.ray_runtime.init_kwargs())
-
         factory_takes_context = (
             accepts_context(self.trainer_factory)
             if self.trainer_factory is not None
             else False
         )
+        if self.trainer_factory is not None:
+            self._check_reported_metric(context, factory_takes_context)
+        owned_ray = not ray.is_initialized()
+        if owned_ray:
+            _local_ray_defaults()
+            ray.init(**self.config.ray_runtime.init_kwargs())
 
         def trainable(trial_config: Mapping[str, Any]) -> None:
             trial_id = tune.get_context().get_trial_id() or "trial"
@@ -352,6 +358,40 @@ class Tuner:
             if owned_ray:
                 ray.shutdown()
 
+    def _check_reported_metric(self, context: RunContext, factory_takes_context: bool) -> None:
+        """Build one trainer as a trial would and check that it reports the tuning metric.
+
+        The configuration is drawn from the search space with a fixed random state, so
+        the global random number generators are left untouched.
+        """
+        from ray.tune.search.variant_generator import generate_variants
+
+        assert self.trainer_factory is not None
+        _, resolved = next(generate_variants({"config": self.search_space}, random_state=0))
+        config = {
+            **resolved["config"],
+            "seed": context.seed,
+            "epochs": self.config.max_epochs,
+        }
+        trainer = (
+            self.trainer_factory(config, context=context.trial("metric-check"))
+            if factory_takes_context
+            else self.trainer_factory(config)
+        )
+        reported_metrics = getattr(trainer, "reported_metrics", None)
+        if reported_metrics is None:
+            raise TypeError(
+                f"{type(trainer).__name__} does not implement reported_metrics(), so the "
+                f"tuner cannot check that it reports the tuning metric {self.config.metric!r}."
+            )
+        reported = frozenset(reported_metrics())
+        metric = self.config.metric
+        if metric not in reported and _METRIC_ALIASES.get(metric) not in reported:
+            raise ValueError(
+                f"Tuning metric {metric!r} is not reported by {type(trainer).__name__}; "
+                f"it reports {', '.join(sorted(reported))}."
+            )
+
 
 def _record_tuning_summary(
     store: ArtifactStore,
@@ -359,8 +399,9 @@ def _record_tuning_summary(
     trials: Sequence[Mapping[str, Any]],
     tuning_seconds: float,
 ) -> None:
-    """Add the tuning time, time budget and completed-trial count to the manifest.
+    """Add the tuning metric, tuning time, time budget and completed-trial count to the manifest.
 
+    ``tuning_budget.tune_metric`` is the metric trials were ranked on.
     ``tuning_budget.completed_trials`` counts trials that ran without error,
     including ones ASHA stopped early. It is below the sample budget when
     ``time_budget_s`` stopped tuning before every trial started.
@@ -372,6 +413,7 @@ def _record_tuning_summary(
         timings={"tuning_seconds": tuning_seconds},
         tuning_budget={
             **dict(manifest.get("tuning_budget") or {}),
+            "tune_metric": config.metric,
             "time_budget_s": config.time_budget_s,
             "completed_trials": sum(trial.get("status") == "completed" for trial in trials),
         },
@@ -453,16 +495,19 @@ def _local_ray_defaults() -> None:
     )
 
 
+# Tuning metrics that a trial without a reporter may supply under its outcome's name.
+_METRIC_ALIASES = {
+    "valid_relative_l2": "validation_relative_l2",
+    "best_valid_loss": "validation_loss",
+}
+
+
 def _metric_payload(
     values: Mapping[str, float | int], metric: str
 ) -> dict[str, float | int]:
     payload = dict(values)
     if metric not in payload:
-        aliases = {
-            "valid_relative_l2": "validation_relative_l2",
-            "best_valid_loss": "validation_loss",
-        }
-        alias = aliases.get(metric)
+        alias = _METRIC_ALIASES.get(metric)
         if alias is not None and alias in payload:
             payload[metric] = payload[alias]
     if metric not in payload:

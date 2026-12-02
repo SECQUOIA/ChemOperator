@@ -10,28 +10,25 @@ import torch
 from torch.nn import functional as torch_functional
 from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import OperatorTrainer, LossTerm
-from chem_operator.experiments import run_operator, evaluate_fields
+from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields
 from experiments.pipe_flow_transient.common import (
-    PATHS,
+    PROBLEM,
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
     PHYSICS_CONSTANT_NAMES,
     INPUT_CHANNELS,
     OUTPUT_CHANNELS,
-    METRIC,
-    SEED,
     PDE_REGISTRY,
-    MAX_TRAIN_TRAJECTORIES,
     CONSTANT_NAMES,
     PhysicsFNOAdapter,
     raw_dataset,
     dataset_pde_name,
-    make_adapter,
+    field_split_factory,
+    open_field_split,
     fit_normalizer,
     adapter_radial_spacing,
     training_pde_name,
     PROBLEM_ID,
-    experiment_spec,
     parse_args,
 )
 
@@ -244,6 +241,7 @@ def make_trainer(config, context, normalizer, *, pde_name, radial_spacing, varia
                     LossTerm("physics_loss", lambda p,t,b: b["physics_loss"], float(config["physics_weight"]), physics=True),
                     LossTerm("constraint_loss", lambda p,t,b: b["constraint_loss"], float(config["constraint_weight"]), physics=True)],
         metric_adapter=lambda p,t,b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
+        checkpoint_metric="relative_l2",
         checkpoint_metadata={"normalizer": normalizer.state_dict(), "pde_name": pde_name,
                              "radial_spacing": radial_spacing, "input_channels": list(MODEL_CONSTANT_NAMES),
                              "output_channels": list(FIELD_NAMES)},
@@ -265,31 +263,28 @@ def parse_cli_args():
 
 def main():
     args = parse_cli_args()
-    normalizer = fit_normalizer(args.data_dir)
-    raw, data = make_adapter(args.data_dir, "train", normalizer, args.max_cases)
-    try:
-        pde_name, spacing = dataset_pde_name(raw, args.max_cases), adapter_radial_spacing(data)
-    finally:
-        raw.close()
+    normalizer = fit_normalizer(args.data_dir, args.max_cases)
+    with open_field_split(args.data_dir, "train", normalizer, max_cases=args.max_cases) as data:
+        pde_name, spacing = dataset_pde_name(data.dataset), adapter_radial_spacing(data)
+    dataset_factory = field_split_factory(args, normalizer)
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
-        run_operator(
-            args, PATHS, experiment_spec(args, model_id),
-            lambda split: make_adapter(
-                args.data_dir, split, normalizer, args.max_cases, preload=getattr(args, "cache_data", False)
-            ),
-            lambda config, context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config, context, selected=variant: make_trainer(
                 config, context, normalizer, pde_name=pde_name,
                 radial_spacing=spacing, variant=selected
             ),
-            search_space(variant),
-            lambda trainer, data, context: evaluate_fields(
+            search_space=search_space(variant),
+            evaluate=lambda trainer, data, context: evaluate_fields(
                 trainer, data, context, labels=FIELD_NAMES,
                 coordinate_names=("t", "r"), cases=args.plot_cases,
                 extra_metrics=physics_metrics
             ),
-        )
+            tune_metric="best_valid_relative_l2",
+        ))
 
 if __name__ == "__main__":
     main()

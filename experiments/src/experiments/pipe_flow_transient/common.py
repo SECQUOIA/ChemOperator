@@ -10,15 +10,14 @@ import torch
 from ray import tune
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Dataset
 from chem_operator.models import DeepONetTrainingConfig
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
-from chem_operator.experiments import OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, operator_spec, resolve_data_cache, run_operator
-PATHS = example_paths(__file__, dataset="pipe_flow_transient")
+from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, reader_split, run_operator
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
@@ -35,20 +34,30 @@ INPUT_CHANNELS = tuple(
 )
 OUTPUT_CHANNELS = (FNOChannel("velocity", "field", "velocity"),)
 PROBLEM_ID = "pipe_flow_transient"
-METRIC = "best_valid_relative_l2"
-SEED = 42
 
 # One tuning budget shared by every rollout and field script; final training runs
 # 2 x --tune-epochs unless --epochs is given.
 TUNE_EPOCHS = 10
 NUM_SAMPLES = 15
 
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=FIELD_NAMES,
+    units={"velocity": "m/s"},
+    coordinates=("t", "r"),
+    protocol="operator-cartesian-v1",
+    tune_epochs=TUNE_EPOCHS,
+    samples=NUM_SAMPLES,
+    **problem_paths("pipe_flow_transient"),
+)
+# The rollout scripts score one-step predictions instead of whole fields.
+ROLLOUT_PROTOCOL = "rollout-one-step-v1"
+
 PDE_REGISTRY: dict[str, type[PDE]] = {
     TransientHagenPoiseuille.__name__: TransientHagenPoiseuille,
 }
 
 
-MAX_TRAIN_TRAJECTORIES = None
 CONSTANT_NAMES = MODEL_CONSTANT_NAMES
 ROLLOUT_CONSTANT_NAMES = PHYSICS_CONSTANT_NAMES
 # Custom datasets may vary pipe length, which determines the forcing.
@@ -101,8 +110,10 @@ class PhysicsFNOAdapter(FNOAdapter):
         }
 
 
-def raw_dataset(data_dir: Path, split: str, *, preload: bool = False) -> ChemOperatorDataset:
-    """Open one complete generated transient trajectory per HDF5 case."""
+def raw_dataset(
+    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None,
+) -> ChemOperatorDataset:
+    """Open one complete transient trajectory per case (the first ``max_cases`` cases)."""
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
         task="operator_cartesian",
@@ -114,6 +125,7 @@ def raw_dataset(data_dir: Path, split: str, *, preload: bool = False) -> ChemOpe
         n_steps_output=1,
         dtype=torch.float32,
         preload=preload,
+        max_cases=max_cases,
     )
 
 
@@ -148,40 +160,47 @@ def dataset_pde_name(
     return name
 
 
-def make_adapter(
-    data_dir: Path,
-    split: str,
-    normalizer: ZScoreNormalizer,
-    maximum: int | None,
-    *,
-    preload: bool = False,
-) -> tuple[ChemOperatorDataset, PhysicsFNOAdapter]:
-    """Return an open raw split and its physics-aware FNO adapter."""
-    dataset = raw_dataset(data_dir, split, preload=preload)
-    adapter = PhysicsFNOAdapter(
+def field_adapter(dataset: ChemOperatorDataset, normalizer: ZScoreNormalizer) -> PhysicsFNOAdapter:
+    """View an open raw split as physics-aware FNO samples."""
+    return PhysicsFNOAdapter(
         dataset,
         normalizer,
         input_channels=INPUT_CHANNELS,
         output_channels=OUTPUT_CHANNELS,
         coordinate_names=("t", "r"),
-        max_trajectories=maximum,
     )
-    return dataset, adapter
 
 
-def fit_normalizer(data_dir: Path) -> ZScoreNormalizer:
-    """Fit preprocessing statistics using only the training subset."""
-    dataset = raw_dataset(data_dir, "train")
-    count = len(dataset)
-    if MAX_TRAIN_TRAJECTORIES is not None:
-        count = min(count, MAX_TRAIN_TRAJECTORIES)
+def open_field_split(
+    data_dir: Path,
+    split: str,
+    normalizer: ZScoreNormalizer,
+    *,
+    max_cases: int | None = None,
+    cache: bool = False,
+):
+    """Open one split's first ``max_cases`` trajectories as FNO samples (a context manager)."""
+    return reader_split(
+        lambda: raw_dataset(data_dir, split, preload=cache, max_cases=max_cases),
+        lambda raw: field_adapter(raw, normalizer),
+        cache=cache,
+    )
+
+
+def field_split_factory(args, normalizer: ZScoreNormalizer):
+    """Return the field runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
+        return open_field_split(args.data_dir, split, normalizer, max_cases=args.max_cases, cache=cache)
+
+    return factory
+
+
+def fit_normalizer(data_dir: Path, max_cases: int | None = None) -> ZScoreNormalizer:
+    """Fit preprocessing statistics on the first ``max_cases`` training trajectories."""
+    dataset = raw_dataset(data_dir, "train", max_cases=max_cases)
     try:
         dataset_pde_name(dataset, 1)
-        return fit_fno_zscore_normalizer(
-            Subset(dataset, range(count)),
-            INPUT_CHANNELS,
-            OUTPUT_CHANNELS,
-        )
+        return fit_fno_zscore_normalizer(dataset, INPUT_CHANNELS, OUTPUT_CHANNELS)
     finally:
         dataset.close()
 
@@ -216,29 +235,19 @@ def training_pde_name(data_dir: Path) -> str:
     finally:
         dataset.close()
 
-def experiment_spec(args, model_id):
-    return operator_spec(args, PATHS, PROBLEM_ID, model_id,
-                         FIELD_NAMES, {"velocity": "m/s"}, ("t", "r"))
-
 def parse_args(*, parser=None):
-    args = parse_operator_args(
-        PATHS,
-        tune_epochs=TUNE_EPOCHS,
-        samples=NUM_SAMPLES,
-        parser=parser,
-    )
-    # Field and rollout datasets hold the same per-case arrays.
-    resolve_data_cache(args, lambda split: raw_dataset(args.data_dir, split))
-    return args
+    return parse_operator_args(PROBLEM, parser=parser)
 
 
 def rollout_raw_dataset(
-    data_dir: Path, split: str, *, full_trajectory: bool = False, preload: bool = False
+    data_dir: Path, split: str, *, full_trajectory: bool = False, preload: bool = False,
+    max_cases: int | None = None,
 ) -> ChemOperatorDataset:
     """Read adjacent profile pairs or full trajectories for rollout scoring.
 
     Each case yields many one-step pairs, so ``preload`` avoids re-reading a
-    case once per pair; full trajectories are one sample per case.
+    case once per pair; full trajectories are one sample per case. Only the
+    first ``max_cases`` trajectories are read, so the pairs all come from them.
     """
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
@@ -251,6 +260,7 @@ def rollout_raw_dataset(
         n_steps_output=1,
         dtype=torch.float32,
         preload=preload,
+        max_cases=max_cases,
     )
 
 
@@ -317,9 +327,9 @@ class RolloutAdapter(Dataset):
         }
 
 
-def fit_rollout_normalizer(data_dir: Path) -> ZScoreNormalizer:
-    """Fit branch and target normalization on training trajectories only."""
-    dataset = rollout_raw_dataset(data_dir, "train", full_trajectory=True)
+def fit_rollout_normalizer(data_dir: Path, max_cases: int | None = None) -> ZScoreNormalizer:
+    """Fit branch and target normalization on the first ``max_cases`` training trajectories."""
+    dataset = rollout_raw_dataset(data_dir, "train", full_trajectory=True, max_cases=max_cases)
     try:
         dataset_pde_name(dataset)
         return fit_zscore_normalizer(dataset, FIELD_NAMES, BRANCH_CONSTANT_NAMES)
@@ -327,11 +337,23 @@ def fit_rollout_normalizer(data_dir: Path) -> ZScoreNormalizer:
         dataset.close()
 
 
-def make_rollout_adapter(data_dir: Path, split: str, normalizer: ZScoreNormalizer,
-                         n_radial: int, *, preload: bool = False
-                         ) -> tuple[ChemOperatorDataset, RolloutAdapter]:
-    dataset = rollout_raw_dataset(data_dir, split, preload=preload)
-    return dataset, RolloutAdapter(dataset, normalizer, n_radial)
+def open_rollout_split(data_dir: Path, split: str, normalizer: ZScoreNormalizer, n_radial: int,
+                       *, max_cases: int | None = None, cache: bool = False):
+    """Open the one-step pairs of a split's first ``max_cases`` trajectories (a context manager)."""
+    return reader_split(
+        lambda: rollout_raw_dataset(data_dir, split, preload=cache, max_cases=max_cases),
+        lambda raw: RolloutAdapter(raw, normalizer, n_radial),
+        cache=cache,
+    )
+
+
+def rollout_split_factory(args, normalizer: ZScoreNormalizer, n_radial: int):
+    """Return the rollout runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
+        return open_rollout_split(args.data_dir, split, normalizer, n_radial,
+                                  max_cases=args.max_cases, cache=cache)
+
+    return factory
 
 
 def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
@@ -350,11 +372,10 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
             reference = normalizer.denormalize(batch["y"], "velocity")
             one_step.update(predicted, reference)
 
-        raw = rollout_raw_dataset(data_dir, "test", full_trajectory=True)
+        raw = rollout_raw_dataset(data_dir, "test", full_trajectory=True, max_cases=max_cases)
         adapter = RolloutAdapter(raw, normalizer, n_radial)
         try:
-            count = len(raw) if max_cases is None else min(len(raw), max_cases)
-            for case_index in range(count):
+            for case_index in range(len(raw)):
                 sample = raw[case_index]
                 constants = rollout_constants(sample)
                 r = sample["output_coordinates"]["r"]
@@ -448,7 +469,7 @@ class RolloutTrainerBase(OperatorTrainer):
             config,
             batch_adapter=rollout_batch,
             loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: F.mse_loss(prediction, target))],
-            selection_metric="relative_l2",
+            checkpoint_metric="relative_l2",
             metric_adapter=lambda prediction, target, batch: (
                 self.normalizer.denormalize(prediction, "velocity"),
                 self.normalizer.denormalize(target, "velocity"),
@@ -491,8 +512,8 @@ def rollout_search_space() -> dict[str, Any]:
 def prepare_rollout_run():
     """Parse common CLI options and fit training-only preprocessing."""
     args = parse_args()
-    normalizer = fit_rollout_normalizer(args.data_dir)
-    raw = rollout_raw_dataset(args.data_dir, "train")
+    normalizer = fit_rollout_normalizer(args.data_dir, args.max_cases)
+    raw = rollout_raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
     try:
         n_radial = int(raw[0]["input_fields"]["velocity"].shape[-1])
     finally:
@@ -503,21 +524,15 @@ def prepare_rollout_run():
 def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
                            model_id: str, trainer_factory, search_space) -> None:
     """Run the common tuning, training, and rollout evaluation workflow."""
-    from dataclasses import replace
-
-    spec = replace(
-        experiment_spec(args, model_id),
-        benchmark_protocol_id="rollout-one-step-v1",
-    )
-    run_operator(
-        args, PATHS, spec,
-        lambda split: make_rollout_adapter(
-            args.data_dir, split, normalizer, n_radial, preload=getattr(args, "cache_data", False)
-        ),
-        trainer_factory,
-        search_space,
-        lambda trainer, data, context: evaluate_rollout_run(
+    run_operator(args, PROBLEM, OperatorExperiment(
+        model_id=model_id,
+        open_split=rollout_split_factory(args, normalizer, n_radial),
+        make_trainer=trainer_factory,
+        search_space=search_space,
+        evaluate=lambda trainer, data, context: evaluate_rollout_run(
             trainer, data, context, normalizer, args.data_dir, n_radial,
             cases=args.plot_cases, max_cases=args.max_cases,
         ),
-    )
+        tune_metric="best_valid_relative_l2",
+        protocol=ROLLOUT_PROTOCOL,
+    ))

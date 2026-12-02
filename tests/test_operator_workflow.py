@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,14 +18,19 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     ExperimentRunner,
     ExperimentSpec,
+    OperatorExperiment,
+    OperatorProblem,
     OperatorTrainer,
     RunContext,
+    parse_operator_args,
+    reader_split,
+    run_operator,
+)
+from chem_operator._experiments import (
     Tuner,
     TuningConfig,
     build_tuning_config,
-    parse_operator_args,
     run_context_from_namespace,
-    run_operator,
     tuning_resources,
 )
 from chem_operator._experiments import operator_workflow
@@ -53,14 +57,13 @@ def spec(tmp_path: Path) -> ExperimentSpec:
     )
 
 
-def evaluate(trained, data, context):
-    prediction = trained.predict(data, context).numpy()
-    reference = np.stack([data[index]["y"].numpy() for index in range(len(data))])
-    return EvaluationOutcome(
-        metrics={"relative_l2": float(np.linalg.norm(prediction - reference) / np.linalg.norm(reference))},
-        reconstructions={"case_ids": np.asarray((0,)), "reference": reference[:1],
-                         "prediction": prediction[:1]},
-        inference_seconds=0.1,
+def problem(tmp_path: Path, *, ray_dir: Path | None = None, tune_epochs: int = 1,
+            samples: int = 1) -> OperatorProblem:
+    return OperatorProblem(
+        problem_id="synthetic", fields=("temperature",), units={"temperature": "K"},
+        coordinates=("x", "y"), protocol="test-v1", tune_epochs=tune_epochs, samples=samples,
+        project_root=tmp_path, data_dir=tmp_path, runs_root=tmp_path / "runs",
+        ray_dir=ray_dir or tmp_path / "ray", fingerprint=lambda data_dir, split: f"synthetic-{split}",
     )
 
 
@@ -70,7 +73,18 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
     """A spy factory sees the context seed in every call, --tune-epochs in trials and 2x in final."""
     calls = tmp_path / "factory_calls.jsonl"
 
-    # Local classes, so Ray pickles them by value: workers cannot import this test module.
+    # Local classes and functions, so Ray pickles them by value: workers cannot import this
+    # test module.
+    def evaluate(trained, data, context):
+        prediction = trained.predict(data, context).numpy()
+        reference = np.stack([data[index]["y"].numpy() for index in range(len(data))])
+        return EvaluationOutcome(
+            metrics={"relative_l2": float(np.linalg.norm(prediction - reference) / np.linalg.norm(reference))},
+            reconstructions={"case_ids": np.asarray((0,)), "reference": reference[:1],
+                             "prediction": prediction[:1]},
+            inference_seconds=0.1,
+        )
+
     class TinyFields(Dataset):
         def __len__(self) -> int:
             return 4
@@ -96,17 +110,21 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
                                {"batch_size": 2, "learning_rate": 1.0e-2, **config})
 
     # Ray's socket paths must stay short, so its temporary directory is not under tmp_path.
-    paths = SimpleNamespace(root=tmp_path, data=tmp_path,
-                            ray=Path("/tmp") / f"co-ray-{os.getpid()}-factory")
+    synthetic = problem(tmp_path, ray_dir=Path("/tmp") / f"co-ray-{os.getpid()}-factory",
+                        tune_epochs=5, samples=3)
     monkeypatch.setattr(sys, "argv", [
         "model.py", "--tune-seed", "7", "--tune-epochs", "2", "--samples", "1", "--plot-cases", "1",
         "--device", "cpu", "--runs-root", str(tmp_path / "runs"), "--run-id", "r",
     ])
-    args = parse_operator_args(paths, tune_epochs=5, samples=3)
-    context = run_operator(
-        args, paths, spec(tmp_path), lambda split: (Reader(), TinyFields()),
-        trainer_factory, {"learning_rate": tune.choice([1.0e-2])}, evaluate,
-    )
+    args = parse_operator_args(synthetic)
+    context = run_operator(args, synthetic, OperatorExperiment(
+        model_id="fno",
+        open_split=lambda split, cache: reader_split(Reader, lambda reader: TinyFields(), cache=cache),
+        make_trainer=trainer_factory,
+        search_space={"learning_rate": tune.choice([1.0e-2])},
+        evaluate=evaluate,
+        tune_metric="best_valid_relative_l2",
+    ))
 
     records = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
     trials = [record for record in records if record["trial"]]
@@ -123,6 +141,8 @@ def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
     assert manifest["provenance"]["final_epochs_source"] == "2x_tune"
     best = store.read_best_config()
     assert (best["seed"], best["epochs"]) == (7, 4)
+    assert manifest["tuning_budget"]["tune_metric"] == "best_valid_relative_l2"
+    assert manifest["training_metadata"]["checkpoint_metric"] == "relative_l2"
     assert manifest["tuning_budget"]["time_budget_s"] is None
     assert manifest["tuning_budget"]["completed_trials"] == 1
     assert manifest["provenance"]["tuning_resources"] == {
@@ -149,9 +169,8 @@ def test_build_tuning_config_derives_gpus_from_the_device(tmp_path: Path) -> Non
     assert (cpu.ray_runtime.num_cpus, cpu.ray_runtime.num_gpus) == (1, 0)
     assert (cpu.metric, cpu.mode, cpu.num_samples, cpu.max_epochs, cpu.optuna_seed) == (
         "best_valid_loss", "min", 10, 6, 3)
-    assert (cpu.optuna_startup_trials, cpu.reduction_factor, cpu.best_scope) == (2, 3, "last")
+    assert cpu.optuna_startup_trials == 2
     assert cpu.ray_runtime.temp_dir == tmp_path.resolve()
-    assert cpu.ray_runtime.object_store_memory == 100 * 1024**2
 
     cuda = build_tuning_config(metric="m", samples=1, epochs=1, seed=0, device="cuda")
     assert cuda.resources_per_trial == {"cpu": 1, "gpu": 1}
@@ -198,10 +217,10 @@ def test_gpu_trial_demand_does_not_override_visible_node_capacity(
 
 
 def _operator_args(monkeypatch, tmp_path, *argv):
-    paths = SimpleNamespace(root=tmp_path, data=tmp_path, ray=tmp_path / "ray")
+    synthetic = problem(tmp_path, samples=4)
     monkeypatch.setattr(sys, "argv", ["model.py", "--device", "cpu", "--runs-root",
                                       str(tmp_path / "runs"), "--run-id", "r", *argv])
-    return paths, parse_operator_args(paths, tune_epochs=1, samples=4)
+    return synthetic, parse_operator_args(synthetic)
 
 
 def test_resource_flags_default_to_one_cpu_and_no_limits(monkeypatch, tmp_path) -> None:
@@ -226,17 +245,6 @@ def test_invalid_resource_flags_are_usage_errors(flag, value, monkeypatch, tmp_p
     assert flag in capsys.readouterr().err
 
 
-def test_resource_help_explains_reproducibility_and_fractional_gpus(
-    monkeypatch, tmp_path, capsys,
-) -> None:
-    with pytest.raises(SystemExit):
-        _operator_args(monkeypatch, tmp_path, "--help")
-    text = " ".join(capsys.readouterr().out.split())
-    assert "not reproducible" in text
-    assert "pass a fraction such as 0.5" in text
-    assert "default: no limit" in text
-
-
 def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_path) -> None:
     class Captured(Exception):
         pass
@@ -249,13 +257,18 @@ def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_pa
             pass
 
     monkeypatch.setattr(operator_workflow, "Tuner", fake_tuner)
-    paths, args = _operator_args(monkeypatch, tmp_path, "--no-train", "--cpus-per-trial", "3",
+    synthetic, args = _operator_args(monkeypatch, tmp_path, "--no-train", "--cpus-per-trial", "3",
                                  "--gpus-per-trial", "0.5", "--concurrent-trials", "2",
                                  "--time-budget", "90")
     with pytest.raises(Captured) as captured:
-        run_operator(args, paths, spec(tmp_path), lambda split: (Reader(), [0, 1, 2]),
-                     trainer_factory=None, search_space={"width": 1}, evaluator=None)
+        run_operator(args, synthetic, OperatorExperiment(
+            model_id="fno",
+            open_split=lambda split, cache: reader_split(Reader, lambda reader: [0, 1, 2], cache=cache),
+            make_trainer=lambda config, context: None, search_space={"width": 1},
+            evaluate=lambda trainer, data, context: None, tune_metric="best_valid_data_loss",
+        ))
     config = captured.value.args[0]
+    assert config.metric == "best_valid_data_loss"
     assert config.resources_per_trial == {"cpu": 3.0, "gpu": 0.5}
     assert (config.max_concurrent_trials, config.time_budget_s) == (2, 90.0)
     assert config.ray_runtime.num_cpus == 6
@@ -286,6 +299,7 @@ def test_tuning_records_its_time_budget_and_completed_trials(tmp_path: Path) -> 
                            trials, 12.5)
     manifest = runner.artifacts.read_manifest()
     assert manifest["tuning_budget"] == {
-        "samples": 1, "epochs": 2, "time_budget_s": 60.0, "completed_trials": 2,
+        "samples": 1, "epochs": 2, "tune_metric": "valid_relative_l2", "time_budget_s": 60.0,
+        "completed_trials": 2,
     }
     assert manifest["timings"]["tuning_seconds"] == 12.5

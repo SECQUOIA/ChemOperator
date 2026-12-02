@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
-from typing import Iterator
 
 import torch
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader
 
 from chem_operator.datasets import (
     ChemOperatorDataset,
@@ -18,16 +15,11 @@ from chem_operator.datasets import (
     NormalizationConfig,
     TargetTransformConfig,
 )
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.experiments import (
-    ExperimentSpec,
-    RunContext,
-    TuningConfig,
-    build_tuning_config,
-    fingerprint_path,
+    OperatorProblem,
     parse_operator_args,
-    resolve_data_cache,
-    tuning_resources,
+    reader_split,
 )
 from chem_operator.models import (
     DeepONetAdapter,
@@ -36,14 +28,10 @@ from chem_operator.models import (
 from chem_operator.normalization import ZScoreNormalizer
 
 
-PATHS = example_paths(__file__, dataset="pipe_flow")
 PROBLEM_ID = "pipe_flow"
-PROTOCOL_ID = "operator-cartesian-v1"
 FIELDS = ("velocity",)
 CONSTANTS = ("radius", "length", "dynamic_viscosity", "pressure_drop")
 UNITS = {"velocity": "m/s"}
-
-SEED = 42
 
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
@@ -51,20 +39,24 @@ MAX_EPOCHS = 20
 NUM_SAMPLES = 15
 PIN_MEMORY = torch.cuda.is_available()
 
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=FIELDS,
+    units=UNITS,
+    coordinates=("r",),
+    protocol="operator-cartesian-v1",
+    tune_epochs=MAX_EPOCHS,
+    samples=NUM_SAMPLES,
+    **problem_paths("pipe_flow"),
+)
+
 
 def parse_args() -> argparse.Namespace:
-    args = parse_operator_args(
-        PATHS,
-        tune_epochs=MAX_EPOCHS,
-        samples=NUM_SAMPLES,
-        description=__doc__,
-    )
-    resolve_data_cache(args, partial(raw_dataset, args.data_dir))
-    return args
+    return parse_operator_args(PROBLEM, description=__doc__)
 
 
 def raw_dataset(
-    data_dir: Path, split: str, *, preload: bool = False
+    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None
 ) -> ChemOperatorDataset:
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
@@ -77,17 +69,11 @@ def raw_dataset(
         n_steps_output=1,
         dtype=torch.float32,
         preload=preload,
+        max_cases=max_cases,
     )
 
 
-def limited(dataset: Dataset, maximum: int | None) -> Dataset:
-    """Return the first *maximum* cases (``--max-cases``), or all of them."""
-    if maximum is None:
-        return dataset
-    return Subset(dataset, range(min(maximum, len(dataset))))
-
-
-def adapter(dataset: Dataset, normalizer: ZScoreNormalizer) -> DeepONetAdapter:
+def adapter(dataset: ChemOperatorDataset, normalizer: ZScoreNormalizer) -> DeepONetAdapter:
     processor = DataProcessor(
         field_packer=FieldPacker(
             channel_axis="last",
@@ -110,11 +96,11 @@ def adapter(dataset: Dataset, normalizer: ZScoreNormalizer) -> DeepONetAdapter:
 
 
 def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
-    """Fit normalization on the selected training cases."""
-    raw = raw_dataset(args.data_dir, "train")
+    """Fit normalization on the selected training cases (``--max-cases``)."""
+    raw = raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
     try:
         normalizer = fit_zscore_normalizer(
-            DataLoader(limited(raw, args.max_cases), batch_size=None, shuffle=False),
+            DataLoader(raw, batch_size=None, shuffle=False),
             FIELDS,
             CONSTANTS,
         )
@@ -123,82 +109,13 @@ def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
     return normalizer
 
 
-@contextmanager
-def tuning_data(
-    context: RunContext,
-    *,
-    args: argparse.Namespace,
-    normalizer: ZScoreNormalizer,
-) -> Iterator[tuple[DeepONetAdapter, DeepONetAdapter]]:
-    del context
-    cache_data = getattr(args, "cache_data", False)
-    train_raw = raw_dataset(args.data_dir, "train", preload=cache_data)
-    valid_raw = raw_dataset(args.data_dir, "valid", preload=cache_data)
-    try:
-        yield (
-            adapter(limited(train_raw, args.max_cases), normalizer),
-            adapter(limited(valid_raw, args.max_cases), normalizer),
+def split_factory(args: argparse.Namespace, normalizer: ZScoreNormalizer):
+    """Return the DeepONet runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
+        return reader_split(
+            lambda: raw_dataset(args.data_dir, split, preload=cache, max_cases=args.max_cases),
+            lambda raw: adapter(raw, normalizer),
+            cache=cache,
         )
-    finally:
-        train_raw.close()
-        valid_raw.close()
 
-
-@contextmanager
-def final_data(
-    args: argparse.Namespace,
-    *,
-    normalizer: ZScoreNormalizer,
-) -> Iterator[tuple[DeepONetAdapter, DeepONetAdapter, DeepONetAdapter]]:
-    cache_data = getattr(args, "cache_data", False)
-    raw = tuple(
-        raw_dataset(args.data_dir, split, preload=cache_data)
-        for split in ("train", "valid", "test")
-    )
-    try:
-        yield tuple(  # type: ignore[misc]
-            adapter(limited(item, args.max_cases), normalizer) for item in raw
-        )
-    finally:
-        for item in raw:
-            item.close()
-
-
-def experiment_spec(model_id: str, args: argparse.Namespace) -> ExperimentSpec:
-    return ExperimentSpec(
-        problem_id=PROBLEM_ID,
-        model_id=model_id,
-        benchmark_protocol_id=PROTOCOL_ID,
-        dataset_fingerprints={
-            name: fingerprint_path(args.data_dir / f"{PROBLEM_ID}_{split}.h5")
-            for name, split in (
-                ("train", "train"),
-                ("validation", "valid"),
-                ("test", "test"),
-            )
-        },
-        fields=FIELDS,
-        channels=FIELDS,
-        units=UNITS,
-        coordinates=("r",),
-        selected_test_case_ids=range(
-            min(args.plot_cases, args.max_cases or args.plot_cases)
-        ),
-        tuning_budget={"samples": args.samples, "epochs": args.tune_epochs},
-        project_root=PATHS.root,
-    )
-
-
-def tuning_settings(
-    args: argparse.Namespace, context: RunContext, *, metric: str = "best_valid_loss"
-) -> TuningConfig:
-    """Tuning policy of the hand-built scripts here; resources come from the CLI flags."""
-    return build_tuning_config(
-        metric=metric,
-        samples=args.samples,
-        epochs=args.tune_epochs,
-        seed=context.seed,
-        device=context.device,
-        **tuning_resources(args),
-        temp_dir=PATHS.ray,
-    )
+    return factory

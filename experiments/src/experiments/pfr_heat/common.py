@@ -7,28 +7,27 @@ from typing import Any
 import torch
 from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import example_paths
+from experiments.paths import problem_paths
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import parse_operator_args, operator_spec, resolve_data_cache
-PATHS = example_paths(__file__, dataset="pfr_heat")
+from chem_operator.experiments import OperatorProblem, parse_operator_args, reader_split
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
-SEED = 42
-METRIC = "best_valid_relative_l2"
 
 PFR_INPUTS = (
     "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",
-    "outer_temperature", "volumetric_heat_transfer", "wall_aspect_ratio_sq",
-    "interface_biot", "inner_radius", "outer_radius",
+    "outer_temperature",
 )
 PFR_OUTPUTS = ("F_A", "F_B", "F_C", "T_gas")
-WALL_CONDITIONS = (
-    "outer_temperature", "wall_aspect_ratio_sq", "interface_biot",
-    "inner_radius", "outer_radius",
-)
+WALL_CONDITIONS = ("outer_temperature",)
 WALL_GAS = "wall_T_gas"
 WALL_OUTPUTS = ("T_solid",)
-PHYSICS_CONSTANTS = PFR_INPUTS + ("flow_scale", "temperature_scale")
+# Order matters: fno.physics_losses and InformerCache index these by position.
+PHYSICS_CONSTANTS = (
+    "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",
+    "outer_temperature", "volumetric_heat_transfer", "wall_aspect_ratio_sq",
+    "interface_biot", "inner_radius", "outer_radius",
+    "flow_scale", "temperature_scale",
+)
 EXPECTED_PDES = {"reactor": "PlugFlowReactor", "solid": "CylindricalWall"}
 
 TUNE_SAMPLES = 15
@@ -41,14 +40,28 @@ HISTORY_KEYS = (
     "valid_gas_loss", "valid_solid_loss", "valid_bc_loss",
 )
 
-def raw_dataset(data_dir: Path, split: str, *, preload: bool = False) -> ChemOperatorDataset:
+PROBLEM = OperatorProblem(
+    problem_id=PROBLEM_ID,
+    fields=PFR_OUTPUTS + WALL_OUTPUTS,
+    channels={"pfr": list(PFR_OUTPUTS), "wall": list(WALL_OUTPUTS)},
+    units={"F_A": "mol/s", "F_B": "mol/s", "F_C": "mol/s", "T_gas": "K", "T_solid": "K"},
+    coordinates={"pfr": ["z"], "wall": ["z", "r"]},
+    protocol="operator-cartesian-v1",
+    tune_epochs=TUNE_EPOCHS,
+    samples=TUNE_SAMPLES,
+    **problem_paths("pfr_heat"),
+)
+
+def raw_dataset(
+    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None,
+) -> ChemOperatorDataset:
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
         task="field_map", coordinate_name="z",
         input_fields=("F", "T_gas", "T_solid"),
         output_fields=("F", "T_gas", "T_solid"),
         constant_inputs=PHYSICS_CONSTANTS, n_steps_input=1,
-        dtype=torch.float32, preload=preload,
+        dtype=torch.float32, preload=preload, max_cases=max_cases,
     )
 
 
@@ -228,22 +241,35 @@ class CoupledPFRHeatDataset(Dataset):
         }
 
 
-def make_adapter(data_dir, split, pfr_normalizer, wall_normalizer, shape, *, preload=False):
-    raw = raw_dataset(Path(data_dir), split, preload=preload)
-    return raw, CoupledPFRHeatDataset(raw, pfr_normalizer, wall_normalizer, shape)
+def fit_training_normalizers(
+    data_dir: Path, max_cases: int | None = None,
+) -> tuple[ZScoreNormalizer, ZScoreNormalizer, tuple[int, int]]:
+    """Fit both normalizers on the first ``max_cases`` training cases."""
+    raw = raw_dataset(Path(data_dir), "train", max_cases=max_cases)
+    try:
+        return fit_normalizers(raw)
+    finally:
+        raw.close()
 
 
-def experiment_spec(args, model_id):
-    return operator_spec(args, PATHS, PROBLEM_ID, model_id,
-        PFR_OUTPUTS + WALL_OUTPUTS, {"F_A": "mol/s", "F_B": "mol/s", "F_C": "mol/s", "T_gas": "K", "T_solid": "K"},
-        {"pfr": ["z"], "wall": ["z", "r"]}, channels={"pfr": list(PFR_OUTPUTS), "wall": list(WALL_OUTPUTS)})
+def open_split(data_dir, split, pfr_normalizer, wall_normalizer, shape, *,
+               max_cases=None, cache=False):
+    """Open one split's first ``max_cases`` cases as a coupled dataset (a context manager)."""
+    return reader_split(
+        lambda: raw_dataset(Path(data_dir), split, preload=cache, max_cases=max_cases),
+        lambda raw: CoupledPFRHeatDataset(raw, pfr_normalizer, wall_normalizer, shape),
+        cache=cache,
+    )
+
+
+def split_factory(args, pfr_normalizer, wall_normalizer, shape):
+    """Return the run's ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
+    def factory(split, cache):
+        return open_split(args.data_dir, split, pfr_normalizer, wall_normalizer, shape,
+                          max_cases=args.max_cases, cache=cache)
+
+    return factory
+
 
 def parse_args(parser=None):
-    args = parse_operator_args(
-        PATHS,
-        tune_epochs=TUNE_EPOCHS,
-        samples=TUNE_SAMPLES,
-        parser=parser,
-    )
-    resolve_data_cache(args, lambda split: raw_dataset(args.data_dir, split))
-    return args
+    return parse_operator_args(PROBLEM, parser=parser)

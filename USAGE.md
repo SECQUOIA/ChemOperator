@@ -1,608 +1,192 @@
-# Model Usage
+# Model usage
 
-Be sure to run all commands from the repository root directory.
+Run commands from the repository root. `uv sync` installs the library and the
+editable `experiments` workspace package; `uv run` selects that environment.
 
-## Environment Setup
-
-Run `uv sync` from the repository root to install the library and its unpublished
-`experiments` workspace member, including the default development group.
-The commands below use `uv run python -m experiments.<problem>.<entrypoint>`.
-Alternatively, activate the environment and omit `uv run`:
-* **Bash / Zsh:**
 ```bash
-source .venv/bin/activate
+uv sync
+uv run python -m experiments.pfr.deeponet --help
 ```
 
-* **PowerShell:**
-```PowerShell
-.venv\Scripts\Activate.ps1
-```
+For library APIs and model architecture details, see the [README](README.md).
 
-`uv run python` selects the workspace environment automatically.
+## Generate, train, plot
 
-## Running Scripts
+Each problem uses the same command pattern. Replace `<problem>` and `<model>`
+with entries from the table below:
 
-Execute your scripts using the following standard format:
 ```bash
-uv run python -m experiments.<folder>.<script> [options]
+uv run python -m experiments.<problem>.generate_dataset
+uv run python -m experiments.<problem>.<model> [options]
+uv run python -m experiments.<problem>.plot --recent
 ```
 
-Pass `--help` to a model or plotting entry point to see its effective CLI.
-Generated datasets are written below `datasets/`; canonical model runs are
-written below `artifacts/runs/` unless `--runs-root` is supplied, and plots are
-written below `artifacts/plots/<problem_id>/` unless `--output-dir` is supplied.
-The project root defaults to the uv workspace containing the editable package.
-Set `EXPERIMENTS_PROJECT_ROOT` to an existing directory to place datasets and
-artifacts elsewhere.
+Dataset generators overwrite their existing splits. Check the linked generator
+for its case count and parameter ranges before running it.
 
-Each workflow keeps separate entry points for dataset generation, model runs,
-and artifact plotting:
-
-| Task | Command |
-| --- | --- |
-| Generate data | `uv run python -m experiments.<folder>.generate_dataset` |
-| Tune and train | `uv run python -m experiments.<folder>.<model>` |
-| Plot saved runs | `uv run python -m experiments.<folder>.plot --run PATH [--run PATH ...]` |
-
-Plotters require `--run` or `--recent`, which are mutually exclusive. Repeat
-`--run` to compare compatible runs. Use `--recent` instead of `--run` to plot
-the newest completed run for every model, or `uv run bash experiments/src/experiments/plot_all.sh` to do
-so across workflows; any extra arguments (e.g. `--use-tex`) are forwarded to
-every plotter. Every plotter shares the same output options:
-
-| Option | Default | Purpose |
+| Problem / generator | Model entry points | Run problem ID |
 | --- | --- | --- |
-| `--output-dir PATH` | `artifacts/plots/<problem_id>` | Plot directory; mirrors `artifacts/runs/<problem_id>`. |
-| `--cases N` | per workflow (1 to 3) | Number of test cases to plot; must be positive. |
+| [cstr](experiments/src/experiments/cstr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `cstr_non_isothermal` |
+| [pfr](experiments/src/experiments/pfr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `pfr_chain` |
+| [packed_bed_1d](experiments/src/experiments/packed_bed_1d/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `packed_bed_1d` |
+| [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet` | `pipe_flow` |
+| [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_nemo_fno`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_nemo_deeponet` | `pipe_flow_transient` |
+| [pfr_heat](experiments/src/experiments/pfr_heat/generate_dataset.py) | `fno`, `deeponet_fno`, `pod_deeponet_fno` | `pfr_heat` |
+| [q2d](experiments/src/experiments/q2d/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
 
-Within the plot directory, each run is written to `<model_id>/<run-id>/` and
-compatible runs are overlaid under `comparisons/group_N/`.
+Defaults put data under `datasets/`, runs under
+`artifacts/runs/<problem_id>/<model_id>/<run-id>/`, and plots under
+`artifacts/plots/<problem_id>/`. Model IDs can differ from entry-point names;
+use the run path printed by training. Set `EXPERIMENTS_PROJECT_ROOT` to an
+existing directory to relocate the project data and artifacts, or use the
+path options below. Ray temporary files live under the project root's `.ray/`.
 
-## Common model options
+## Model options
 
-All model entry points share these options:
+Tuning and final training are both enabled by default; at least one must remain
+enabled. Models share these options. Model-specific search spaces and budget
+defaults live in their modules and `common.py`.
 
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--tune`, `--no-tune` | tune | Enable or skip hyperparameter tuning. |
-| `--train`, `--no-train` | train | Enable or skip final training and evaluation. |
-| `--runs-root PATH` | `artifacts/runs` | Select the parent directory for run artifacts. |
-| `--run-id ID` | UTC timestamp | Select the final run-directory component. |
-| `--device DEVICE` | `auto` | Select `auto`, `cpu`, `cuda`, or another PyTorch device. |
-| `--data-cache MODE` | `auto` | Keep dataset arrays in memory after their first read: `auto`, `on`, or `off`. |
-| `--num-workers N` | `0` | DataLoader worker processes per loader. Workers are only worth it for datasets too big to cache. More workers increases overhead and can very easily slow down training. |
-| `--plot-cases N` | `2` | Number of test reconstructions to store. |
-| `--train-config CONFIG` | `best` | Hyperparameters for final training: `best` (this run's `best_config.json`), `recent` (the newest tuned run of this model), a completed run directory, or a JSON file. |
-| `--seeds SEED [SEED ...]` | unset | Train the final model once per seed under `<run>/seeds/<seed>/`; requires `--train`. |
-| `--tune-seed N` | problem `SEED` | Seed for the Optuna study (and for training when `--seeds` is omitted). |
-
-`--data-cache` and `--num-workers` change only speed and memory, not results.
-
-- **`--data-cache auto`** estimates the memory of every split a run opens and
-  caches when that fits in 25% of the RAM available at start-up. Scripts that
-  resample trajectories (CSTR, packed-bed FNO) cache the resampled samples and
-  never keep a second, raw copy. Each run prints the decision and records it
-  under `provenance.data_loading` in its manifest.
-- **`--num-workers`**: cached data is fastest with `0`, because each worker
-  fills its own cache and batches must be copied between processes. Workers
-  help only with `--data-cache off` on data too large to cache. Keep them at or
-  below the CPUs Ray reserves per trial.
-
-All models also accept the following budget and resource options:
-
-| Option | Purpose |
+| Option | Meaning / default |
 | --- | --- |
-| `--data-dir PATH` | Override the dataset directory. |
-| `--epochs N` | Override final-training epochs; otherwise twice `--tune-epochs`. |
-| `--tune-epochs N` | Set epochs per tuning trial. |
-| `--samples N` | Set the number of hyperparameter trials. |
-| `--max-cases N` | Limit the number of cases per split for a smoke test. |
-| `--cpus-per-trial N` | CPUs reserved per tuning trial (default: 1). |
-| `--gpus-per-trial N` | GPUs per trial (default: 1 for CUDA, otherwise 0); fractions allow sharing. |
-| `--concurrent-trials N` | Maximum concurrent tuning trials (default: 1), subject to available resources. |
-| `--time-budget SECONDS` | Stop tuning after a wall-time budget (default: no limit). |
+| `--no-tune`, `--no-train` | Skip tuning or final training/evaluation. |
+| `--data-dir PATH`, `--runs-root PATH` | Override dataset or run directory. |
+| `--run-id ID` | Run name; defaults to a UTC timestamp. |
+| `--device DEVICE` | `auto` (default), `cpu`, `cuda`, or another PyTorch device. |
+| `--samples N`, `--tune-epochs N` | Number of tuning trials and epochs per trial. |
+| `--epochs N` | Final-training epochs; defaults to twice `--tune-epochs`. |
+| `--max-cases N` | First N physical cases per split, before adaptation; retain all rollout windows from those cases. |
+| `--train-config CONFIG` | `best` (default), `recent`, a completed run directory, or a JSON file. |
+| `--seeds N [N ...]` | Final-training seeds; omitted means one flat run. Requires training. |
+| `--tune-seed N` | Tuning seed; also the flat-run seed. Default: 42. |
+| `--plot-cases N` | Test reconstructions to save; default: 2. |
+| `--data-cache {auto,on,off}` | Cache adapted samples in CPU memory; default: `auto`. |
+| `--num-workers N` | DataLoader workers; default: 0. |
+| `--cpus-per-trial N` | Ray CPUs per trial; default: 1. |
+| `--gpus-per-trial N` | Ray GPUs per trial; default: 1 for CUDA, otherwise 0. |
+| `--concurrent-trials N` | Concurrent trials; default: 1. |
+| `--time-budget SECONDS` | Tuning time limit; default: unlimited. |
 
-Ray detects visible GPUs independently of the requested trial concurrency.
-On one GPU, whole-GPU trials queue; use `--gpus-per-trial 0.5` to allow two
-trials to share it. Concurrent trials can change Optuna's proposal order even
-with a fixed seed, and time budgets make completed trial counts machine-dependent.
-Automatic cache sizing accounts for both loader workers and concurrent trials.
+`--data-cache auto` caches when the estimated samples, accounting for workers
+and concurrent trials, fit within 25% of available RAM. Caching follows
+resampling, normalization, and adaptation; readers close before cached splits
+are used. With `off`, samples are computed on demand. The decision is recorded
+under `provenance.data_loading` in the manifest. Start with zero loader workers
+for cached data.
 
-At least one of tuning or training must remain enabled. When training with
-`--no-tune --train-config best`, use the same `--run-id` and `--runs-root` as a
-completed tuning run so the workflow can read its saved best configuration;
-pass another run's directory to `--train-config` to reuse its hyperparameters
-under a new `--run-id`. `--train-config recent` does the same with the newest
-completed run of the same problem and model that ran a tuning study (a
-non-empty `tuning_trials.csv`, not a `--max-cases` smoke run); runs trained
-from a saved configuration are never chosen.
-
-For example:
+On one GPU, whole-GPU trials queue; fractional `--gpus-per-trial` permits sharing.
+Concurrency can change tuning results even with a fixed seed, and a time budget
+makes the completed trial count depend on machine speed. In model code,
+`tune_metric` ranks trials and `checkpoint_metric` selects the saved epoch;
+test metrics affect neither selection.
 
 ```bash
-# Tune and train.
-uv run python -m experiments.pfr.deeponet --run-id pfr_direct_01
-
-# Tune only, then train that run in a later invocation.
-uv run python -m experiments.pfr.deeponet --run-id pfr_direct_02 --no-train
-uv run python -m experiments.pfr.deeponet --run-id pfr_direct_02 --no-tune
-
-# Small FNO smoke run.
+# Small CPU smoke run (generate the dataset first).
 uv run python -m experiments.pipe_flow_transient.field_fno \
-  --device cpu --max-cases 8 --samples 1 --tune-epochs 1 --epochs 1 \
-  --plot-cases 1
+  --device cpu --max-cases 8 --samples 1 --tune-epochs 1 --epochs 1 --plot-cases 1
+
+# Tune now, train later using the same run ID and runs root.
+uv run python -m experiments.pfr.deeponet --run-id pfr_01 --no-train
+uv run python -m experiments.pfr.deeponet --run-id pfr_01 --no-tune
 ```
 
-### Multi-seed runs
+With `--no-tune`, `--train-config best` reads the current run's saved config.
+Use a run directory or JSON path to train under a new ID. `recent` selects the
+newest completed tuned run of the same problem/model, excluding `--max-cases`
+smoke runs and runs trained only from saved configurations.
 
-Without `--seeds` a run directory holds one trained model (the "flat"
-layout). With `--seeds`, tuning artifacts stay in the run directory and each
-seed is trained from the same best configuration into a complete child run at
-`<run>/seeds/<seed>/`:
-
-```
-artifacts/runs/<problem>/<model>/<run-id>/
-  manifest.json          seeds: [42, 43, 44], tuning_seed, status
-  best_config.json       tuning_trials.csv   ray_results/
-  seeds/42/              manifest.json history.csv metrics.csv checkpoint.pt reconstructions.npz
-  seeds/43/  seeds/44/
-```
-
-A run's *members* are the root directory when it holds `metrics.csv` (every
-flat run) plus every completed `seeds/*` child, so a completed flat run can be
-extended with more seeds under the same `--run-id`, and completed children are
-skipped when a run is resumed. Plotters and the paper tables average over
-members at read time; nothing aggregated is stored.
-
-Once a run has completed members, extending it requires the saved configuration's
-hyperparameter keys and values, except for `seed` and `epochs`. Added or removed
-keys are rejected before artifacts change, since omission can select a different
-trainer default. This also applies to a flat root after an interrupted extension.
-Use `--no-tune --train-config best` to reuse the saved configuration (including
-trainer defaults stored by flat runs), or choose a new `--run-id` for a different
-configuration. A partial JSON override is not sufficient when it omits saved keys.
+### Multiple seeds and resuming
 
 ```bash
-# Tune once, then train seeds 42-44 into the same run.
-uv run python -m experiments.cstr.deeponet --run-id cstr_do_01 --seeds 42 43 44
-
-# Add two more seeds to that run later.
-uv run python -m experiments.cstr.deeponet --run-id cstr_do_01 --no-tune --seeds 45 46
-
-# Train five seeds from whichever run of this model was tuned most recently.
-uv run python -m experiments.cstr.deeponet --no-tune --train-config recent --seeds 1 2 3 4 5
-
-# Reuse a specific completed run's hyperparameters under a new run id.
-uv run python -m experiments.cstr.deeponet --run-id cstr_do_02 --no-tune \
-  --train-config artifacts/runs/cstr_non_isothermal/deeponet/cstr_do_01 \
-  --seeds 1 2 3 4 5
-
-# Plot the aggregate (mean ± std bands) or one seed.
-uv run python -m experiments.cstr.plot --run artifacts/runs/cstr_non_isothermal/deeponet/cstr_do_02
-uv run python -m experiments.cstr.plot --run artifacts/runs/cstr_non_isothermal/deeponet/cstr_do_02/seeds/3
+uv run python -m experiments.cstr.deeponet --run-id cstr_01 --seeds 42 43 44
+uv run python -m experiments.cstr.deeponet --run-id cstr_01 --no-tune --seeds 45 46
 ```
 
-For a multi-seed run, `training_validation_loss.png` and the comparison
-`validation_history.png` show the mean curve with a ±1 standard-deviation
-band over the epochs all seeds reached. Reconstruction plots are written per
-seed under `<plots>/<model>/<run-id>/seeds/<seed>/`, with the first member's
-copies kept at the usual top-level paths. `paper/export_model_tables.py`
-reports the test error as mean ± std with a `Seeds` column.
+Tuning artifacts stay at the run root; each seed writes a complete run under
+`seeds/<seed>/`. Completed children are skipped on resume. A completed flat run
+can also be extended with seeds. Extensions must preserve all saved
+hyperparameter keys and values except `seed` and `epochs`; use
+`--no-tune --train-config best`, or a new run ID for a different configuration.
 
-## `experiments.cstr`
+Plotters aggregate completed members as mean ± standard deviation and write
+reconstructions per seed. Pass the parent run to plot the aggregate or a
+`seeds/<seed>` path to plot one member. `paper/export_model_tables.py` also
+reports aggregate test errors and seed counts.
 
-Generate the isothermal and non-isothermal CSTR splits. This generates 100
-cases for each simulator and overwrites existing splits:
+## Plotting
 
-```bash
-uv run python -m experiments.cstr.generate_dataset
-```
-
-Tune and train the direct DeepONet for non-isothermal CSTR temperature,
-pressure, and composition trajectories:
-
-```bash
-uv run python -m experiments.cstr.deeponet
-```
-
-Tune and train the NeuralOperator FNO on the same log-time grid,
-initial state, and full output state:
-
-```bash
-uv run python -m experiments.cstr.fno
-```
-Use `--no-train` and `--no-tune`
-with the same `--run-id` to split the two stages across invocations.
-
-Fit the training-only POD basis, then tune and train POD-DeepONet:
-
-```bash
-uv run python -m experiments.cstr.pod_deeponet
-```
-
-Compare saved direct DeepONet, POD-DeepONet, and FNO runs:
-
-```bash
-uv run python -m experiments.cstr.plot \
-  --run artifacts/runs/cstr_non_isothermal/deeponet/<run-id> \
-  --run artifacts/runs/cstr_non_isothermal/pod_deeponet/<run-id> \
-  --run artifacts/runs/cstr_non_isothermal/fno/<run-id> \
-  --cases 2
-```
-
-This comparison uses saved artifacts and mean per-case validation errors;
-the original training archive is not required. Raw CO histories are a separate
-opt-in diagnostic:
-
-```bash
-uv run python -m experiments.cstr.plot --co-histories \
-  --dataset datasets/cstr/cstr_non_isothermal_train.h5 \
-  --co-output artifacts/plots/cstr_non_isothermal/diagnostics/train_set_CO.png
-```
-
-The diagnostic may also be combined with `--run`. Text rendering uses
-Matplotlib by default; add `--use-tex` only when an external LaTeX installation
-is available.
-
-`common.py` is support code for dataset loading, normalization, experiment
-metadata, tuning resources, and the shared CLI; it is not an entry point.
-
-## `experiments.pfr`
-
-Generate the PFR datasets. The script generates 1,000 Lagrangian cases, 300
-chain-of-reactors cases, and 300 non-isothermal chain cases, overwriting the
-corresponding splits:
-
-```bash
-uv run python -m experiments.pfr.generate_dataset
-```
-
-Tune and train the direct DeepONet, POD-DeepONet, or supervised FNO on the
-chain-of-reactors dataset:
-
-```bash
-uv run python -m experiments.pfr.deeponet
-uv run python -m experiments.pfr.pod_deeponet
-uv run python -m experiments.pfr.fno
-```
-
-All three predict temperature, pressure, composition, and velocity along `z`.
-Compare their saved runs with:
+Use repeated `--run` paths to compare compatible runs, or `--recent` to select
+the latest completed run per model. These selectors are mutually exclusive.
 
 ```bash
 uv run python -m experiments.pfr.plot \
-  --run artifacts/runs/pfr_chain/deeponet/<run-id> \
-  --run artifacts/runs/pfr_chain/pod_deeponet/<run-id> \
-  --run artifacts/runs/pfr_chain/fno/<run-id> \
-  --cases 2
+  --run artifacts/runs/pfr_chain/deeponet/pfr_01 \
+  --run artifacts/runs/pfr_chain/fno/fno_01 --cases 2
+
+# Plot recent runs across all problems; extra options go to each plotter.
+uv run bash experiments/src/experiments/plot_all.sh
 ```
 
-`common.py` contains the shared PFR data and experiment configuration.
+`--runs-root` changes discovery, `--output-dir` changes the plot root, and
+`--cases N` selects a positive number of reconstructions. Individual outputs
+use `<model_id>/<run-id>/`; overlays use `comparisons/group_N/`. Matplotlib
+renders text by default; `--use-tex` requires an external LaTeX installation.
 
-## `experiments.packed_bed_1d`
+## Problem-specific behavior
 
-Generate 1,000 one-dimensional ammonia packed-bed/membrane cases, overwriting
-existing splits:
+- **CSTR:** the generator currently writes only non-isothermal splits. Models
+  use a shared log-time grid. Saved-run plots need no training archive; raw CO
+  histories require it and are an optional standalone diagnostic:
+  `uv run python -m experiments.cstr.plot --co-histories`. Override its input
+  and output with `--dataset` and `--co-output`.
+- **PFR:** the generator writes Lagrangian, chain, and non-isothermal chain
+  datasets; the listed models train on the chain dataset.
+- **Packed bed:** FNO uses fixed physical positions up to `0.05 m`; DeepONets
+  use relative positions through each recorded endpoint. Grid resolution is
+  defined in [common.py](experiments/src/experiments/packed_bed_1d/common.py).
+- **Transient pipe flow:** field models predict a time/radius field; rollout
+  models predict the next radial profile and report both one-step and recursive
+  errors. Pipe length is an input; checkpoints trained without it require
+  retraining for the restored input dimensions.
+- **PFR heat:** reactor FNO, DeepONet, or POD-DeepONet predictions feed the wall
+  FNO. The POD basis is fitted on training reactor fields only.
 
-```bash
-uv run python -m experiments.packed_bed_1d.generate_dataset
-```
+The following entry points accept `--variant {data,physics,both}` (default:
+`both`): `pipe_flow.fno`, `pipe_flow.physics_deeponet`,
+`pipe_flow_transient.field_nemo_fno`, `pipe_flow_transient.rollout_nemo_deeponet`,
+and all three PFR-heat models. `physics` combines supervised data and physics
+losses; `both` runs separate searches with `_data` and `_physics` model IDs.
 
-Tune and train the direct DeepONet, POD-compressed DeepONet, or supervised FNO:
+### Q2D
 
-```bash
-uv run python -m experiments.packed_bed_1d.deeponet
-uv run python -m experiments.packed_bed_1d.pod_deeponet
-uv run python -m experiments.packed_bed_1d.fno
-```
-
-Compare saved runs:
-
-```bash
-uv run python -m experiments.packed_bed_1d.plot \
-  --run artifacts/runs/packed_bed_1d/deeponet/<run-id> \
-  --run artifacts/runs/packed_bed_1d/pod_deeponet/<run-id> \
-  --run artifacts/runs/packed_bed_1d/fno/<run-id> \
-  --cases 2
-```
-
-`common.py` contains the shared packed-bed data and experiment configuration.
-The FNO resamples every profile to 128 fixed physical positions from `0` to
-`0.05 m`. The DeepONet adapters instead resample to 128 relative positions
-through each case's recorded endpoint, which may extend slightly beyond
-`0.05 m` because the solver overshoots the nominal bed length.
-
-## `experiments.pipe_flow`
-
-Generate 10,000 steady Hagen--Poiseuille pipe-flow cases, overwriting existing
-splits:
+New datasets require the external/Docker solver; see the
+[solver setup](README.md#quasi-2d-packed-bed-solver). The generator defaults to
+all three suites. `--n-cases` affects the base suite only (including within
+`all`); resolution and tolerance suites have their own configured counts.
 
 ```bash
-uv run python -m experiments.pipe_flow.generate_dataset
-```
-
-Tune and train the standard direct or POD DeepONet:
-
-```bash
-uv run python -m experiments.pipe_flow.deeponet
-uv run python -m experiments.pipe_flow.pod_deeponet
-```
-
-Run the PhysicsNeMo DeepONet comparison:
-
-```bash
-# Tune a data-only baseline and then its physics-informed counterpart.
-uv run python -m experiments.pipe_flow.physics_deeponet --variant both
-
-# Run only one variant.
-uv run python -m experiments.pipe_flow.physics_deeponet --variant data
-uv run python -m experiments.pipe_flow.physics_deeponet --variant physics
-```
-
-Its additional options are:
-
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--variant {both,data,physics}` | `both` | Select the data-only baseline, physics-informed model, or sequential comparison. |
-
-The search space, seed, and physics-weight range are module constants in the
-script, as in `fno.py`. Both variants search the same architecture and
-optimizer space; the physics variant additionally tunes the physics-loss weight.
-
-Plot one or more canonical physics/operator runs:
-
-```bash
-uv run python -m experiments.pipe_flow.plot \
-  --run artifacts/runs/pipe_flow/physics_deeponet_data/<run-id> \
-  --run artifacts/runs/pipe_flow/physics_deeponet_physics/<run-id> \
-  --cases 3
-```
-
-Or compare the standard direct/POD pair:
-
-```bash
-uv run python -m experiments.pipe_flow.plot \
-  --run artifacts/runs/pipe_flow/deeponet/<run-id> \
-  --run artifacts/runs/pipe_flow/pod_deeponet/<run-id> \
-  --cases 3
-```
-
-`common.py` provides the standard data contract; `physics_data.py` provides
-the in-memory data contract shared by the physics models and steady FNO.
-
-## `experiments.pipe_flow_transient`
-
-Generate 10,000 transient Hagen--Poiseuille cases on time/radius grids,
-overwriting existing splits:
-
-```bash
-uv run python -m experiments.pipe_flow_transient.generate_dataset
-```
-
-Tune and train the data-only NeuralOperator FNO:
-
-```bash
-uv run python -m experiments.pipe_flow_transient.field_fno
-```
-
-Tune and train the PhysicsNeMo FNO with data, PDE-residual, and constraint losses:
-
-```bash
-uv run python -m experiments.pipe_flow_transient.field_nemo_fno
-```
-
-Both models predict the velocity field over time and radius and accept all common model options listed above.
-
-Field and rollout models retain pipe length as an input so custom datasets can
-vary it. Checkpoints trained on this branch while length was omitted require
-retraining with the restored input dimensions.
-
-Tune and train data-only models that predict one radial profile at a time
-(DeepXDE DeepONet and POD-DeepONet, and a 1D neuraloperator FNO over the radial grid):
-
-```bash
-uv run python -m experiments.pipe_flow_transient.rollout_deeponet
-uv run python -m experiments.pipe_flow_transient.rollout_pod_deeponet
-uv run python -m experiments.pipe_flow_transient.rollout_fno
-```
-
-The POD basis is fitted on training next-step profiles. All three runs report
-teacher-forced one-step and recursive rollout metrics and can be compared with
-the existing PhysicsNeMo rollout DeepONet using `plot.py` and repeated `--run`.
-
-Compare any number of saved runs by repeating `--run`:
-
-```bash
-uv run python -m experiments.pipe_flow_transient.plot \
-  --run artifacts/runs/pipe_flow_transient/transient_fno/<run-id> \
-  --run artifacts/runs/pipe_flow_transient/transient_nemo_fno_data/<run-id> \
-  --run artifacts/runs/pipe_flow_transient/transient_nemo_fno_physics/<run-id> \
-  --cases 2
-```
-
-`common.py` owns the shared FNO channels, normalization, PDE provenance, and
-dataset adapters.
-
-## `experiments.pfr_heat`
-
-Generate 1,000 coupled three-species PFR/cylindrical-wall cases, overwriting
-existing splits:
-
-```bash
-uv run python -m experiments.pfr_heat.generate_dataset
-```
-
-Tune and train the coupled PhysicsNeMo model:
-
-```bash
-uv run python -m experiments.pfr_heat.fno
-```
-
-The model uses a 1-D FNO for species flows and gas temperature, then feeds the
-predicted wall-side gas temperature into a 2-D cylindrical-wall FNO. Its
-defaults are 10 trials, 50 tuning epochs, and 100 final epochs. It accepts all
-common model options.
-
-Tune and train the coupled reactor-DeepONet/wall-FNO model:
-
-```bash
-uv run python -m experiments.pfr_heat.deeponet_fno
-```
-
-This variant uses PhysicsNeMo MLPs for a four-output DeepONet over the axial
-reactor coordinate and feeds its predicted gas temperature into the same
-PhysicsNeMo wall FNO. Both components train end to end with the data, reactor,
-wall, and boundary losses.
-
-Tune and train the coupled reactor-POD-DeepONet/wall-FNO model:
-
-```bash
-uv run python -m experiments.pfr_heat.pod_deeponet_fno
-```
-
-This variant replaces the learned trunk with a fixed POD basis fitted once on
-the normalized training reactor fields (`F_A`, `F_B`, `F_C`, `T_gas` over z,
-joint basis, 99.9% variance). A PhysicsNeMo MLP branch predicts the POD
-coefficients, and the decoded gas temperature feeds the same wall FNO. The
-basis is stored in the checkpoint. Losses and variants match `deeponet_fno.py`.
-
-Plot one or more saved runs:
-
-```bash
-uv run python -m experiments.pfr_heat.plot \
-  --run artifacts/runs/pfr_heat/fno_physics/<run-id> \
-  --run artifacts/runs/pfr_heat/deeponet_fno_physics/<run-id> \
-  --run artifacts/runs/pfr_heat/pod_deeponet_fno_physics/<run-id> \
-  --cases 2
-```
-
-`common.py` validates the coupled grid and PDE metadata and supplies adapters,
-normalizers, and experiment configuration.
-
-## `experiments.q2d`
-
-Generate 80 canonical quasi-two-dimensional catalytic membrane reactor cases,
-matched resolution-sweep test cases, and paired tolerance-sweep test cases:
-
-```bash
-uv run python -m experiments.q2d.generate_dataset
-```
-
-This invokes the configured external/Docker solver and overwrites all three
-dataset suites. The six resolution meshes combine axial sizes 14, 16, 18
-with radial sizes 6, 8. Select an individual suite explicitly when needed:
-
-```bash
-uv run python -m experiments.q2d.generate_dataset --suite base --n-cases 80
+uv run python -m experiments.q2d.generate_dataset --suite base --n-cases 100
 uv run python -m experiments.q2d.generate_dataset --suite resolution
 uv run python -m experiments.q2d.generate_dataset --suite tolerance
-```
-
-`--n-cases` controls the canonical case count for `--suite all` (the default)
-and `--suite base`; the resolution and tolerance suites retain their own
-configured sample counts.
-
-Tune, train, and benchmark the axial/radial NeuralOperator FNO:
-
-```bash
-uv run python -m experiments.q2d.fno
-```
-
-It accepts the common model options and one additional Boolean option:
-
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--benchmark`, `--no-benchmark` | benchmark | Enable or skip mesh-sweep timing, cost, break-even, and super-resolution artifacts. |
-
-For example, train without the post-training benchmark:
-
-```bash
 uv run python -m experiments.q2d.fno --no-benchmark
 ```
 
-Tune and train fixed-mesh direct and POD-DeepONets on the same Q2D channels:
+Only FNO offers `--benchmark` / `--no-benchmark` (enabled by default), producing
+mesh timing, cost, break-even, and superresolution artifacts after training.
+TFNO, UNO, and DeepONets save training/evaluation artifacts without that stage.
+The plotter's `--tolerance-comparison` also supports FNO runs only.
+
+Q2D DeepONets predict methane, hydrogen, and surface carbon from `T0` and
+`SCCM`; selected cases must share geometry and coordinates. POD requires at
+least two training cases and retains 99.9% of normalized output variance.
 
 ```bash
-uv run python -m experiments.q2d.deeponet
-uv run python -m experiments.q2d.pod_deeponet
-```
-
-Both use `T0` and `SCCM` to predict methane, hydrogen, and surface carbon fields.
-They accept the common run, tuning, and training options, including `--data-dir`,
-`--epochs`, `--tune-epochs`, `--samples`, `--max-cases`, and `--plot-cases`.
-They require the same geometry and coordinate grid across selected cases and do
-not expose `--benchmark`. POD is fitted only on selected training cases, requires
-at least two cases, and retains 99.9% of normalized output variance.
-
-Train directly from a JSON configuration, or reuse a run's saved best configuration:
-
-```bash
-uv run python -m experiments.q2d.deeponet --no-tune --train-config config.json --epochs 100
-uv run python -m experiments.q2d.pod_deeponet --run-id q2d_pod_01 --no-train
-uv run python -m experiments.q2d.pod_deeponet --run-id q2d_pod_01 --no-tune
-```
-
-The JSON configuration uses `width`, `latent_width`, `branch_hidden_layers`,
-`trunk_hidden_layers`, `activation`, `learning_rate`, `weight_decay`, and
-`batch_size`. For POD, the fitted basis determines `latent_width` and disables the
-learned trunk. Epochs and seed follow the Q2D CLI and shared defaults.
-
-Compare their saved fields and metrics with another Q2D model:
-
-```bash
-uv run python -m experiments.q2d.plot \
-  --run artifacts/runs/q2d_cmr/deeponet/<run-id> \
-  --run artifacts/runs/q2d_cmr/pod_deeponet/<run-id> \
-  --run artifacts/runs/q2d_cmr/fno/<run-id>
-```
-
-Plot a saved run and, when present, its benchmark artifacts:
-
-```bash
-uv run python -m experiments.q2d.plot \
-  --run artifacts/runs/q2d_cmr/fno/<run-id> \
-  --cases 1
-```
-
-Validate the bundled tutorial/reference cases and create field plots:
-
-```bash
+# Bundled-reference validation, or Docker-backed radial-grid validation.
 uv run python -m experiments.q2d.validate_solver
+uv run python -m experiments.q2d.validate_solver --radial-grid --lumen-points 3
 ```
 
-Run Docker-backed radial-grid validation instead:
-
-```bash
-uv run python -m experiments.q2d.validate_solver \
-  --radial-grid --lumen-points 4
-```
-
-`--lumen-points` defaults to `3` and is used only with `--radial-grid`.
-`common.py` supplies Q2D channels, geometry handling, normalization, mesh-file
-discovery, and experiment configuration. `diagnostics/fields.py` inspects fields,
-and `TODO_fno.md` contains development notes.
-
-Compare completed Q2D FNO, TFNO, and UNO runs with:
-
-```bash
-uv run python -m experiments.q2d.plot \
-  --run artifacts/runs/q2d_cmr/fno/<fno-run-id> \
-  --run artifacts/runs/q2d_cmr/tfno/<tfno-run-id> \
-  --run artifacts/runs/q2d_cmr/uno/<uno-run-id>
-```
-
-The TFNO and UNO entry points save training, evaluation, and checkpoint artifacts.
-Mesh benchmarks, superresolution artifacts, and cost models are produced by the FNO
-entry point only. The Q2D plotter's `--tolerance-comparison` option supports FNO runs only.
-
-
-## `experiments.diagnostics`
-
-Smoke-test one processed batch and target-reconstruction round trip for the
-configured reactor datasets, then write `experiments/src/experiments/diagnostics/processing.png`:
-
-```bash
-uv run python -m experiments.diagnostics.processing
-```
-
-This script has no command-line options and does not train a model.
+For a preprocessing diagnostic on configured reactor datasets, run
+`uv run python -m experiments.diagnostics.processing`. It takes no options,
+checks a processed batch and reconstruction round trip, and writes
+`experiments/src/experiments/diagnostics/processing.png`.

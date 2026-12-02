@@ -15,7 +15,7 @@ import torch
 from chem_operator.datasets import SimulationDatasetGenerator, SimulationRecord
 from chem_operator.experiments import (
     DeepONetTrainer, ExperimentRunner, RunContext, deeponet_training_config,
-    evaluate_fields, load_run, unwrap_dataset, validate_model_comparison,
+    evaluate_fields, load_run, operator_spec, unwrap_dataset, validate_model_comparison,
 )
 from experiments.q2d.dataset_generator import CMRSim
 from chem_operator.normalization import normalizer_from_state_dict
@@ -58,7 +58,7 @@ def config():
         "loss": "relative_l2", "width": 8, "latent_width": 4,
         "branch_hidden_layers": 1, "trunk_hidden_layers": 1,
         "activation": "tanh", "learning_rate": 1e-3, "weight_decay": 0.0,
-        "batch_size": 2, "epochs": 1, "seed": common.SEED,
+        "batch_size": 2, "epochs": 1, "seed": 42,
     }
 
 
@@ -124,7 +124,7 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
     normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)
     context = RunContext.create(
         tmp_path, problem=common.PROBLEM_ID, model="deeponet", run_id="evaluation",
-        seed=common.SEED,
+        seed=42,
     )
     with common.deeponet_data(
         data_dir, ("test",), normalizer, geometry, coordinates,
@@ -145,6 +145,48 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
     np.testing.assert_array_equal(
         outcome.reconstructions["prediction"], outcome.reconstructions["reference"],
     )
+
+
+def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp_path, monkeypatch):
+    normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)
+    context = RunContext.create(
+        tmp_path, problem=common.PROBLEM_ID, model="deeponet", run_id="cached",
+        seed=42,
+    )
+    path = data_dir / f"{common.PROBLEM_ID}_test.h5"
+
+    def evaluate(test, predictions, *, layout):
+        class SavedPredictions:
+            def predict(self, data, context):
+                return predictions
+
+        if layout == "fields":
+            return common.evaluate_q2d_deeponet(SavedPredictions(), test, context, cases=2)
+        # The step 4 evaluator read references from the FNO adapter over the reader.
+        adapter = unwrap_dataset(test)
+        return evaluate_fields(
+            SavedPredictions(), adapter.dataset, context, labels=adapter.labels,
+            coordinate_names=common.COORDINATE_NAMES, cases=2,
+            batch_size=common.EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
+            predict=lambda trained, _, run_context: adapter.field_output(
+                trained.predict(test, run_context)),
+        )
+
+    with common.deeponet_split(path, normalizer, geometry, coordinates) as test:
+        predictions = 1.01 * torch.stack([test[i]["target"] for i in range(len(test))]) + 0.01
+        expected = evaluate(test, predictions, layout="reader")
+        lazy = evaluate(test, predictions, layout="fields")
+    with common.deeponet_split(path, normalizer, geometry, coordinates, cache=True) as test:
+        def no_reads(*_args, **_kwargs):
+            raise AssertionError("the closed reader was read")
+
+        monkeypatch.setattr(common.ChemOperatorDataset, "__getitem__", no_reads)
+        cached = evaluate(test, predictions, layout="fields")
+    for outcome in (lazy, cached):
+        assert outcome.metrics == expected.metrics
+        assert outcome.reconstructions.keys() == expected.reconstructions.keys()
+        for key, value in expected.reconstructions.items():
+            np.testing.assert_array_equal(outcome.reconstructions[key], value)
 
 
 @pytest.mark.parametrize("mismatch", ("grid", "shape", "geometry"))
@@ -208,7 +250,7 @@ def test_cli_training_checkpoint_reload_and_artifacts(data_dir, tmp_path, monkey
         assert checkpoint["config"]["latent_width"] == checkpoint["pod"]["basis"].shape[1]
         assert checkpoint["config"]["trunk_hidden_layers"] == 0
     context = RunContext.create(tmp_path / "runs", problem=common.PROBLEM_ID,
-                                model=module.MODEL_ID, run_id="smoke", seed=common.SEED)
+                                model=module.MODEL_ID, run_id="smoke", seed=42)
     restored = DeepONetTrainer(deeponet_training_config(config()))
     restored.load_checkpoint(run_dir / "checkpoint.pt", context)
     metadata = restored.checkpoint_metadata
@@ -242,14 +284,14 @@ def test_deeponet_runs_plot_and_compare_with_fno(data_dir, tmp_path, monkeypatch
         context = common.run_deeponet(args, model_id, {}, normalizer, geometry, coordinates, pod=basis)
         paths.append(context.paths.run_dir)
     context = RunContext.create(args.runs_root, problem=common.PROBLEM_ID, model="fno",
-                                run_id="smoke", seed=common.SEED)
+                                run_id="smoke", seed=42)
     fno_config = dict(modes_z=2, modes_r=2, hidden_channels=4, n_layers=1,
                       learning_rate=1e-3, weight_decay=0.0, batch_size=2, epochs=1)
     trainer = common.make_trainer(fno.model_from_config, fno_config, context,
                                   normalizer, geometry, (6, 4))
     raw, data = common.make_adapter(data_dir / "q2d_cmr_test.h5", normalizer, geometry)
     try:
-        ExperimentRunner(context, common.experiment_spec(args, "fno")).run(
+        ExperimentRunner(context, operator_spec(args, common.PROBLEM, "fno")).run(
             trainer, data, data, data, config=fno_config,
             evaluator=lambda trained, dataset, ctx: evaluate_fields(
                 trained, dataset, ctx, labels=tuple(c.label for c in common.OUTPUT_CHANNELS),

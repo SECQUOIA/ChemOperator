@@ -95,22 +95,26 @@ def test_resampling_keeps_last_state_at_repeated_float_coordinate() -> None:
     assert resampled["metadata"]["resampling"]["distinct_source_points"] == 3
 
 
-def test_resampling_cache_is_reused_not_pickled_and_closed() -> None:
+def test_resampling_keeps_no_samples_and_closes_its_source() -> None:
     source = _RaggedDataset([_sample([0.0, 1.0, 2.0])])
     dataset = TrajectoryResamplingDataset(
         source,
         coordinate_name="t",
         target_coordinate=[0.0, 0.5, 2.0],
-        cache=True,
     )
 
-    assert dataset[0] is dataset[0]
-    assert source.calls == 1
+    first, second = dataset[0], dataset[0]
+    assert first is not second
+    assert source.calls == 2
+    torch.testing.assert_close(first["output_fields"]["u"], second["output_fields"]["u"])
     restored = pickle.loads(pickle.dumps(dataset))
-    assert restored._cache == {}
+    torch.testing.assert_close(restored[0]["output_fields"]["u"], first["output_fields"]["u"])
     dataset.close()
-    assert dataset._cache == {}
     assert source.closed
+    with pytest.raises(TypeError, match="cache"):
+        TrajectoryResamplingDataset(
+            source, coordinate_name="t", target_coordinate=[0.0, 2.0], cache=True
+        )
 
 
 @pytest.mark.parametrize(

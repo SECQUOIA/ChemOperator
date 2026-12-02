@@ -109,9 +109,17 @@ def _resolve_num_workers(explicit: int | None, context: RunContext) -> int:
 
 
 class DeepONetTrainer:
-    """DeepONet epoch loop, early stopping, checkpointing, and prediction."""
+    """DeepONet epoch loop, early stopping, checkpointing, and prediction.
+
+    The kept checkpoint is the epoch with the lowest validation loss
+    (``config.loss``), so :attr:`checkpoint_metric` is always ``"loss"``.
+    """
 
     CHECKPOINT_VERSION = 1
+    # Every epoch's report to the tuner holds these; best_valid_loss is the running minimum.
+    REPORTED_METRICS = frozenset(
+        {"train_loss", "valid_loss", "valid_relative_l2", "best_valid_loss"}
+    )
 
     def __init__(
         self,
@@ -138,6 +146,15 @@ class DeepONetTrainer:
         self.model: torch.nn.Module | None = None
         self._architecture: dict[str, int] | None = None
         self._history: tuple[MetricEvent, ...] = ()
+
+    @property
+    def checkpoint_metric(self) -> str:
+        """The validation metric that picks the kept epoch: the loss being trained (``config.loss``)."""
+        return "loss"
+
+    def reported_metrics(self) -> frozenset[str]:
+        """Metric names in every epoch's report, any of which can be the tuning metric."""
+        return self.REPORTED_METRICS
 
     def fit(
         self,
@@ -232,6 +249,7 @@ class DeepONetTrainer:
             metadata={
                 **deeponet_parameter_counts(self.model),
                 "config": asdict(self.config),
+                "checkpoint_metric": self.checkpoint_metric,
                 "checkpoint_reload_verified": True,
             },
             metrics={"validation_relative_l2": validation_relative_l2},
@@ -505,6 +523,14 @@ class OperatorTrainer:
     ``validation_physics=False`` skips ``LossTerm(physics=True)`` terms in
     validation passes (the Tuner sets it inside trials). Forward adapters that
     accept a ``compute_physics`` keyword are told whether to build residuals.
+
+    Validation metrics are ``objective`` (the weighted sum of the loss terms),
+    each loss term by name, and the physical-unit
+    :attr:`StreamingRegressionMetrics.NAMES`. ``checkpoint_metric`` names the
+    one that picks the kept epoch (lowest value wins). Every epoch reports
+    ``valid_<name>`` and ``best_valid_<name>`` for each of them, where
+    ``best_valid_<name>`` is the value at the kept epoch so far; a tuner can
+    rank trials on any of these (see :meth:`reported_metrics`).
     """
 
     CHECKPOINT_VERSION = 1
@@ -520,7 +546,7 @@ class OperatorTrainer:
         target_transform: Callable[[Any], Any] | None = None,
         metric_adapter: MetricAdapter = default_metric_adapter,
         batch_size: BatchSize = default_batch_size,
-        selection_metric: str = "relative_l2",
+        checkpoint_metric: str = "relative_l2",
         early_stopping_patience: int | None = None,
         num_workers: int | None = None,
         pin_memory: bool = False,
@@ -551,9 +577,12 @@ class OperatorTrainer:
         self.target_transform = target_transform
         self.metric_adapter = metric_adapter
         self.batch_size = batch_size
-        if not selection_metric:
-            raise ValueError("selection_metric must be non-empty.")
-        self.selection_metric = selection_metric
+        if checkpoint_metric not in self.validation_metric_names():
+            raise ValueError(
+                f"checkpoint_metric {checkpoint_metric!r} is not a validation metric; "
+                f"choose one of {', '.join(self.validation_metric_names())}."
+            )
+        self.checkpoint_metric = checkpoint_metric
         self.early_stopping_patience = early_stopping_patience
         self.num_workers = num_workers
         self.pin_memory = pin_memory
@@ -598,6 +627,8 @@ class OperatorTrainer:
         history = History()
         best_metric = float("inf")
         best_epoch = 0
+        # Every validation metric at the kept epoch, reported as best_valid_<name>.
+        best_validation: dict[str, float] = {}
         best_state: dict[str, torch.Tensor] | None = None
         stale_epochs = 0
         started = time.perf_counter()
@@ -622,16 +653,17 @@ class OperatorTrainer:
                 history.record(epoch, "train", name, value)
             for name, value in validation_metrics.items():
                 history.record(epoch, "val", name, value)
-            if self.selection_metric not in validation_metrics:
+            if self.checkpoint_metric not in validation_metrics:
                 raise KeyError(
-                    f"Validation metrics do not contain selection metric "
-                    f"{self.selection_metric!r}."
+                    f"Validation metrics do not contain checkpoint metric "
+                    f"{self.checkpoint_metric!r}."
                 )
-            selected = validation_metrics[self.selection_metric]
+            selected = validation_metrics[self.checkpoint_metric]
             is_best = selected < best_metric
             if is_best:
                 best_metric = selected
                 best_epoch = epoch
+                best_validation = dict(validation_metrics)
                 best_state = _cpu_state_dict(model)
                 stale_epochs = 0
             else:
@@ -640,15 +672,15 @@ class OperatorTrainer:
                 "epoch": epoch,
                 "elapsed_seconds": elapsed_seconds,
                 "train_objective": train_metrics["objective"],
-                "valid_objective": validation_metrics["objective"],
-                f"valid_{self.selection_metric}": selected,
-                f"best_valid_{self.selection_metric}": best_metric,
+                **{f"valid_{name}": value for name, value in validation_metrics.items()},
+                **{
+                    f"best_valid_{name}": best_validation.get(name, float("inf"))
+                    for name in validation_metrics
+                },
                 "best_epoch": best_epoch,
                 "is_best": int(is_best),
                 "n_params": count_parameters(model),
             }
-            if "relative_l2" in validation_metrics:
-                report["valid_relative_l2"] = validation_metrics["relative_l2"]
             if self.reporter is not None:
                 self.reporter(report)
             if (
@@ -679,14 +711,35 @@ class OperatorTrainer:
                 "n_params": count_parameters(self.model),
                 "config": dict(self.config),
                 "loss_terms": [term.name for term in self.loss_terms],
-                "selection_metric": self.selection_metric,
+                "checkpoint_metric": self.checkpoint_metric,
                 "checkpoint_reload_verified": True,
             },
-            metrics={f"validation_{self.selection_metric}": best_metric},
+            metrics={f"validation_{self.checkpoint_metric}": best_metric},
+        )
+
+    def validation_metric_names(self) -> tuple[str, ...]:
+        """Names of the validation metrics: ``objective``, the loss terms, then the shared metrics.
+
+        Physics terms are computed in validation only while ``validation_physics`` is on;
+        the Tuner keeps it on whenever the tuning or checkpoint metric depends on them.
+        """
+        names = ["objective", *(term.name for term in self.loss_terms)]
+        names.extend(name for name in StreamingRegressionMetrics.NAMES if name not in names)
+        return tuple(names)
+
+    def reported_metrics(self) -> frozenset[str]:
+        """Metric names in every epoch's report, any of which can be the tuning metric."""
+        names = self.validation_metric_names()
+        return frozenset(
+            {
+                "train_objective",
+                *(f"valid_{name}" for name in names),
+                *(f"best_valid_{name}" for name in names),
+            }
         )
 
     def metric_needs_validation_physics(self, metric: str) -> bool:
-        """Whether ``metric`` or the selection metric depends on physics terms.
+        """Whether ``metric`` or the checkpoint metric depends on physics terms.
 
         A metric depends on physics when it names a ``physics=True`` term or is
         ``objective`` while any physics term has a positive weight.
@@ -697,7 +750,7 @@ class OperatorTrainer:
             names.add("objective")
         return any(
             _strip_validation_prefix(candidate) in names
-            for candidate in (metric, self.selection_metric)
+            for candidate in (metric, self.checkpoint_metric)
         )
 
     def evaluate_losses(self, data: Any, context: RunContext) -> dict[str, float]:

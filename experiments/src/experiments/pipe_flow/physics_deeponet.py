@@ -19,24 +19,26 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     LossTerm,
     OperatorTrainer,
+    OperatorExperiment,
     StreamingRegressionMetrics,
     parse_operator_args,
+    reader_split,
     run_operator,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
-from experiments.pipe_flow.common import MAX_EPOCHS, NUM_SAMPLES, PATHS
+from experiments.pipe_flow.common import PROBLEM
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
     Normalization,
     PhysicsPipeDataset,
+    PipeCases,
     fit_physics_normalization,
     load_physics_split,
-    physics_experiment_spec,
+    raw_split,
 )
 
 
 MODEL_IDS = {"data": "physics_deeponet_data", "physics": "physics_deeponet_physics"}
-SEED = 42
 PHYSICS_WEIGHT_RANGE = (1.0e-4, 1.0e-1)
 
 
@@ -210,7 +212,7 @@ def make_trainer(config, context, statistics):
         batch_adapter=adapt,forward_adapter=forward,validation_requires_grad=True,
         loss_terms=[LossTerm("data_loss",lambda p,t,b: torch.nn.functional.mse_loss(p,t)),
                     LossTerm("physics_loss",lambda p,t,b: b["physics_loss"],float(config.get("physics_weight",0)),physics=True)],
-        metric_adapter=lambda p,t,b: (physical(p),physical(t)),
+        metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="relative_l2",
         checkpoint_metadata={"normalizer": {name: getattr(statistics,name).cpu() for name in
                             ("branch_mean","branch_std","velocity_mean","velocity_std")},
                              "pde_name": "HagenPoiseuille", "branch_names": list(BRANCH_NAMES)})
@@ -240,30 +242,32 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=("data", "physics", "both"), default="both")
     args = parse_operator_args(
-        PATHS, tune_epochs=MAX_EPOCHS, samples=NUM_SAMPLES, parser=parser
+        PROBLEM, parser=parser
     )
 
     verify_exact_residual()
     statistics = fit_physics_normalization(load_physics_split(args.data_dir, "train", args.max_cases))
 
-    def dataset_factory(split: str):
-        data = PhysicsPipeDataset(
-            load_physics_split(args.data_dir, split, args.max_cases).normalized(statistics)
+    def dataset_factory(split: str, cache: bool):
+        return reader_split(
+            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda reader: PhysicsPipeDataset(PipeCases(reader), statistics),
+            cache=cache,
         )
-        return data, data
 
     variants = ("data", "physics") if args.variant == "both" else (args.variant,)
     for variant in variants:
         model_id = MODEL_IDS[variant]
-        run_operator(
-            args, PATHS, physics_experiment_spec(args, model_id), dataset_factory,
-            lambda config, run_context, selected=variant: make_trainer(
+        run_operator(args, PROBLEM, OperatorExperiment(
+            model_id=model_id,
+            open_split=dataset_factory,
+            make_trainer=lambda config, run_context, selected=variant: make_trainer(
                 dict(config, physics_weight=0.0) if selected == "data" else config, run_context, statistics
             ),
-            search_space(variant),
-            lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
-            seed=SEED,
-        )
+            search_space=search_space(variant),
+            evaluate=lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
+            tune_metric="best_valid_relative_l2",
+        ))
 
 
 if __name__ == "__main__":

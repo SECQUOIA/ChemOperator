@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import math
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient.common import (
     evaluate_rollout_run,
     fit_rollout_normalizer,
-    make_rollout_adapter,
+    open_rollout_split,
 )
 from experiments.pipe_flow_transient.rollout_fno import (
     RolloutFNO,
@@ -65,8 +66,7 @@ def test_search_space_replaces_deeponet_architecture_keys():
 
 def test_forward_maps_branch_features_to_next_profile(data_dir):
     normalizer = fit_rollout_normalizer(data_dir)
-    raw, data = make_rollout_adapter(data_dir, "train", normalizer, 8)
-    try:
+    with open_rollout_split(data_dir, "train", normalizer, 8) as data:
         sample = data[0]
         assert sample["branch"].shape == (15,)
         assert sample["x"].shape == sample["y"].shape == (8,)
@@ -77,15 +77,14 @@ def test_forward_maps_branch_features_to_next_profile(data_dir):
         prediction.square().mean().backward()
         with pytest.raises(ValueError, match="resolution"):
             model(batch["branch"][:, :-1], batch["x"])
-    finally:
-        raw.close()
 
 
 def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
     normalizer = fit_rollout_normalizer(data_dir)
-    train_raw, train = make_rollout_adapter(data_dir, "train", normalizer, 8)
-    valid_raw, valid = make_rollout_adapter(data_dir, "valid", normalizer, 8)
-    test_raw, test = make_rollout_adapter(data_dir, "test", normalizer, 8)
+    splits = ExitStack()
+    train = splits.enter_context(open_rollout_split(data_dir, "train", normalizer, 8))
+    valid = splits.enter_context(open_rollout_split(data_dir, "valid", normalizer, 8))
+    test = splits.enter_context(open_rollout_split(data_dir, "test", normalizer, 8))
     context = RunContext.create(
         tmp_path, problem="pipe_flow_transient", model="rollout_fno",
         run_id="smoke", seed=42,
@@ -108,6 +107,4 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
         assert "relative_l2" in evaluation.metrics
         assert evaluation.reconstructions["prediction"].shape == (1, 1, 8, 8)
     finally:
-        train_raw.close()
-        valid_raw.close()
-        test_raw.close()
+        splits.close()

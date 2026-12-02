@@ -2,48 +2,27 @@
 
 from __future__ import annotations
 
-from functools import partial
 import importlib
 import subprocess
 import sys
 
 import pytest
 
-from chem_operator.experiments import final_epochs, tuning_resources
+from chem_operator.experiments import final_epochs
 from experiments.paths import project_root
 
+# The resource flags as parsed: 1 CPU per trial, GPUs from the device, 1 trial, no time limit.
 DEFAULT_RESOURCES = {
-    "cpus_per_trial": 1, "gpus_per_trial": None, "max_concurrent_trials": 1, "time_budget_s": None,
+    "cpus_per_trial": 1, "gpus_per_trial": None, "concurrent_trials": 1, "time_budget": None,
 }
-
-
-@pytest.mark.parametrize("problem", ("cstr", "packed_bed_1d", "pfr", "pipe_flow"))
-def test_model_parsers_validate_before_resolving_cache(problem, monkeypatch, capsys) -> None:
-    common = importlib.import_module(f"experiments.{problem}.common")
-
-    def unexpected_cache_resolution(*args, **kwargs):
-        pytest.fail("Invalid workflow reached cache resolution")
-
-    monkeypatch.setattr(common, "resolve_data_cache", unexpected_cache_resolution)
-    monkeypatch.setattr(sys, "argv", ["model.py", "--no-tune", "--no-train"])
-    with pytest.raises(SystemExit) as error:
-        common.parse_args()
-    assert error.value.code == 2
-    stderr = capsys.readouterr().err
-    assert "At least one of tuning or training" in stderr
-    assert "Traceback" not in stderr
 
 
 @pytest.mark.parametrize("problem", ("cstr", "packed_bed_1d", "pfr", "pipe_flow"))
 def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path) -> None:
     common = importlib.import_module(f"experiments.{problem}.common")
-    factories = []
-    monkeypatch.setattr(common, "resolve_data_cache",
-                        lambda args, factory: factories.append(factory))
-
     monkeypatch.setattr(sys, "argv", ["model.py"])
     args = common.parse_args()
-    assert args.data_dir == common.PATHS.data
+    assert args.data_dir == common.PROBLEM.data_dir
     assert (args.epochs, args.max_cases) == (None, None)
     assert (args.tune_epochs, args.samples) == (common.MAX_EPOCHS, common.NUM_SAMPLES)
     assert args.plot_cases == 2
@@ -57,8 +36,8 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
     assert (args.data_dir, args.epochs, args.tune_epochs, args.samples, args.max_cases,
             args.plot_cases) == (tmp_path, 3, 2, 4, 5, 1)
     assert final_epochs(args) == 3
-    # The --data-cache estimate opens the splits under --data-dir.
-    assert isinstance(factories[-1], partial) and factories[-1].args == (tmp_path,)
+    # run_operator resolves --data-cache later, from the experiment's splits.
+    assert not hasattr(args, "cache_data")
 
 
 @pytest.mark.parametrize(
@@ -66,9 +45,9 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
 )
 def test_every_script_inherits_the_resource_defaults(problem, monkeypatch) -> None:
     common = importlib.import_module(f"experiments.{problem}.common")
-    monkeypatch.setattr(common, "resolve_data_cache", lambda args, factory: None)
     monkeypatch.setattr(sys, "argv", ["model.py"])
-    assert tuning_resources(common.parse_args()) == DEFAULT_RESOURCES
+    args = common.parse_args()
+    assert {name: getattr(args, name) for name in DEFAULT_RESOURCES} == DEFAULT_RESOURCES
 
 
 @pytest.mark.parametrize(

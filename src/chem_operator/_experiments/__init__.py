@@ -69,12 +69,16 @@ from .workflow import (
 
 from .operator_workflow import (
     parse_operator_args, final_epochs, operator_spec, operator_ray_runtime, run_operator, evaluate_fields,
-    unwrap_dataset,
+    unwrap_dataset, reader_split, CachedSplit,
 )
+from .problem import OperatorExperiment, OperatorProblem
 
 __all__ = [
+    "OperatorExperiment", "OperatorProblem",
     "parse_operator_args", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
     "unwrap_dataset",
+    "reader_split",
+    "CachedSplit",
     "ARTIFACT_SCHEMA_VERSION",
     "AggregateSeries",
     "ArtifactStore",

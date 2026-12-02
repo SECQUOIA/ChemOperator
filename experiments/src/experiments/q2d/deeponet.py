@@ -27,7 +27,7 @@ def search_space() -> dict[str, Any]:
 
 def main() -> None:
     args = parse_args(model_name="DeepONet", benchmark=False)
-    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir)
+    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, args.max_cases)
     run_deeponet(args, MODEL_ID, search_space(), normalizer, geometry, coordinates)
 
 
