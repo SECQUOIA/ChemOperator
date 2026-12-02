@@ -149,7 +149,10 @@ renders text by default; `--use-tex` requires an external LaTeX installation.
   errors. Pipe length is an input; checkpoints trained without it require
   retraining for the restored input dimensions.
 - **PFR heat:** reactor FNO, DeepONet, or POD-DeepONet predictions feed the wall
-  FNO. The POD basis is fitted on training reactor fields only.
+  FNO. Heat-transfer coefficients and wall geometry remain model inputs for
+  custom datasets. The POD basis is fitted on training reactor fields only.
+  Checkpoints trained with the reduced four-input reactor/one-condition wall
+  layout require retraining with the restored input dimensions.
 
 The following entry points accept `--variant {data,physics,both}` (default:
 `both`): `pipe_flow.fno`, `pipe_flow.physics_deeponet`,

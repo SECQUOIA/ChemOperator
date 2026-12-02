@@ -393,6 +393,50 @@ def test_simulated_solution_has_near_zero_physics_loss() -> None:
     assert physics_loss.item() < 1.0e-3
 
 
+@pytest.mark.parametrize(
+    ("parameter", "value"),
+    (
+        ("volumetric_heat_transfer", 6000.0),
+        ("wall_aspect_ratio_sq", 0.4),
+        ("interface_biot", 2.5),
+        ("inner_radius", 0.8),
+        ("outer_radius", 2.5),
+    ),
+)
+def test_coupled_inputs_distinguish_physical_parameters(tmp_path, parameter, value) -> None:
+    """Cases with different coupled solutions must retain their distinguishing input."""
+    from experiments.pfr_heat.common import PFR_INPUTS, WALL_CONDITIONS, open_split
+
+    simulator = PFRHeatSim()
+    records = [_small_case(simulator), _small_case(simulator, **{parameter: value})]
+    SimulationDatasetGenerator(simulator, tmp_path).save_split("train", records)
+    raw = raw_dataset(tmp_path, "train")
+    try:
+        pfr_normalizer, wall_normalizer, shape = fit_normalizers(raw)
+    finally:
+        raw.close()
+
+    for cache in (False, True):
+        with open_split(tmp_path, "train", pfr_normalizer, wall_normalizer, shape,
+                        cache=cache) as dataset:
+            baseline, changed = dataset[0], dataset[1]
+            assert not torch.equal(baseline["pfr_y"], changed["pfr_y"])
+            assert not torch.equal(baseline["pfr_x"], changed["pfr_x"])
+            assert not torch.equal(baseline["pfr_branch"], changed["pfr_branch"])
+            channel = PFR_INPUTS.index(parameter)
+            torch.testing.assert_close(
+                pfr_normalizer.denormalize(changed["pfr_x"][channel], parameter),
+                torch.full_like(changed["pfr_x"][channel], value),
+            )
+            if parameter != "volumetric_heat_transfer":
+                assert not torch.equal(baseline["wall_conditions"], changed["wall_conditions"])
+                channel = WALL_CONDITIONS.index(parameter)
+                torch.testing.assert_close(
+                    wall_normalizer.denormalize(changed["wall_conditions"][channel], parameter),
+                    torch.full_like(changed["wall_conditions"][channel], value),
+                )
+
+
 def test_coupled_fno_adapter_shapes_and_wall_gradient(tmp_path) -> None:
     """The wall consumes predicted gas temperature without target leakage."""
     simulator = PFRHeatSim()
@@ -405,10 +449,10 @@ def test_coupled_fno_adapter_shapes_and_wall_gradient(tmp_path) -> None:
             raw, pfr_normalizer, wall_normalizer, shape
         )
         sample = dataset[0]
-        assert sample["pfr_x"].shape == (4, 9)
-        assert sample["pfr_branch"].shape == (4,)
+        assert sample["pfr_x"].shape == (9, 9)
+        assert sample["pfr_branch"].shape == (9,)
         assert sample["pfr_y"].shape == (4, 9)
-        assert sample["wall_conditions"].shape == (1, 9, 7)
+        assert sample["wall_conditions"].shape == (5, 9, 7)
         assert sample["wall_y"].shape == (1, 9, 7)
         assert PFR_OUTPUTS == ("F_A", "F_B", "F_C", "T_gas")
         batch = {
