@@ -67,24 +67,24 @@ def problem(tmp_path: Path, *, ray_dir: Path | None = None, tune_epochs: int = 1
     )
 
 
-def evaluate(trained, data, context):
-    prediction = trained.predict(data, context).numpy()
-    reference = np.stack([data[index]["y"].numpy() for index in range(len(data))])
-    return EvaluationOutcome(
-        metrics={"relative_l2": float(np.linalg.norm(prediction - reference) / np.linalg.norm(reference))},
-        reconstructions={"case_ids": np.asarray((0,)), "reference": reference[:1],
-                         "prediction": prediction[:1]},
-        inference_seconds=0.1,
-    )
-
-
 def test_tuning_and_final_training_share_the_factory_with_stage_seed_and_epochs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A spy factory sees the context seed in every call, --tune-epochs in trials and 2x in final."""
     calls = tmp_path / "factory_calls.jsonl"
 
-    # Local classes, so Ray pickles them by value: workers cannot import this test module.
+    # Local classes and functions, so Ray pickles them by value: workers cannot import this
+    # test module.
+    def evaluate(trained, data, context):
+        prediction = trained.predict(data, context).numpy()
+        reference = np.stack([data[index]["y"].numpy() for index in range(len(data))])
+        return EvaluationOutcome(
+            metrics={"relative_l2": float(np.linalg.norm(prediction - reference) / np.linalg.norm(reference))},
+            reconstructions={"case_ids": np.asarray((0,)), "reference": reference[:1],
+                             "prediction": prediction[:1]},
+            inference_seconds=0.1,
+        )
+
     class TinyFields(Dataset):
         def __len__(self) -> int:
             return 4
