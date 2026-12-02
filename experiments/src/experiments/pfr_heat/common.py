@@ -13,21 +13,21 @@ from chem_operator.experiments import OperatorProblem, parse_operator_args, read
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 
-# Custom datasets may vary these even when the canonical generator holds them fixed.
 PFR_INPUTS = (
     "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",
-    "outer_temperature", "volumetric_heat_transfer", "wall_aspect_ratio_sq",
-    "interface_biot", "inner_radius", "outer_radius",
+    "outer_temperature",
 )
 PFR_OUTPUTS = ("F_A", "F_B", "F_C", "T_gas")
-WALL_CONDITIONS = (
-    "outer_temperature", "wall_aspect_ratio_sq", "interface_biot",
-    "inner_radius", "outer_radius",
-)
+WALL_CONDITIONS = ("outer_temperature",)
 WALL_GAS = "wall_T_gas"
 WALL_OUTPUTS = ("T_solid",)
 # Order matters: fno.physics_losses and InformerCache index these by position.
-PHYSICS_CONSTANTS = PFR_INPUTS + ("flow_scale", "temperature_scale")
+PHYSICS_CONSTANTS = (
+    "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",
+    "outer_temperature", "volumetric_heat_transfer", "wall_aspect_ratio_sq",
+    "interface_biot", "inner_radius", "outer_radius",
+    "flow_scale", "temperature_scale",
+)
 EXPECTED_PDES = {"reactor": "PlugFlowReactor", "solid": "CylindricalWall"}
 
 TUNE_SAMPLES = 15
