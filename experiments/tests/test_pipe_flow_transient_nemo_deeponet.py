@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import math
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -135,8 +136,7 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
 
 
 def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
-    args = SimpleNamespace(variant="both", data_dir=tmp_path, plot_cases=1, max_cases=None)
-    monkeypatch.setattr(script, "parse_cli_args", lambda: args)
+    monkeypatch.setattr(sys, "argv", [script.__file__, "--data-dir", str(tmp_path)])
     monkeypatch.setattr(script, "fit_normalizer", lambda *_args: object())
     factories = []
     monkeypatch.setattr(script, "rollout_split_factory",

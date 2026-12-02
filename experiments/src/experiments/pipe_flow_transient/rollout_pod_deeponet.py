@@ -10,8 +10,10 @@ import torch
 from chem_operator._models.deeponet import _PODOnlyDeepONet
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import normalizer_from_state_dict
+from chem_operator.experiments import parse_operator_args
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
+    PROBLEM,
     RolloutAdapter,
     RolloutDeepXDEGrid,
     RolloutTrainerBase,
@@ -83,7 +85,8 @@ def search_space(pod: PODTransform) -> dict[str, Any]:
 
 
 def main() -> None:
-    args, normalizer, n_radial = prepare_rollout_run()
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    normalizer, n_radial = prepare_rollout_run(args)
     pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, args.max_cases)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,

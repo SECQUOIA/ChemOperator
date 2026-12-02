@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 from typing import Any, Mapping
 
 import torch
@@ -16,6 +15,7 @@ from chem_operator.experiments import (
     OperatorTrainer,
     LossTerm,
     OperatorExperiment,
+    parse_operator_args,
     run_operator,
 )
 from experiments.pipe_flow_transient.common import (
@@ -30,7 +30,6 @@ from experiments.pipe_flow_transient.common import (
     fit_rollout_normalizer as fit_normalizer,
     fourier_times as _fourier_times,
     open_rollout_split,
-    parse_args,
     rollout_constants as _physics_constants,
     rollout_raw_dataset as raw_dataset,
     rollout_split_factory,
@@ -189,14 +188,8 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
     )
 
 
-def parse_cli_args():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--variant", choices=("both", "data", "physics"), default="both")
-    return parse_args(parser=parser)
-
-
 def main():
-    args = parse_cli_args()
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     normalizer = fit_normalizer(args.data_dir, args.max_cases)
     # One sample per case: the PDE name and first profile match the rollout
     # windows without reading every one-step pair.
@@ -212,14 +205,14 @@ def main():
     finally:
         raw.close()
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        run_operator(args, PROBLEM, OperatorExperiment(
+
+    def experiment(variant):
+        return OperatorExperiment(
             model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
-            make_trainer=lambda config, context, selected=variant: make_trainer(
+            make_trainer=lambda config, context: make_trainer(
                 config, context, normalizer, n_radial, pde_name=pde_name,
-                radial_spacing=radial_spacing, variant=selected,
+                radial_spacing=radial_spacing, variant=variant,
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer, data, context: evaluate_run(
@@ -228,7 +221,10 @@ def main():
             ),
             tune_metric="best_valid_relative_l2",
             protocol=ROLLOUT_PROTOCOL,
-        ))
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant))
 
 
 if __name__ == "__main__":

@@ -18,7 +18,6 @@ from chem_operator.datasets import (
 from experiments.paths import problem_paths
 from chem_operator.experiments import (
     OperatorProblem,
-    parse_operator_args,
     reader_split,
 )
 from chem_operator.models import (
@@ -75,10 +74,6 @@ PROBLEM = OperatorProblem(
     samples=NUM_SAMPLES,
     **problem_paths("packed_bed_1D"),
 )
-
-
-def parse_args(*, description: str | None = None) -> argparse.Namespace:
-    return parse_operator_args(PROBLEM, description=description or __doc__)
 
 
 def raw_dataset(

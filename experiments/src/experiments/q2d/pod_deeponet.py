@@ -9,10 +9,11 @@ import torch
 
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer
+from chem_operator.experiments import parse_operator_args
 from experiments.q2d.common import (
+    PROBLEM,
     deeponet_data,
     deeponet_search_space,
-    parse_args,
     prepare_deeponet_data,
     run_deeponet,
 )
@@ -46,7 +47,7 @@ def search_space(pod_components: int) -> dict[str, Any]:
 
 
 def main() -> None:
-    args = parse_args(model_name="POD-DeepONet", benchmark=False)
+    args = parse_operator_args(PROBLEM, description=__doc__)
     normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, args.max_cases)
     pod = prepare_pod(args.data_dir, normalizer, geometry, coordinates, args.max_cases)
     run_deeponet(

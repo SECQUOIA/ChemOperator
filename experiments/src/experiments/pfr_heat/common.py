@@ -9,7 +9,7 @@ from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import problem_paths
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import OperatorProblem, parse_operator_args, reader_split
+from chem_operator.experiments import OperatorProblem, reader_split
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 
@@ -269,7 +269,3 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
                           max_cases=args.max_cases, cache=cache)
 
     return factory
-
-
-def parse_args(parser=None):
-    return parse_operator_args(PROBLEM, parser=parser)

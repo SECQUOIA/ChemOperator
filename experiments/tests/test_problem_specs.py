@@ -155,15 +155,24 @@ def test_problem_fingerprints(problem: str, tmp_path: Path) -> None:
         }
 
 
-def parse_script_args(problem: str, script: str, module, monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["model.py", "--data-cache", "off"])
-    if hasattr(module, "parse_cli_args"):
-        return module.parse_cli_args()
-    if problem == "pipe_flow" and script in ("fno", "physics_deeponet"):
-        return parse_operator_args(common(problem).PROBLEM)  # what their main() calls
-    if problem == "q2d":
-        return common(problem).parse_args(model_name=script, benchmark=False)
-    return common(problem).parse_args()
+class Parsed(Exception):
+    """Stops a script's main() right after it has parsed its arguments."""
+
+
+def parse_script_args(module, monkeypatch):
+    """Run ``module.main()`` up to its parse; return the args and the parser call."""
+    calls = []
+
+    def parse(problem, **options):
+        calls.append((problem, dict(options)))
+        raise Parsed(parse_operator_args(problem, **options))
+
+    monkeypatch.setattr(module, "parse_operator_args", parse)
+    monkeypatch.setattr(sys, "argv", ["model.py"])
+    with pytest.raises(Parsed) as parsed:
+        module.main()
+    (problem, options), = calls
+    return parsed.value.args[0], problem, options
 
 
 @pytest.mark.parametrize("name", SCRIPTS)
@@ -174,7 +183,18 @@ def test_script_specs_and_parser_defaults(name: str, tmp_path: Path, monkeypatch
     ids = getattr(module, "MODEL_IDS", None)
     assert (tuple(ids.values()) if ids else (module.MODEL_ID,)) == model_ids
 
-    args = parse_script_args(problem, script, module, monkeypatch)
+    # Each script parses with its own problem and docstring, and only the
+    # data/physics scripts add --variant.
+    args, parsed_problem, options = parse_script_args(module, monkeypatch)
+    assert parsed_problem is common(problem).PROBLEM
+    if name == "q2d/fno":
+        assert options.pop("parser").description == module.__doc__
+        assert args.benchmark is True
+    else:
+        assert options.pop("description") == module.__doc__
+    assert options == ({"variants": True} if ids else {})
+    if ids:
+        assert args.variants == ("data", "physics")
     expected = PROBLEMS[problem]
     root = project_root()
     assert (args.data_dir, args.runs_root) == (root / expected["data_dir"], root / "artifacts" / "runs")
