@@ -126,8 +126,7 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
         records.append(record)
     SimulationDatasetGenerator(simulator, tmp_path).save_split("train", records)
 
-    raw, adapter = make_adapter(tmp_path, "train", fno_normalizer, None)
-    try:
+    with open_field_split(tmp_path, "train", fno_normalizer) as adapter:
         short, long = adapter[0], adapter[1]
         torch.testing.assert_close(short["t"], long["t"])
         torch.testing.assert_close(short["r"], long["r"])
@@ -144,18 +143,15 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
             torch.testing.assert_close(
                 physical_length, torch.full_like(physical_length, expected_length)
             )
-    finally:
-        raw.close()
 
     # The first rollout window has the same zero profile and time features;
     # its branch must still distinguish the forcing from each pipe length.
     from experiments.pipe_flow_transient.common import (
-        BRANCH_CONSTANT_NAMES, fit_rollout_normalizer, make_rollout_adapter,
+        BRANCH_CONSTANT_NAMES, fit_rollout_normalizer, open_rollout_split,
     )
 
     normalizer = fit_rollout_normalizer(tmp_path)
-    raw, adapter = make_rollout_adapter(tmp_path, "train", normalizer, 8)
-    try:
+    with open_rollout_split(tmp_path, "train", normalizer, 8) as adapter:
         short, long = adapter[0], adapter[7]
         torch.testing.assert_close(short["branch"][:8], long["branch"][:8])
         torch.testing.assert_close(short["branch"][-2:], long["branch"][-2:])
@@ -169,8 +165,6 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
             assert float(normalizer.denormalize(
                 sample["branch"][length_index], "length"
             )) == pytest.approx(expected_length)
-    finally:
-        raw.close()
 
 
 def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
