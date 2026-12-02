@@ -3,8 +3,8 @@
 The expected values were recorded from the scripts at commit 2487c37, when each
 problem still built its spec by hand. Fingerprints are checked on dummy split
 files with fixed bytes, so they do not depend on the real datasets. Every model
-script is also run on generated temporary fixtures, with run_operator replaced,
-to check the experiments it passes.
+script is also run on generated HDF5 splits, with run_operator replaced, to
+check the experiments it passes.
 """
 
 from __future__ import annotations
@@ -207,8 +207,8 @@ def test_scripts_pass_their_experiments_to_run_operator(name: str, monkeypatch, 
         monkeypatch.setattr(target, "run_operator",
                             lambda args, described, experiment, **options: passed.append((described, experiment)),
                             raising=False)
-    fixtures = operator_data_dir(problem)
-    monkeypatch.setattr(sys, "argv", ["model.py", "--data-dir", str(fixtures), "--max-cases", "2",
+    data_dir = operator_data_dir(problem)
+    monkeypatch.setattr(sys, "argv", ["model.py", "--data-dir", str(data_dir), "--max-cases", "2",
                                       "--device", "cpu"])
     module.main()
 

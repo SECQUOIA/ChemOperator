@@ -1,6 +1,6 @@
 """--max-cases selects physical cases at the reader, for training data, rollout windows and normalizers.
 
-Uses generated temporary fixtures, which hold three cases per split.
+Runs on generated HDF5 splits with three cases each.
 """
 
 from __future__ import annotations

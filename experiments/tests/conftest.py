@@ -74,8 +74,7 @@ def _records(problem, start):
 def operator_data_dir(tmp_path_factory):
     """Return a factory for deterministic, three-case splits created on demand.
 
-    All files live under pytest's temporary root; no downloaded or untracked
-    ``experiments/tests/data`` directory is needed. Reuse each problem's files
+    All files live under pytest's temporary root. Each problem's files are reused
     across the orchestration and max-cases tests in this session.
     """
     root = tmp_path_factory.mktemp("operator_data")
