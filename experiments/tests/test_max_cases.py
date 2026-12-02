@@ -1,11 +1,9 @@
 """--max-cases selects physical cases at the reader, for training data, rollout windows and normalizers.
 
-Uses the smoke fixtures, which hold three cases per split.
+Uses generated temporary fixtures, which hold three cases per split.
 """
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import pytest
 import torch
@@ -19,7 +17,6 @@ from experiments.pipe_flow import physics_data
 from experiments.pipe_flow_transient import common as transient
 from experiments.q2d import common as q2d
 
-DATA = Path(__file__).resolve().parent / "data"
 SELECTED = 2
 
 
@@ -49,8 +46,8 @@ def _differs(first, second) -> bool:
 # --------------------------------------------------------------------------- normalizers
 
 
-def test_q2d_normalizer_fits_the_selected_training_cases() -> None:
-    path = DATA / "q2d_cmr" / f"{q2d.PROBLEM_ID}_train.h5"
+def test_q2d_normalizer_fits_the_selected_training_cases(operator_data_dir) -> None:
+    path = operator_data_dir("q2d") / f"{q2d.PROBLEM_ID}_train.h5"
     normalizer, _, _ = q2d.fit_normalizer(path, SELECTED)
     full = q2d.raw_dataset(path)
     try:
@@ -64,8 +61,8 @@ def test_q2d_normalizer_fits_the_selected_training_cases() -> None:
     assert _differs(normalizer.state_dict(), everything.state_dict())
 
 
-def test_pfr_heat_normalizers_fit_the_selected_training_cases() -> None:
-    directory = DATA / "pfr_heat"
+def test_pfr_heat_normalizers_fit_the_selected_training_cases(operator_data_dir) -> None:
+    directory = operator_data_dir("pfr_heat")
     fitted = pfr_heat.fit_training_normalizers(directory, SELECTED)
     full = pfr_heat.raw_dataset(directory, "train")
     try:
@@ -80,8 +77,8 @@ def test_pfr_heat_normalizers_fit_the_selected_training_cases() -> None:
     assert fitted[2] == expected[2]
 
 
-def test_pipe_flow_transient_normalizers_fit_the_selected_trajectories() -> None:
-    directory = DATA / "pipe_flow_transient"
+def test_pipe_flow_transient_normalizers_fit_the_selected_trajectories(operator_data_dir) -> None:
+    directory = operator_data_dir("pipe_flow_transient")
     field = transient.fit_normalizer(directory, SELECTED)
     rollout = transient.fit_rollout_normalizer(directory, SELECTED)
     trajectories = transient.raw_dataset(directory, "train")
@@ -107,8 +104,8 @@ def test_pipe_flow_transient_normalizers_fit_the_selected_trajectories() -> None
 
 
 @pytest.mark.parametrize("cache", (False, True))
-def test_rollout_windows_come_from_the_selected_trajectories(cache) -> None:
-    directory = DATA / "pipe_flow_transient"
+def test_rollout_windows_come_from_the_selected_trajectories(cache, operator_data_dir) -> None:
+    directory = operator_data_dir("pipe_flow_transient")
     normalizer = transient.fit_rollout_normalizer(directory, SELECTED)
     trajectories = transient.rollout_raw_dataset(directory, "train", full_trajectory=True)
     try:
@@ -137,20 +134,21 @@ def test_rollout_windows_come_from_the_selected_trajectories(cache) -> None:
 # --------------------------------------------------------------------------- pipe_flow samples
 
 
-def _pipe_flow_split(wrap, *, cache: bool):
+def _pipe_flow_split(directory, wrap, *, cache: bool):
     return reader_split(
-        lambda: physics_data.raw_split(DATA / "pipe_flow", "train", max_cases=SELECTED, preload=cache),
+        lambda: physics_data.raw_split(directory, "train", max_cases=SELECTED, preload=cache),
         lambda reader: wrap(physics_data.PipeCases(reader)), cache=cache,
     )
 
 
 @pytest.mark.parametrize("cache", (False, True))
-def test_pipe_flow_physics_deeponet_samples_equal_the_in_memory_tensors(cache) -> None:
-    data = physics_data.load_physics_split(DATA / "pipe_flow", "train", SELECTED)
+def test_pipe_flow_physics_deeponet_samples_equal_the_in_memory_tensors(cache, operator_data_dir) -> None:
+    directory = operator_data_dir("pipe_flow")
+    data = physics_data.load_physics_split(directory, "train", SELECTED)
     statistics = physics_data.fit_physics_normalization(data)
     # The step 4 dataset served rows of these normalized tensors.
     old = data.normalized(statistics)
-    with _pipe_flow_split(lambda cases: physics_data.PhysicsPipeDataset(cases, statistics),
+    with _pipe_flow_split(directory, lambda cases: physics_data.PhysicsPipeDataset(cases, statistics),
                           cache=cache) as split:
         assert len(split) == len(old) == SELECTED
         for index in range(SELECTED):
@@ -163,11 +161,12 @@ def test_pipe_flow_physics_deeponet_samples_equal_the_in_memory_tensors(cache) -
 
 
 @pytest.mark.parametrize("cache", (False, True))
-def test_pipe_flow_fno_samples_equal_the_in_memory_tensors(cache) -> None:
-    data = physics_data.load_physics_split(DATA / "pipe_flow", "train", SELECTED)
+def test_pipe_flow_fno_samples_equal_the_in_memory_tensors(cache, operator_data_dir) -> None:
+    directory = operator_data_dir("pipe_flow")
+    data = physics_data.load_physics_split(directory, "train", SELECTED)
     statistics = physics_data.fit_physics_normalization(data)
     old = data.normalized(statistics)
-    with _pipe_flow_split(lambda cases: pipe_fno.PipeFNODataset(cases, statistics),
+    with _pipe_flow_split(directory, lambda cases: pipe_fno.PipeFNODataset(cases, statistics),
                           cache=cache) as split:
         for index in range(SELECTED):
             points = old.target.shape[1]

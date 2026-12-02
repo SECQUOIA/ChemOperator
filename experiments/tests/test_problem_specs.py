@@ -3,8 +3,8 @@
 The expected values were recorded from the scripts at commit 2487c37, when each
 problem still built its spec by hand. Fingerprints are checked on dummy split
 files with fixed bytes, so they do not depend on the real datasets. Every model
-script is also run on the test fixtures, with run_operator replaced, to check the
-experiments it passes.
+script is also run on generated temporary fixtures, with run_operator replaced,
+to check the experiments it passes.
 """
 
 from __future__ import annotations
@@ -96,8 +96,6 @@ SCRIPTS = {
     "q2d/tfno": (("tfno",), "operator-cartesian-v1"),
     "q2d/uno": (("uno",), "operator-cartesian-v1"),
 }
-
-FIXTURES = Path(__file__).resolve().parent / "data"
 
 # cstr fingerprints hash the raw-file fingerprint together with its log-time
 # resampling settings. Recorded for split files holding b"cstr-<split>".
@@ -201,7 +199,7 @@ def test_script_specs_and_parser_defaults(name: str, tmp_path: Path, monkeypatch
 
 
 @pytest.mark.parametrize("name", SCRIPTS)
-def test_scripts_pass_their_experiments_to_run_operator(name: str, monkeypatch) -> None:
+def test_scripts_pass_their_experiments_to_run_operator(name: str, monkeypatch, operator_data_dir) -> None:
     problem, script = name.split("/")
     module = importlib.import_module(f"experiments.{problem}.{script}")
     passed = []
@@ -209,7 +207,7 @@ def test_scripts_pass_their_experiments_to_run_operator(name: str, monkeypatch) 
         monkeypatch.setattr(target, "run_operator",
                             lambda args, described, experiment, **options: passed.append((described, experiment)),
                             raising=False)
-    fixtures = FIXTURES / Path(PROBLEMS[problem]["data_dir"]).name
+    fixtures = operator_data_dir(problem)
     monkeypatch.setattr(sys, "argv", ["model.py", "--data-dir", str(fixtures), "--max-cases", "2",
                                       "--device", "cpu"])
     module.main()
