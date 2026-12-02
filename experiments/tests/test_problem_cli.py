@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from chem_operator.experiments import final_epochs
+from chem_operator.experiments import final_epochs, parse_operator_args
 from experiments.paths import project_root
 
 # The resource flags as parsed: 1 CPU per trial, GPUs from the device, 1 trial, no time limit.
@@ -21,7 +21,7 @@ DEFAULT_RESOURCES = {
 def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path) -> None:
     common = importlib.import_module(f"experiments.{problem}.common")
     monkeypatch.setattr(sys, "argv", ["model.py"])
-    args = common.parse_args()
+    args = parse_operator_args(common.PROBLEM)
     assert args.data_dir == common.PROBLEM.data_dir
     assert (args.epochs, args.max_cases) == (None, None)
     assert (args.tune_epochs, args.samples) == (common.MAX_EPOCHS, common.NUM_SAMPLES)
@@ -32,7 +32,7 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
         "model.py", "--data-dir", str(tmp_path), "--epochs", "3", "--tune-epochs", "2",
         "--samples", "4", "--max-cases", "5", "--plot-cases", "1",
     ])
-    args = common.parse_args()
+    args = parse_operator_args(common.PROBLEM)
     assert (args.data_dir, args.epochs, args.tune_epochs, args.samples, args.max_cases,
             args.plot_cases) == (tmp_path, 3, 2, 4, 5, 1)
     assert final_epochs(args) == 3
@@ -46,7 +46,7 @@ def test_1d_parsers_use_the_standard_operator_cli(problem, monkeypatch, tmp_path
 def test_every_script_inherits_the_resource_defaults(problem, monkeypatch) -> None:
     common = importlib.import_module(f"experiments.{problem}.common")
     monkeypatch.setattr(sys, "argv", ["model.py"])
-    args = common.parse_args()
+    args = parse_operator_args(common.PROBLEM)
     assert {name: getattr(args, name) for name in DEFAULT_RESOURCES} == DEFAULT_RESOURCES
 
 

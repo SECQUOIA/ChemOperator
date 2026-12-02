@@ -18,8 +18,10 @@ from ray import tune
 from torch import nn
 
 from chem_operator.normalization import normalizer_from_state_dict
+from chem_operator.experiments import parse_operator_args
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
+    PROBLEM,
     RolloutTrainerBase,
     prepare_rollout_run,
     rollout_search_space,
@@ -91,7 +93,8 @@ def search_space() -> dict[str, Any]:
 
 
 def main() -> None:
-    args, normalizer, n_radial = prepare_rollout_run()
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    normalizer, n_radial = prepare_rollout_run(args)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: RolloutFNOTrainer(config, normalizer, n_radial),

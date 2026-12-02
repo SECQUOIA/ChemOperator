@@ -1,7 +1,6 @@
-"""Model definition, scientific losses, and canonical experiment entry point."""
+"""Tune and train data-only or physics-informed PhysicsNeMo FNOs for transient pipe-flow velocity fields."""
 
 from __future__ import annotations
-import argparse
 from typing import Any, Mapping
 from physicsnemo.models.fno import FNO
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
@@ -10,7 +9,7 @@ import torch
 from torch.nn import functional as torch_functional
 from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import OperatorTrainer, LossTerm
-from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields
+from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
@@ -29,7 +28,6 @@ from experiments.pipe_flow_transient.common import (
     adapter_radial_spacing,
     training_pde_name,
     PROBLEM_ID,
-    parse_args,
 )
 
 def model_from_config(
@@ -252,30 +250,20 @@ def physics_metrics(trainer, data, context):
     return {name: losses[name] for name in ("physics_loss", "constraint_loss")}
 
 
-def parse_cli_args():
-    """Parse the shared workflow arguments plus the loss variant."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--variant", choices=("both", "data", "physics"), default="both"
-    )
-    return parse_args(parser=parser)
-
-
 def main():
-    args = parse_cli_args()
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     normalizer = fit_normalizer(args.data_dir, args.max_cases)
     with open_field_split(args.data_dir, "train", normalizer, max_cases=args.max_cases) as data:
         pde_name, spacing = dataset_pde_name(data.dataset), adapter_radial_spacing(data)
     dataset_factory = field_split_factory(args, normalizer)
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        model_id = MODEL_IDS[variant]
-        run_operator(args, PROBLEM, OperatorExperiment(
-            model_id=model_id,
+
+    def experiment(variant):
+        return OperatorExperiment(
+            model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
-            make_trainer=lambda config, context, selected=variant: make_trainer(
+            make_trainer=lambda config, context: make_trainer(
                 config, context, normalizer, pde_name=pde_name,
-                radial_spacing=spacing, variant=selected
+                radial_spacing=spacing, variant=variant
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer, data, context: evaluate_fields(
@@ -284,7 +272,10 @@ def main():
                 extra_metrics=physics_metrics
             ),
             tune_metric="best_valid_relative_l2",
-        ))
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant))
 
 if __name__ == "__main__":
     main()

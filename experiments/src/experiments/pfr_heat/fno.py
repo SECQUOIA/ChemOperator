@@ -1,7 +1,6 @@
-"""Model definition, scientific losses, and canonical experiment entry point."""
+"""Coupled PhysicsNeMo FNO reactor and FNO wall experiment."""
 
 from __future__ import annotations
-import argparse
 from collections.abc import Sequence
 import time
 from physicsnemo.models.fno import FNO
@@ -13,7 +12,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, ModelConstants, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics
-from chem_operator.experiments import OperatorExperiment, run_operator
+from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
     PROBLEM,
@@ -41,7 +40,6 @@ from experiments.pfr_heat.common import (
     fit_training_normalizers,
     split_factory,
     PROBLEM_ID,
-    parse_args,
 )
 
 class CoupledFNO(nn.Module):
@@ -267,34 +265,27 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
         "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, elapsed)
 
 
-def parse_cli_args():
-    """Parse the shared workflow arguments plus the loss variant."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--variant", choices=("both", "data", "physics"), default="both"
-    )
-    return parse_args(parser=parser)
-
-
 def main():
-    args = parse_cli_args()
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
     dataset_factory = split_factory(args, pfr, wall, shape)
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        model_id = MODEL_IDS[variant]
-        run_operator(args, PROBLEM, OperatorExperiment(
-            model_id=model_id,
+
+    def experiment(variant):
+        return OperatorExperiment(
+            model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
-            make_trainer=lambda config,context,selected=variant: make_trainer(
-                config,context,pfr,wall,shape,variant=selected
+            make_trainer=lambda config,context: make_trainer(
+                config,context,pfr,wall,shape,variant=variant
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer,data,context: evaluate_run(
                 trainer,data,context,pfr,wall,args.plot_cases
             ),
             tune_metric="best_valid_relative_l2",
-        ))
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant))
 
 if __name__ == "__main__":
     main()

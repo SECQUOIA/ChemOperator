@@ -9,7 +9,6 @@ from experiments.pipe_flow.common import (
     PIN_MEMORY,
     PROBLEM,
     adapter,
-    parse_args,
     prepare_normalizer,
     raw_dataset,
     split_factory,
@@ -21,6 +20,7 @@ from chem_operator.experiments import (
     OperatorExperiment,
     deeponet_training_config,
     evaluate_deeponet,
+    parse_operator_args,
     run_operator,
 )
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
@@ -61,7 +61,7 @@ def prepare_pod(normalizer: ZScoreNormalizer, args: argparse.Namespace) -> PODTr
 
 
 def main() -> None:
-    args = parse_args()
+    args = parse_operator_args(PROBLEM, description=__doc__)
     normalizer = prepare_normalizer(args)
     pod = prepare_pod(normalizer, args)
 

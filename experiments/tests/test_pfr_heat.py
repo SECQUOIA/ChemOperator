@@ -129,27 +129,6 @@ def test_variant_search_spaces_zero_all_data_weights() -> None:
         )
 
 
-def test_pfr_heat_variant_clis_default_to_both(monkeypatch) -> None:
-    """Both PFR-heat entry points expose the same validated variant CLI."""
-    for module in (FNO_SCRIPT, HYBRID_SCRIPT, POD_SCRIPT):
-        monkeypatch.setattr(sys, "argv", [module.__file__])
-        assert module.parse_cli_args().variant == "both"
-        for variant in ("both", "data", "physics"):
-            monkeypatch.setattr(
-                sys,
-                "argv",
-                [module.__file__, "--variant", variant],
-            )
-            assert module.parse_cli_args().variant == variant
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            [module.__file__, "--variant", "invalid"],
-        )
-        with pytest.raises(SystemExit):
-            module.parse_cli_args()
-
-
 def test_data_trainers_force_zero_weights_and_skip_residuals(monkeypatch) -> None:
     """Explicit configs cannot enable residual work in data-only training."""
 
@@ -250,10 +229,7 @@ def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) ->
         lambda *args: SimpleNamespace(n_components=3),
     )
     for module, model_ids in expected.items():
-        args = SimpleNamespace(
-            variant="both", data_dir=tmp_path, plot_cases=2, max_cases=None
-        )
-        monkeypatch.setattr(module, "parse_cli_args", lambda: args)
+        monkeypatch.setattr(sys, "argv", [module.__file__, "--data-dir", str(tmp_path)])
         fitted = []
         monkeypatch.setattr(
             module,
