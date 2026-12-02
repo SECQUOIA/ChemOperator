@@ -69,7 +69,7 @@ All model entry points share these options:
 | `--runs-root PATH` | `artifacts/runs` | Select the parent directory for run artifacts. |
 | `--run-id ID` | UTC timestamp | Select the final run-directory component. |
 | `--device DEVICE` | `auto` | Select `auto`, `cpu`, `cuda`, or another PyTorch device. |
-| `--data-cache MODE` | `auto` | Keep dataset arrays in memory after their first read: `auto`, `on`, or `off`. |
+| `--data-cache MODE` | `auto` | Precompute and keep model-ready samples in CPU memory: `auto`, `on`, or `off`. |
 | `--num-workers N` | `0` | DataLoader worker processes per loader. Workers are only worth it for datasets too big to cache. More workers increases overhead and can very easily slow down training. |
 | `--plot-cases N` | `2` | Number of test reconstructions to store. |
 | `--train-config CONFIG` | `best` | Hyperparameters for final training: `best` (this run's `best_config.json`), `recent` (the newest tuned run of this model), a completed run directory, or a JSON file. |
@@ -79,9 +79,10 @@ All model entry points share these options:
 `--data-cache` and `--num-workers` change only speed and memory, not results.
 
 - **`--data-cache auto`** estimates the memory of every split a run opens and
-  caches when that fits in 25% of the RAM available at start-up. Scripts that
-  resample trajectories (CSTR, packed-bed FNO) cache the resampled samples and
-  never keep a second, raw copy. Each run prints the decision and records it
+  caches when that fits in 25% of the RAM available at start-up. Caching happens
+  after resampling, normalization, and model adaptation; the HDF5 reader closes
+  before the cached split is used. With caching off, samples are computed on
+  demand. Each run prints the decision and records it
   under `provenance.data_loading` in its manifest.
 - **`--num-workers`**: cached data is fastest with `0`, because each worker
   fills its own cache and batches must be copied between processes. Workers
@@ -96,7 +97,7 @@ All models also accept the following budget and resource options:
 | `--epochs N` | Override final-training epochs; otherwise twice `--tune-epochs`. |
 | `--tune-epochs N` | Set epochs per tuning trial. |
 | `--samples N` | Set the number of hyperparameter trials. |
-| `--max-cases N` | Limit the number of cases per split for a smoke test. |
+| `--max-cases N` | Select the first N physical cases per split before resampling or adaptation; rollout models retain all windows from those cases. |
 | `--cpus-per-trial N` | CPUs reserved per tuning trial (default: 1). |
 | `--gpus-per-trial N` | GPUs per trial (default: 1 for CUDA, otherwise 0); fractions allow sharing. |
 | `--concurrent-trials N` | Maximum concurrent tuning trials (default: 1), subject to available resources. |
@@ -107,6 +108,10 @@ On one GPU, whole-GPU trials queue; use `--gpus-per-trial 0.5` to allow two
 trials to share it. Concurrent trials can change Optuna's proposal order even
 with a fixed seed, and time budgets make completed trial counts machine-dependent.
 Automatic cache sizing accounts for both loader workers and concurrent trials.
+
+Models configure two validation metrics separately: `tune_metric` selects
+hyperparameters across trials, while the trainer's `checkpoint_metric` selects
+the saved epoch within a run. Test-set metrics are used only for final evaluation.
 
 At least one of tuning or training must remain enabled. When training with
 `--no-tune --train-config best`, use the same `--run-id` and `--runs-root` as a
