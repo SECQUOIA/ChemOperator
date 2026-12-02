@@ -29,12 +29,20 @@ from .data_loading import resolve_data_cache
 from chem_operator._models.deeponet import relative_l2_loss
 
 
-def parse_operator_args(problem: OperatorProblem, *, description=None, parser=None):
+VARIANTS = ("data", "physics")
+
+
+def parse_operator_args(problem: OperatorProblem, *, description=None, parser=None, variants=False):
     """Parse the standard operator CLI with the problem's defaults.
 
     ``--data-dir``, ``--runs-root``, ``--tune-epochs`` and ``--samples`` default to
     the problem's values. ``--epochs`` is an optional override of final-training
     epochs; read the resolved value with :func:`final_epochs`.
+
+    ``parser`` lets a script add its own flags first. ``variants=True`` adds
+    ``--variant {data,physics,both}`` (default ``both``) for a script that trains
+    a data-only and a physics-informed model, and sets ``args.variants`` to the
+    variants to run, in order: ``("data", "physics")`` for ``both``.
     """
     parser = parser or argparse.ArgumentParser(description=description)
     add_workflow_arguments(parser)
@@ -45,11 +53,17 @@ def parse_operator_args(problem: OperatorProblem, *, description=None, parser=No
     parser.add_argument("--tune-epochs", type=int, default=problem.tune_epochs)
     parser.add_argument("--samples", type=int, default=problem.samples)
     parser.add_argument("--max-cases", type=int, default=None)
+    if variants:
+        parser.add_argument("--variant", choices=(*VARIANTS, "both"), default="both",
+                            help="Train the data-only model, the physics-informed one, or both "
+                                 "(default: both, data first).")
     args = parse_workflow_args(parser)
     if (args.epochs is not None and args.epochs < 1) or min(args.tune_epochs, args.samples) < 1:
         parser.error("Epochs and samples must be positive.")
     if args.max_cases is not None and args.max_cases < 1:
         parser.error("--max-cases must be positive.")
+    if variants:
+        args.variants = VARIANTS if args.variant == "both" else (args.variant,)
     return args
 
 
