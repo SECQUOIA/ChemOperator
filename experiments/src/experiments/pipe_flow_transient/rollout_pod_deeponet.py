@@ -8,24 +8,22 @@ from typing import Any, Mapping
 import torch
 
 from chem_operator._models.deeponet import _PODOnlyDeepONet
-from chem_operator.models import PODTransform, fit_incremental_pod_dataset
+from chem_operator.models import PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.experiments import parse_operator_args
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     PROBLEM,
-    RolloutAdapter,
     RolloutDeepXDEGrid,
     RolloutTrainerBase,
+    fit_rollout_pod,
     prepare_rollout_run,
     rollout_architecture,
-    rollout_raw_dataset,
     rollout_search_space,
     run_rollout_experiment,
 )
 
 MODEL_ID = "rollout_pod_deeponet"
-POD_VARIANCE_THRESHOLD = 0.999
 
 
 class PODRolloutDeepXDE(RolloutDeepXDEGrid):
@@ -64,18 +62,6 @@ class PODRolloutDeepXDETrainer(RolloutTrainerBase):
         )
         trainer.load_checkpoint(path, context)
         return trainer
-
-
-def fit_rollout_pod(data_dir: Path, normalizer, n_radial: int,
-                    max_cases: int | None = None, *, preload: bool = False) -> PODTransform:
-    """Fit the POD basis on every one-step pair of the first ``max_cases`` training trajectories."""
-    raw = rollout_raw_dataset(data_dir, "train", preload=preload, max_cases=max_cases)
-    try:
-        return fit_incremental_pod_dataset(
-            RolloutAdapter(raw, normalizer, n_radial), variance_threshold=POD_VARIANCE_THRESHOLD
-        )
-    finally:
-        raw.close()
 
 
 def search_space(pod: PODTransform) -> dict[str, Any]:

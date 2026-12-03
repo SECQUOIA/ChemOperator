@@ -78,11 +78,11 @@ def test_rollout_windows_and_physics(data_dir):
 def test_data_mode_skips_training_physics(data_dir, monkeypatch):
     normalizer = script.fit_normalizer(data_dir)
     context = SimpleNamespace(device=torch.device("cpu"))
+    monkeypatch.setattr(script, "physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     trainer = script.make_trainer(config(), context, normalizer, 8,
                                   pde_name="TransientHagenPoiseuille",
                                   radial_spacing=1 / 7, variant="data")
     assert all(trainer.config[key] == 0.0 for key in script.PHYSICS_WEIGHT_KEYS)
-    monkeypatch.setattr(script, "physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.train()
     prediction = trainer.forward_adapter(model, (torch.zeros(1, 15), torch.linspace(0, 1, 8).unsqueeze(0)), {})
@@ -92,11 +92,11 @@ def test_data_mode_skips_training_physics(data_dir, monkeypatch):
 def test_tuning_validation_skips_physics(data_dir, monkeypatch):
     normalizer = script.fit_normalizer(data_dir)
     context = SimpleNamespace(device=torch.device("cpu"))
+    monkeypatch.setattr(script, "physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     trainer = script.make_trainer(config(), context, normalizer, 8,
                                   pde_name="TransientHagenPoiseuille",
                                   radial_spacing=1 / 7, variant="physics")
     assert [t.name for t in trainer.loss_terms if t.physics] == ["physics_loss", "constraint_loss"]
-    monkeypatch.setattr(script, "physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.eval()
     batch = {}

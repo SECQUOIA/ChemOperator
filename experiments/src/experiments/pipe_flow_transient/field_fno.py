@@ -11,20 +11,10 @@ from chem_operator.experiments import OperatorExperiment, run_operator, evaluate
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
-    MODEL_CONSTANT_NAMES,
-    PHYSICS_CONSTANT_NAMES,
-    INPUT_CHANNELS,
-    OUTPUT_CHANNELS,
-    PDE_REGISTRY,
     CONSTANT_NAMES,
-    PhysicsFNOAdapter,
     raw_dataset,
-    dataset_pde_name,
     field_split_factory,
     fit_normalizer,
-    adapter_radial_spacing,
-    training_pde_name,
-    PROBLEM_ID,
 )
 
 def model_from_config(

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 import numpy as np
 from physicsnemo.sym.eq.pde import PDE
+from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 import torch
 from ray import tune
 from torch import nn
@@ -15,6 +16,7 @@ from chem_operator.models import DeepONetTrainingConfig
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
+from chem_operator.models import PhysicsNeMoDeepONet, PhysicsNeMoPODDeepONet, PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
 from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, reader_split, run_operator
@@ -531,3 +533,419 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
         tune_metric="best_valid_relative_l2",
         protocol=ROLLOUT_PROTOCOL,
     ))
+
+
+# ---------------------------------------------------------------------------
+# PhysicsNeMo data/physics variants shared by the ``*_physics_*`` scripts.
+
+PHYSICS_WEIGHT_KEYS = ("physics_weight", "constraint_weight")
+
+
+def make_physics_informer(pde_name: str, radial_spacing: float,
+                          device: torch.device) -> PhysicsInformer:
+    """Construct a metadata-selected cylindrical momentum evaluator."""
+    try:
+        equation = PDE_REGISTRY[pde_name]()
+    except KeyError as exc:
+        raise ValueError(f"Unsupported PhysicsNeMo PDE {pde_name!r}.") from exc
+    return PhysicsInformer(
+        required_outputs=["momentum"],
+        equations=equation,
+        grad_method="meshless_finite_difference",
+        fd_dx=radial_spacing,
+        device=str(device),
+    )
+
+
+def _validate_batch_pde(batch: Mapping[str, Any], expected: str) -> None:
+    names = batch["physicsnemo_pde"]
+    if isinstance(names, str):
+        names = [names]
+    observed = {str(name) for name in names}
+    if observed != {expected}:
+        raise ValueError(
+            f"Batch PDE metadata {sorted(observed)} does not match {expected!r}."
+        )
+
+
+def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
+    prediction_normalized: torch.Tensor,
+    batch: Mapping[str, Any],
+    normalizer: ZScoreNormalizer,
+    informer: PhysicsInformer,
+    *,
+    pde_name: str,
+    radial_spacing: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return nondimensional PDE-residual and condition losses for whole fields.
+
+    ``TransientHagenPoiseuille`` uses ``x=r/R`` and
+    ``tau=nu*t/R**2``. PhysicsInformer computes the radial derivatives from
+    meshless centered stencils; the centered time derivative is supplied as
+    ``velocity__t`` because the PDE intentionally declares time as an external
+    derivative.
+    """
+    _validate_batch_pde(batch, pde_name)
+    if prediction_normalized.ndim != 4 or prediction_normalized.shape[1] != 1:
+        raise ValueError(
+            "Expected normalized velocity with shape (batch, 1, time, radius); "
+            f"received {tuple(prediction_normalized.shape)}."
+        )
+    if prediction_normalized.shape[-2] < 3 or prediction_normalized.shape[-1] < 3:
+        raise ValueError("Physics loss requires at least three points per axis.")
+
+    velocity = normalizer.denormalize(
+        prediction_normalized[:, 0], "velocity"
+    )
+    constants = batch["physics_constants"].to(
+        device=velocity.device,
+        dtype=velocity.dtype,
+    )
+    radius, length, viscosity, pressure_drop, density = constants.unbind(dim=1)
+    steady_max_velocity = pressure_drop * radius.square() / (
+        4.0 * viscosity * length
+    )
+    dimensionless_velocity = velocity / steady_max_velocity[:, None, None]
+
+    time_values = batch["t"].to(device=velocity.device, dtype=velocity.dtype)
+    radial_values = batch["r"].to(device=velocity.device, dtype=velocity.dtype)
+    kinematic_viscosity = viscosity / density
+    tau = kinematic_viscosity[:, None] * time_values / radius[:, None].square()
+    x = radial_values / radius[:, None]
+
+    radial_differences = x[:, 1:] - x[:, :-1]
+    expected_dx = torch.as_tensor(
+        radial_spacing,
+        device=velocity.device,
+        dtype=velocity.dtype,
+    )
+    if not torch.allclose(
+        radial_differences,
+        expected_dx.expand_as(radial_differences),
+        rtol=1.0e-4,
+        atol=1.0e-6,
+    ):
+        raise ValueError("Batch does not match the PhysicsInformer radial spacing.")
+    tau_step = tau[:, 2:] - tau[:, :-2]
+    if torch.any(tau_step <= 0.0):
+        raise ValueError("Dimensionless time coordinates must be increasing.")
+
+    velocity_t = (
+        dimensionless_velocity[:, 2:, 1:-1]
+        - dimensionless_velocity[:, :-2, 1:-1]
+    ) / tau_step[:, :, None]
+    center = dimensionless_velocity[:, 1:-1, 1:-1]
+    radial_coordinate = x[:, None, 1:-1].expand_as(center)
+    residual = informer.forward(
+        {
+            "velocity": center,
+            "velocity>>x::1": dimensionless_velocity[:, 1:-1, 2:],
+            "velocity>>x::-1": dimensionless_velocity[:, 1:-1, :-2],
+            "velocity__t": velocity_t,
+            "x": radial_coordinate,
+        }
+    )["momentum"]
+    physics_loss = residual.square().mean()
+
+    initial_loss = dimensionless_velocity[:, 0, :].square().mean()
+    wall_loss = dimensionless_velocity[:, :, -1].square().mean()
+    center_gradient = (
+        -3.0 * dimensionless_velocity[:, :, 0]
+        + 4.0 * dimensionless_velocity[:, :, 1]
+        - dimensionless_velocity[:, :, 2]
+    ) / (2.0 * expected_dx)
+    constraint_loss = (
+        initial_loss + wall_loss + center_gradient.square().mean()
+    ) / 3.0
+    return physics_loss, constraint_loss
+
+
+def rollout_physics_losses(prediction: torch.Tensor, batch: Mapping[str, Any],
+                           normalizer, informer: PhysicsInformer, *, pde_name: str,
+                           radial_spacing: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """Backward-time momentum residual and next-profile boundary conditions."""
+    names = batch["physicsnemo_pde"]
+    if isinstance(names, str):
+        names = [names]
+    if set(names) != {pde_name}:
+        raise ValueError("Batch PDE metadata does not match the configured equation.")
+    if prediction.ndim != 2 or prediction.shape[-1] < 3:
+        raise ValueError("Physics loss requires [batch, radius] with at least three nodes.")
+    constants = batch["constants"].to(device=prediction.device, dtype=prediction.dtype)
+    radius, length, viscosity, pressure_drop, _density = constants.unbind(dim=-1)
+    velocity_scale = pressure_drop * radius.square() / (4.0 * viscosity * length)
+    current = batch["current"].to(device=prediction.device, dtype=prediction.dtype) / velocity_scale[:, None]
+    following = normalizer.denormalize(prediction, "velocity") / velocity_scale[:, None]
+    _, dtau = fourier_times(batch["t_now"], batch["t_next"], constants)
+    if torch.any(dtau <= 0):
+        raise ValueError("Dimensionless time step must be positive.")
+    x = batch["x"].to(device=prediction.device, dtype=prediction.dtype)
+    dx = x[:, 1:] - x[:, :-1]
+    if not torch.allclose(dx, torch.full_like(dx, radial_spacing), rtol=1e-4, atol=1e-6):
+        raise ValueError("Batch radial spacing differs from the PhysicsInformer spacing.")
+    center = following[:, 1:-1]
+    residual = informer.forward({
+        "velocity": center,
+        "velocity>>x::1": following[:, 2:],
+        "velocity>>x::-1": following[:, :-2],
+        "velocity__t": (following[:, 1:-1] - current[:, 1:-1]) / dtau[:, None],
+        "x": x[:, 1:-1],
+    })["momentum"]
+    wall_loss = following[:, -1].square().mean()
+    center_gradient = (-3.0 * following[:, 0] + 4.0 * following[:, 1] - following[:, 2]) / (2.0 * radial_spacing)
+    return residual.square().mean(), (wall_loss + center_gradient.square().mean()) / 2.0
+
+
+def physics_search_space(space: dict[str, Any], variant: str) -> dict[str, Any]:
+    """Add the physics loss weights: fixed at 0 for ``data``, tuned for ``physics``."""
+    # Self-contained: paper/export_model_tables.py compiles this helper on its own.
+    if variant == "data":
+        space.update({key: 0.0 for key in PHYSICS_WEIGHT_KEYS})
+    elif variant == "physics":
+        space.update({key: tune.loguniform(1e-4, 1e-1) for key in PHYSICS_WEIGHT_KEYS})
+    else:
+        raise ValueError(f"Unknown variant {variant!r}.")
+    return space
+
+
+def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
+                    config: Mapping[str, Any], normalizer, *, losses, informer: PhysicsInformer,
+                    pde_name: str, radial_spacing: float, variant: str,
+                    checkpoint_metadata: Mapping[str, Any], batch_adapter=None) -> OperatorTrainer:
+    """Build the data/physics trainer shared by the PhysicsNeMo scripts.
+
+    ``losses(prediction, batch, normalizer, informer, pde_name=, radial_spacing=)``
+    returns the physics and constraint losses. The ``data`` variant zeroes both
+    weights and skips the residuals while training; validation still reports them.
+    """
+    config = dict(config)
+    if variant == "data":
+        config.update({key: 0.0 for key in PHYSICS_WEIGHT_KEYS})
+    elif variant != "physics":
+        raise ValueError(f"Unknown variant {variant!r}.")
+    active = any(float(config.get(key, 0.0)) > 0.0 for key in PHYSICS_WEIGHT_KEYS)
+
+    def forward(model, inputs, batch, *, compute_physics=True):
+        prediction = model(*inputs) if isinstance(inputs, tuple) else model(inputs)
+        if compute_physics and (active or not model.training):
+            batch["physics_loss"], batch["constraint_loss"] = losses(
+                prediction, batch, normalizer, informer,
+                pde_name=pde_name, radial_spacing=radial_spacing,
+            )
+        else:
+            zero = prediction.new_zeros(())
+            batch["physics_loss"], batch["constraint_loss"] = zero, zero
+        return prediction
+
+    options = {} if batch_adapter is None else {"batch_adapter": batch_adapter}
+    return OperatorTrainer(
+        build_model, config,
+        forward_adapter=forward,
+        loss_terms=[
+            LossTerm("data_loss", lambda p, t, b: F.mse_loss(p, t)),
+            LossTerm("physics_loss", lambda p, t, b: b["physics_loss"], float(config["physics_weight"]), physics=True),
+            LossTerm("constraint_loss", lambda p, t, b: b["constraint_loss"], float(config["constraint_weight"]), physics=True),
+        ],
+        metric_adapter=lambda p, t, b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
+        checkpoint_metric="relative_l2",
+        checkpoint_metadata=checkpoint_metadata,
+        **options,
+    )
+
+
+def physics_metrics(trainer, data, context):
+    """Report the physics and constraint losses of a field evaluation."""
+    losses = trainer.evaluate_losses(data, context)
+    return {name: losses[name] for name in ("physics_loss", "constraint_loss")}
+
+
+def rollout_physics_batch(batch, device, dtype):
+    """Move every tensor of a rollout batch; the physics losses need the metadata too."""
+    moved = {key: value.to(device=device, dtype=dtype) if isinstance(value, torch.Tensor) else value
+             for key, value in batch.items()}
+    return (moved["branch"], moved["x"]), moved["y"], moved
+
+
+def rollout_grid(args) -> tuple[str, int, float]:
+    """Return the training PDE, radial node count and uniform r/R spacing."""
+    # One sample per case: the PDE name and first profile match the rollout
+    # windows without reading every one-step pair.
+    raw = rollout_raw_dataset(args.data_dir, "train", full_trajectory=True, max_cases=args.max_cases)
+    try:
+        pde_name = dataset_pde_name(raw)
+        first = raw[0]
+        n_radial = first["input_fields"]["velocity"].shape[-1]
+        x = first["input_coordinates"]["r"] / first["constant_inputs"]["radius"]
+        if n_radial < 3 or not torch.allclose(x[1:] - x[:-1], (x[1] - x[0]).expand_as(x[1:]), rtol=1e-5, atol=1e-7):
+            raise ValueError("PhysicsNeMo rollout requires at least three uniformly spaced radial nodes.")
+        return pde_name, n_radial, float(x[1] - x[0])
+    finally:
+        raw.close()
+
+
+# ---------------------------------------------------------------------------
+# Network wrappers: rollout models map ``(branch, x)`` to the next profile,
+# field models map the broadcast constants ``x`` to the whole velocity field.
+
+POD_VARIANCE_THRESHOLD = 0.999
+# Current profile, branch constants, Fourier time and step, and r/R.
+ROLLOUT_FNO_CHANNELS = 1 + len(BRANCH_CONSTANT_NAMES) + 2 + 1
+ROLLOUT_BRANCH_FEATURES = len(BRANCH_CONSTANT_NAMES) + 2
+
+
+def _check_rollout_inputs(branch: torch.Tensor, x: torch.Tensor, n_radial: int) -> None:
+    if branch.ndim != 2 or x.ndim != 2 or branch.shape[0] != x.shape[0]:
+        raise ValueError("Expected branch [batch, features] and x [batch, radius].")
+    if x.shape[1] != n_radial or branch.shape[1] != n_radial + ROLLOUT_BRANCH_FEATURES:
+        raise ValueError("Rollout inputs differ from the model resolution.")
+
+
+def rollout_fno_channels(branch: torch.Tensor, x: torch.Tensor, n_radial: int) -> torch.Tensor:
+    """Spread the rollout branch features over the radial grid as FNO channels.
+
+    The scalars are broadcast across the grid and ``r/R`` is mapped to [-1, 1]
+    as a coordinate channel. Returns ``[batch, ROLLOUT_FNO_CHANNELS, radius]``.
+    """
+    _check_rollout_inputs(branch, x, n_radial)
+    profile = branch[:, :n_radial].unsqueeze(1)
+    scalars = branch[:, n_radial:].unsqueeze(-1).expand(-1, -1, n_radial)
+    coordinate = (2.0 * x - 1.0).unsqueeze(1)
+    return torch.cat((profile, scalars, coordinate), dim=1)
+
+
+class RolloutDeepONet(nn.Module):
+    """PhysicsNeMo DeepONet for one rollout step; the trunk sees r/R in [-1, 1]."""
+
+    def __init__(self, config: Mapping[str, Any], n_radial: int):
+        super().__init__()
+        self.n_radial = n_radial
+        self.deeponet = PhysicsNeMoDeepONet(
+            n_radial + ROLLOUT_BRANCH_FEATURES, 1,
+            latent_width=int(config["latent_width"]),
+            branch_width=int(config["branch_width"]),
+            trunk_width=int(config["trunk_width"]),
+            num_layers=int(config["depth"]),
+            activation=str(config["activation"]),
+        )
+
+    def forward(self, branch: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        _check_rollout_inputs(branch, x, self.n_radial)
+        return self.deeponet(branch, (2.0 * x - 1.0).unsqueeze(-1)).squeeze(1)
+
+
+class RolloutPODDeepONet(nn.Module):
+    """PhysicsNeMo POD-DeepONet for one rollout step on a fixed radial grid."""
+
+    def __init__(self, config: Mapping[str, Any], n_radial: int, pod: PODTransform):
+        super().__init__()
+        if pod.output_shape != (n_radial,):
+            raise ValueError("POD basis must represent one radial profile.")
+        self.n_radial = n_radial
+        self.deeponet = PhysicsNeMoPODDeepONet(
+            n_radial + ROLLOUT_BRANCH_FEATURES, pod,
+            branch_width=int(config["branch_width"]),
+            num_layers=int(config["depth"]),
+            activation=str(config["activation"]),
+        )
+
+    def forward(self, branch: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        _check_rollout_inputs(branch, x, self.n_radial)
+        return self.deeponet(branch)
+
+
+def field_trunk_grid(shape: tuple[int, int]) -> torch.Tensor:
+    """Return the ``(t/t_end, r/R)`` grid mapped to [-1, 1]², flattened to ``[nt*nr, 2]``.
+
+    Every generated case uses the same Fourier-number and r/R grids, so this is
+    the grid the field FNO's positional embedding describes.
+    """
+    n_time, n_radial = shape
+    time = torch.linspace(-1.0, 1.0, n_time)
+    radius = torch.linspace(-1.0, 1.0, n_radial)
+    return torch.stack(torch.meshgrid(time, radius, indexing="ij"), dim=-1).reshape(-1, 2)
+
+
+def _field_branch(x: torch.Tensor, shape: tuple[int, int]) -> torch.Tensor:
+    """Read the normalized constants that ``PhysicsFNOAdapter`` broadcasts over the grid."""
+    if x.ndim != 4 or x.shape[1] != len(MODEL_CONSTANT_NAMES) or tuple(x.shape[-2:]) != shape:
+        raise ValueError(
+            f"Expected inputs [batch, {len(MODEL_CONSTANT_NAMES)}, {shape[0]}, {shape[1]}]; "
+            f"got {tuple(x.shape)}."
+        )
+    return x[:, :, 0, 0]
+
+
+class FieldDeepONet(nn.Module):
+    """PhysicsNeMo DeepONet over the whole (t, r) field of one case."""
+
+    def __init__(self, config: Mapping[str, Any], shape: tuple[int, int]):
+        super().__init__()
+        self.shape = tuple(int(size) for size in shape)
+        self.deeponet = PhysicsNeMoDeepONet(
+            len(MODEL_CONSTANT_NAMES), 2,
+            latent_width=int(config["latent_width"]),
+            branch_width=int(config["branch_width"]),
+            trunk_width=int(config["trunk_width"]),
+            num_layers=int(config["depth"]),
+            activation=str(config["activation"]),
+        )
+        self.register_buffer("grid", field_trunk_grid(self.shape), persistent=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Map ``[batch, constants, nt, nr]`` inputs to ``[batch, 1, nt, nr]`` velocity."""
+        prediction = self.deeponet(_field_branch(x, self.shape), self.grid.to(x.dtype))
+        return prediction.reshape(x.shape[0], 1, *self.shape)
+
+
+class FieldPODDeepONet(nn.Module):
+    """PhysicsNeMo POD-DeepONet over the whole (t, r) field of one case."""
+
+    def __init__(self, config: Mapping[str, Any], pod: PODTransform):
+        super().__init__()
+        if len(pod.output_shape) != 3 or pod.output_shape[0] != 1:
+            raise ValueError(f"POD basis must represent [1, nt, nr] fields; got {pod.output_shape}.")
+        self.shape = tuple(pod.output_shape[1:])
+        self.deeponet = PhysicsNeMoPODDeepONet(
+            len(MODEL_CONSTANT_NAMES), pod,
+            branch_width=int(config["branch_width"]),
+            num_layers=int(config["depth"]),
+            activation=str(config["activation"]),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Map ``[batch, constants, nt, nr]`` inputs to ``[batch, 1, nt, nr]`` velocity."""
+        return self.deeponet(_field_branch(x, self.shape))
+
+
+def fit_rollout_pod(data_dir: Path, normalizer, n_radial: int,
+                    max_cases: int | None = None, *, preload: bool = False) -> PODTransform:
+    """Fit the POD basis on every one-step pair of the first ``max_cases`` training trajectories."""
+    raw = rollout_raw_dataset(data_dir, "train", preload=preload, max_cases=max_cases)
+    try:
+        return fit_incremental_pod_dataset(
+            RolloutAdapter(raw, normalizer, n_radial), variance_threshold=POD_VARIANCE_THRESHOLD
+        )
+    finally:
+        raw.close()
+
+
+class _FieldTargets(Dataset):
+    """Expose normalized velocity fields as POD fitting targets."""
+
+    def __init__(self, dataset):
+        self.dataset = dataset
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
+        return {"target": self.dataset[index]["y"]}
+
+
+def fit_field_pod(data_dir: Path, normalizer: ZScoreNormalizer,
+                  max_cases: int | None = None) -> PODTransform:
+    """Fit the POD basis on the normalized fields of the first ``max_cases`` training cases."""
+    with open_field_split(data_dir, "train", normalizer, max_cases=max_cases) as data:
+        return fit_incremental_pod_dataset(
+            _FieldTargets(data), variance_threshold=POD_VARIANCE_THRESHOLD
+        )
