@@ -13,6 +13,8 @@ from chem_operator._models.deeponet import (CheckpointCallback,
                                             relative_l2_loss)
 from chem_operator._models.deepxde import DeepONetAdapter, DeepXDEAdapter
 from chem_operator._models.fno import FNOAdapter
+from chem_operator._models.physicsnemo_deeponet import (PhysicsNeMoDeepONet,
+                                                        PhysicsNeMoPODDeepONet)
 from chem_operator._models.pod import (PODTransform, fit_incremental_pod,
                                        fit_incremental_pod_dataset)
 from chem_operator._models.statistics import (fit_fno_zscore_normalizer,
@@ -40,6 +42,8 @@ __all__ = [
     "ModelDataAdapter",
     "OperatorArrays",
     "PODTransform",
+    "PhysicsNeMoDeepONet",
+    "PhysicsNeMoPODDeepONet",
     "ReferenceSample",
     "deeponet_parameter_counts",
     "fit_incremental_pod",
