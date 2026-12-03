@@ -45,7 +45,7 @@ uv run pyreverse -o png -p ChemOperator src/chem_operator
 ## Python style
 
 - Group imports into standard library, third-party packages, `chem_operator`, and `experiments`. Use public imports such as `chem_operator.datasets` in examples and experiment scripts.
-- Put each argument or imported name on its own line once a call or import spans multiple lines. Use a trailing comma so individual entries are easy to edit.
+- Put each argument on its own line once a call spans multiple lines. Use a trailing comma so individual entries are easy to edit.
 - Use descriptive names where data changes form, such as `normalized_prediction` and `prediction_physical`. Keep established field names such as `T`, `P`, and `X` when they match the dataset and equations.
 - Document tensor axis order and units at the point where a function packs, reshapes, or rescales a field. For example, describe a tensor as `(batch, channels, axial_points)` and specify whether its temperatures are in kelvin or normalized.
 
