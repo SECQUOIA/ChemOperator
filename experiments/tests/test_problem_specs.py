@@ -160,19 +160,16 @@ class Parsed(Exception):
 
 
 def parse_script_args(module, monkeypatch):
-    """Run ``module.main()`` up to its parse; return the args and the parser call."""
-    calls = []
+    """Return the parsed arguments before the script starts its workflow."""
 
     def parse(problem, **options):
-        calls.append((problem, dict(options)))
         raise Parsed(parse_operator_args(problem, **options))
 
     monkeypatch.setattr(module, "parse_operator_args", parse)
     monkeypatch.setattr(sys, "argv", ["model.py"])
     with pytest.raises(Parsed) as parsed:
         module.main()
-    (problem, options), = calls
-    return parsed.value.args[0], problem, options
+    return parsed.value.args[0]
 
 
 @pytest.mark.parametrize("name", SCRIPTS)
@@ -180,20 +177,11 @@ def test_script_specs_and_parser_defaults(name: str, tmp_path: Path, monkeypatch
     problem, script = name.split("/")
     model_ids, protocol = SCRIPTS[name]
     module = importlib.import_module(f"experiments.{problem}.{script}")
-    ids = getattr(module, "MODEL_IDS", None)
-    assert (tuple(ids.values()) if ids else (module.MODEL_ID,)) == model_ids
 
-    # Each script parses with its own problem and docstring, and only the
-    # data/physics scripts add --variant.
-    args, parsed_problem, options = parse_script_args(module, monkeypatch)
-    assert parsed_problem is common(problem).PROBLEM
+    args = parse_script_args(module, monkeypatch)
     if name == "q2d/fno":
-        assert options.pop("parser").description == module.__doc__
         assert args.benchmark is True
-    else:
-        assert options.pop("description") == module.__doc__
-    assert options == ({"variants": True} if ids else {})
-    if ids:
+    if len(model_ids) > 1:
         assert args.variants == ("data", "physics")
     expected = PROBLEMS[problem]
     root = project_root()

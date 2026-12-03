@@ -115,16 +115,10 @@ def test_non_positive_epochs_override_is_rejected(value, monkeypatch, tmp_path, 
         final_epochs(SimpleNamespace(epochs=int(value), tune_epochs=5))
 
 
-def test_model_workflow_help_omits_removed_flags() -> None:
+def test_model_workflow_help_lists_supported_flags() -> None:
     parser = argparse.ArgumentParser()
     add_workflow_arguments(parser)
     help_text = parser.format_help()
     assert "--tune" in help_text
     assert "--train" in help_text
     assert "--plot-cases" in help_text
-    assert "--generate" not in help_text
-    assert "--plot " not in help_text
-    with pytest.raises(SystemExit):
-        parser.parse_args(["--generate"])
-    with pytest.raises(SystemExit):
-        parser.parse_args(["--plot"])

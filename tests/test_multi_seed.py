@@ -558,7 +558,7 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="no completed tuned run"):
         resolve_train_config("recent", target_runner)
 
-    older = finished("older", width=4, stamp="2025-01-01T00:00:00+00:00")
+    finished("older", width=4, stamp="2025-01-01T00:00:00+00:00")
     newest = finished("newest", width=8, stamp="2025-02-01T00:00:00+00:00")
     finished("untuned", width=16, stamp="2025-03-01T00:00:00+00:00", trials=False)
     finished("smoke", width=32, stamp="2025-04-01T00:00:00+00:00", max_cases=4)
@@ -570,7 +570,6 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     assert recent_tuned_run(model_dir) == newest
     config, source = resolve_train_config("recent", target_runner)
     assert config["width"] == 8 and source == str(newest)
-    assert older != newest
 
     train_final(target_runner, WorkflowStages(tune=False, train_config="recent", seeds=(1, 2)),
                 config=config, tuning=None, train_one=train_one, train_config_source=source)

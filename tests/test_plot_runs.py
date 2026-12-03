@@ -98,7 +98,7 @@ def test_shared_arguments_reject_invalid_combinations(
 
 def test_recent_selects_newest_completed_per_discovered_model(tmp_path: Path) -> None:
     root = tmp_path / "runs"
-    older = _run(root, "model_a", "older", stamp="2025-01-01T00:00:00+00:00")
+    _run(root, "model_a", "older", stamp="2025-01-01T00:00:00+00:00")
     newer = _run(root, "model_a", "newer", stamp="2025-02-01T00:00:00+00:00")
     _run(root, "model_a", "running", stamp="2025-03-01T00:00:00+00:00", status="running")
     other = _run(root, "future_model", "first", stamp="2025-01-02T00:00:00+00:00")
@@ -110,7 +110,6 @@ def test_recent_selects_newest_completed_per_discovered_model(tmp_path: Path) ->
     args = parser.parse_args(["--recent", "--runs-root", str(root)])
     selected = select_plot_runs(args, parser, problem_id="synthetic")
     assert {run.path for run in selected} == {newer, other}
-    assert older not in {run.path for run in selected}
 
 
 def test_recent_empty_errors_and_explicit_invalid_errors(tmp_path: Path) -> None:

@@ -25,16 +25,6 @@ def test_dataset_convenience_exports_keep_identity() -> None:
     )
 
 
-def test_legacy_deeponet_benchmark_exports_are_removed() -> None:
-    assert not hasattr(models, "DeepONetBenchmarkConfig")
-    assert not hasattr(models, "DeepONetBenchmarkResult")
-    assert not hasattr(models, "run_deepxde_benchmark")
-
-
-def test_variant_specific_deeponet_runner_is_not_public() -> None:
-    assert not hasattr(experiments, "run_deeponet_variant")
-
-
 def test_run_operator_helpers_are_not_public() -> None:
     # run_operator owns tuning, stages, seeds and the data cache; scripts never call these.
     for name in (

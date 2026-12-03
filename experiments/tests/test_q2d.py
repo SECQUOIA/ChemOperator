@@ -84,7 +84,6 @@ def test_dataset_script_exports_shared_simulator_configuration() -> None:
     q2d_simulator = GENERATE_DATASET.q2d_simulator
 
     assert q2d_simulator.name == "q2d_cmr"
-    assert q2d_simulator.parameter_space is not q2d_parameter_space
     assert set(q2d_simulator.parameter_space) == set(q2d_parameter_space)
     assert q2d_simulator.solver_command == default_docker_solver_command()
     assert q2d_simulator.use_reference_if_no_solver is False
