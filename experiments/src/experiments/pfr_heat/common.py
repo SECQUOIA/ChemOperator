@@ -21,7 +21,7 @@ PFR_OUTPUTS = ("F_A", "F_B", "F_C", "T_gas")
 WALL_CONDITIONS = ("outer_temperature",)
 WALL_GAS = "wall_T_gas"
 WALL_OUTPUTS = ("T_solid",)
-# Order matters: fno.physics_losses and InformerCache index these by position.
+# Stacked in this order as "physics_constants"; fno.physics_losses reads them by name.
 PHYSICS_CONSTANTS = (
     "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",
     "outer_temperature", "volumetric_heat_transfer", "wall_aspect_ratio_sq",

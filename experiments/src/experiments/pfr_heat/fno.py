@@ -1,7 +1,6 @@
 """Coupled PhysicsNeMo FNO reactor and FNO wall experiment."""
 
 from __future__ import annotations
-from collections.abc import Sequence
 import time
 from physicsnemo.models.fno import FNO
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
@@ -10,7 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
-from experiments.pfr_heat.dataset_generator import CylindricalWall, ModelConstants, PlugFlowReactor
+from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics
 from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
 import numpy as np
@@ -81,31 +80,62 @@ def model_from_config(config, pfr_normalizer, wall_normalizer, device):
 
 
 class InformerCache:
-    """Case-coefficient cache for finite-difference PhysicsInformers."""
+    """Meshless-finite-difference PhysicsInformers keyed by grid spacing.
+
+    The PDE coefficients are symbols supplied with each batch, so one grid
+    needs one reactor and one wall informer.
+    """
 
     def __init__(self, device: torch.device):
         self.device = device
         self.reactors = {}
         self.walls = {}
 
-    def reactor(self, c: Sequence[float], dz: float) -> PhysicsInformer:
-        key = (c[1], c[2], c[4], dz)
-        if key not in self.reactors:
-            self.reactors[key] = PhysicsInformer(
-                ["flow_a", "flow_b", "flow_c", "gas_energy"],
-                PlugFlowReactor(ModelConstants(), c[1], c[2], c[4]),
-                "finite_difference", fd_dx=dz, device=str(self.device),
+    def reactor(self, dz: float) -> PhysicsInformer:
+        if dz not in self.reactors:
+            self.reactors[dz] = PhysicsInformer(
+                ["flow_a", "flow_b", "flow_c", "gas_energy"], PlugFlowReactor(),
+                "meshless_finite_difference", fd_dx=dz, device=str(self.device),
             )
-        return self.reactors[key]
+        return self.reactors[dz]
 
-    def wall(self, c: Sequence[float], dz: float, dr: float) -> PhysicsInformer:
-        key = (c[5], c[6], dz, dr)
+    def wall(self, dz: float, dr: float) -> PhysicsInformer:
+        key = (dz, dr)
         if key not in self.walls:
             self.walls[key] = PhysicsInformer(
-                ["solid_heat"], CylindricalWall(c[5], c[6]),
-                "finite_difference", fd_dx=[dz, dr], device=str(self.device),
+                ["solid_heat"], CylindricalWall(),
+                "meshless_finite_difference", fd_dx=[dz, dr],
+                device=str(self.device),
             )
         return self.walls[key]
+
+
+def grid_spacing(coordinate, name):
+    """Return the uniform step of ``coordinate`` shared by every case in the batch."""
+    steps = coordinate[:, 1:] - coordinate[:, :-1]
+    if not torch.allclose(steps, steps[:1, :1].expand_as(steps), rtol=1e-4, atol=1e-7):
+        raise ValueError(f"Every case in a batch needs the same uniform {name} spacing.")
+    return float(steps[0, 0])
+
+
+def stencil(name, field, axes):
+    """Meshless PhysicsInformer inputs at the interior points 1..n-2.
+
+    ``axes`` maps each PDE coordinate (``"x"``, ``"y"``) to its tensor dim.
+    The neighbours are plain slices, so nothing wraps around the ends.
+    """
+    def interior(axis=None, shift=0):
+        out = field
+        for name_, dim in axes.items():
+            offset = shift if name_ == axis else 0
+            out = out.narrow(dim, 1 + offset, field.shape[dim] - 2)
+        return out
+
+    inputs = {name: interior()}
+    for axis in axes:
+        for shift in (1, -1):
+            inputs[f"{name}>>{axis}::{shift}"] = interior(axis, shift)
+    return inputs
 
 
 def physical_predictions(prediction, pfr_normalizer, wall_normalizer):
@@ -119,46 +149,62 @@ def physical_predictions(prediction, pfr_normalizer, wall_normalizer):
 
 
 def physics_losses(prediction, batch, pfr_normalizer, wall_normalizer, cache):
-    """Return species, gas-energy, wall-conduction, and BC losses."""
+    """Return species, gas-energy, wall-conduction, and BC losses.
+
+    The PDE residuals cover the interior points of every case in the batch
+    at once; the boundary terms use one-sided differences at the edges.
+    """
     flows, gas, solid = physical_predictions(
         prediction, pfr_normalizer, wall_normalizer
     )
     constants = batch["physics_constants"].to(flows.device, flows.dtype)
-    z, r = batch["z"].to(flows.device), batch["r"].to(flows.device)
-    totals = {name: flows.new_zeros(()) for name in ("species", "gas", "solid", "bc")}
-    for i in range(flows.shape[0]):
-        c = [float(v) for v in constants[i].detach().cpu()]
-        dz, dr = float(z[i, 1] - z[i, 0]), float(r[i, 1] - r[i, 0])
-        flow_scale, temperature_scale = c[-2:]
-        fi = flows[i:i + 1] / flow_scale
-        tg = gas[i:i + 1, None] / temperature_scale
-        ts = solid[i:i + 1, None] / temperature_scale
-        residuals = cache.reactor(c, dz).forward({
-            "f_a": fi[:, 0:1], "f_b": fi[:, 1:2], "f_c": fi[:, 2:3],
-            "t_gas": tg, "t_wall": ts[..., 0],
-        })
-        totals["species"] += torch.stack([
-            residuals[name][..., 2:-2].square().mean()
-            for name in ("flow_a", "flow_b", "flow_c")
-        ]).mean()
-        totals["gas"] += residuals["gas_energy"][..., 2:-2].square().mean()
-        radial = r[i][None, None, None, :].expand_as(ts)
-        wall_residual = cache.wall(c, dz, dr).forward(
-            {"t_solid": ts, "y": radial}
-        )["solid_heat"]
-        totals["solid"] += wall_residual[..., 2:-2, 2:-2].square().mean()
+    c = dict(zip(PHYSICS_CONSTANTS, constants.unbind(dim=1), strict=True))
+    z, r = batch["z"].to(flows.device), batch["r"].to(flows.device, flows.dtype)
+    dz, dr = grid_spacing(z, "z"), grid_spacing(r, "r")
+    flows = flows / c["flow_scale"][:, None, None]            # (batch, 3, z)
+    gas = gas / c["temperature_scale"][:, None]                # (batch, z)
+    solid = solid / c["temperature_scale"][:, None, None]      # (batch, z, r)
 
-        inlet = fi.new_tensor([c[0] / flow_scale, 0.0, 0.0])
-        inlet_flow = (fi[0, :, 0] - inlet).square().mean()
-        inlet_gas = (tg[0, 0, 0] - c[2] / temperature_scale).square()
-        outer = (ts[0, 0, :, -1] - c[3] / temperature_scale).square().mean()
-        radial_gradient = (-3 * ts[..., 0] + 4 * ts[..., 1] - ts[..., 2]) / (2 * dr)
-        interface = (radial_gradient - c[6] * (ts[..., 0] - tg)).square().mean()
-        flux_0 = (-3 * ts[..., 0, :] + 4 * ts[..., 1, :] - ts[..., 2, :]) / (2 * dz)
-        flux_1 = (3 * ts[..., -1, :] - 4 * ts[..., -2, :] + ts[..., -3, :]) / (2 * dz)
-        axial = 0.5 * (flux_0.square().mean() + flux_1.square().mean())
-        totals["bc"] += torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean()
-    return {name: value / flows.shape[0] for name, value in totals.items()}
+    reactor_inputs = {"t_wall": solid[:, 1:-1, 0]}
+    for name, field in (
+        ("f_a", flows[:, 0]), ("f_b", flows[:, 1]), ("f_c", flows[:, 2]), ("t_gas", gas),
+    ):
+        reactor_inputs.update(stencil(name, field, {"x": 1}))
+    for name in ("inlet_concentration_a", "inlet_temperature", "volumetric_heat_transfer"):
+        reactor_inputs[name] = c[name][:, None]
+    residuals = cache.reactor(dz).forward(reactor_inputs)
+
+    wall_inputs = stencil("t_solid", solid, {"x": 1, "y": 2})
+    wall_inputs["y"] = r[:, None, 1:-1].expand_as(wall_inputs["t_solid"])
+    wall_inputs["wall_aspect_ratio_sq"] = c["wall_aspect_ratio_sq"][:, None, None]
+    wall_residual = cache.wall(dz, dr).forward(wall_inputs)["solid_heat"]
+
+    inlet_flows = torch.stack((
+        c["inlet_flow_a"] / c["flow_scale"],
+        torch.zeros_like(c["flow_scale"]),
+        torch.zeros_like(c["flow_scale"]),
+    ), dim=1)
+    inlet_flow = (flows[:, :, 0] - inlet_flows).square().mean()
+    inlet_gas = (gas[:, 0] - c["inlet_temperature"] / c["temperature_scale"]).square().mean()
+    outer = (
+        solid[:, :, -1] - (c["outer_temperature"] / c["temperature_scale"])[:, None]
+    ).square().mean()
+    radial_gradient = (-3 * solid[..., 0] + 4 * solid[..., 1] - solid[..., 2]) / (2 * dr)
+    interface = (
+        radial_gradient - c["interface_biot"][:, None] * (solid[..., 0] - gas)
+    ).square().mean()
+    flux_0 = (-3 * solid[:, 0] + 4 * solid[:, 1] - solid[:, 2]) / (2 * dz)
+    flux_1 = (3 * solid[:, -1] - 4 * solid[:, -2] + solid[:, -3]) / (2 * dz)
+    axial = 0.5 * (flux_0.square().mean() + flux_1.square().mean())
+    return {
+        "species": torch.stack([
+            residuals[name].square().mean()
+            for name in ("flow_a", "flow_b", "flow_c")
+        ]).mean(),
+        "gas": residuals["gas_energy"].square().mean(),
+        "solid": wall_residual.square().mean(),
+        "bc": torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean(),
+    }
 
 
 def supervised_loss(prediction, batch):

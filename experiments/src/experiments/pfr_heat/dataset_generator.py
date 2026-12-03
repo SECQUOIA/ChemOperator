@@ -40,15 +40,13 @@ class ModelConstants:
 
 
 class PlugFlowReactor(PDE):
-    """PhysicsNeMo molar-flow and gas-energy equations along ``z``."""
+    """PhysicsNeMo molar-flow and gas-energy equations along ``z``.
 
-    def __init__(
-        self,
-        constants: ModelConstants,
-        inlet_concentration_a: float,
-        inlet_temperature: float,
-        volumetric_heat_transfer: float,
-    ) -> None:
+    The case inputs are symbols named as in ``PHYSICS_CONSTANTS``, so one
+    instance serves every case; pass them to ``PhysicsInformer.forward``.
+    """
+
+    def __init__(self, constants: ModelConstants = ModelConstants()) -> None:
         self.dim = 1
         z = Symbol("x")
         f_a = Function("f_a")(z)  # pylint: disable=not-callable
@@ -56,13 +54,16 @@ class PlugFlowReactor(PDE):
         f_c = Function("f_c")(z)  # pylint: disable=not-callable
         t_gas = Function("t_gas")(z)  # pylint: disable=not-callable
         t_wall = Function("t_wall")(z)  # pylint: disable=not-callable
+        inlet_concentration_a = Symbol("inlet_concentration_a")
+        inlet_temperature = Symbol("inlet_temperature")
+        volumetric_heat_transfer = Symbol("volumetric_heat_transfer")
 
         total_flow = f_a + f_b + f_c
         c_a = (
-            Number(inlet_concentration_a / constants.concentration_scale)
+            inlet_concentration_a / Number(constants.concentration_scale)
             * f_a
             / total_flow
-            * Number(inlet_temperature / constants.temperature_scale)
+            * inlet_temperature / Number(constants.temperature_scale)
             / t_gas
         )
         inverse_temperature = (
@@ -99,9 +100,8 @@ class PlugFlowReactor(PDE):
                 (f_a, f_b, f_c), constants.heat_capacities, strict=True
             )
         )
-        wall_heat = Number(
-            volumetric_heat_transfer
-            * constants.volume_scale
+        wall_heat = volumetric_heat_transfer * Number(
+            constants.volume_scale
             / (constants.flow_scale * constants.heat_capacity_scale)
         ) * (t_wall - t_gas)
         reaction_heat = sum(
@@ -132,22 +132,28 @@ class PlugFlowReactor(PDE):
 
 
 class CylindricalWall(PDE):
-    """PhysicsNeMo solid conduction and gas/solid interface equations."""
+    """PhysicsNeMo solid conduction and gas/solid interface equations.
 
-    def __init__(self, wall_aspect_ratio_sq: float, interface_biot: float) -> None:
+    ``wall_aspect_ratio_sq`` and ``interface_biot`` are symbols supplied per
+    case, like the reactor's case inputs.
+    """
+
+    def __init__(self) -> None:
         self.dim = 2
         z, r = Symbol("x"), Symbol("y")
         t_solid = Function("t_solid")(z, r)  # pylint: disable=not-callable
         t_gas = Function("t_gas")(z, r)  # pylint: disable=not-callable
+        wall_aspect_ratio_sq = Symbol("wall_aspect_ratio_sq")
+        interface_biot = Symbol("interface_biot")
         self.equations = {
             "solid_heat": (
-                Number(wall_aspect_ratio_sq) * t_solid.diff(z, 2)
+                wall_aspect_ratio_sq * t_solid.diff(z, 2)
                 + t_solid.diff(r, 2)
                 + t_solid.diff(r) / r
             ),
             "interface": (
                 t_solid.diff(r)
-                - Number(interface_biot) * (t_solid - t_gas)
+                - interface_biot * (t_solid - t_gas)
             ),
             "axial_flux": t_solid.diff(z),
         }
