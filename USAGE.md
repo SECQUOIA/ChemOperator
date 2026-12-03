@@ -30,7 +30,7 @@ for its case count and parameter ranges before running it.
 | [pfr](experiments/src/experiments/pfr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `pfr_chain` |
 | [packed_bed_1d](experiments/src/experiments/packed_bed_1d/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `packed_bed_1d` |
 | [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet` | `pipe_flow` |
-| [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_physics_fno`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_physics_deeponet` | `pipe_flow_transient` |
+| [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_physics_fno`, `field_physics_deeponet`, `field_physics_pod_deeponet`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_physics_deeponet`, `rollout_physics_pod_deeponet`, `rollout_physics_fno` | `pipe_flow_transient` |
 | [pfr_heat](experiments/src/experiments/pfr_heat/generate_dataset.py) | `fno`, `deeponet_fno`, `pod_deeponet_fno` | `pfr_heat` |
 | [q2d](experiments/src/experiments/q2d/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
 
@@ -153,7 +153,7 @@ renders text by default; `--use-tex` requires an external LaTeX installation.
 
 The following entry points accept `--variant {data,physics,both}` (default:
 `both`): `pipe_flow.fno`, `pipe_flow.physics_deeponet`,
-`pipe_flow_transient.field_physics_fno`, `pipe_flow_transient.rollout_physics_deeponet`,
+the six `pipe_flow_transient` `field_physics_*` and `rollout_physics_*` scripts,
 and all three PFR-heat models. `physics` combines supervised data and physics
 losses; `both` runs separate searches with `_data` and `_physics` model IDs.
 

@@ -465,6 +465,17 @@ broadcast to a different grid resolution. Only configure a solution field as
 an input when it is available at inference time; otherwise it leaks target
 information.
 
+## PhysicsNeMo DeepONets
+
+PhysicsNeMo has no DeepONet class, so `chem_operator.models` provides two built
+from its `FullyConnected` MLP. PhysicsNeMo is imported only when one is
+constructed.
+
+| Network | Forward |
+| --- | --- |
+| `PhysicsNeMoDeepONet(branch_features, trunk_features, latent_width=, branch_width=, trunk_width=, num_layers=, activation=, num_outputs=1)` | `(branch [B, F], trunk [P, d] or [B, P, d]) -> [B, num_outputs, P]`; a shared trunk is evaluated once per batch |
+| `PhysicsNeMoPODDeepONet(branch_features, pod, branch_width=, num_layers=, activation=)` | `branch [B, F] -> [B, *pod.output_shape]`; the branch predicts coefficients of a fixed `PODTransform` basis |
+
 ## Included experiments
 
 The `experiments` package contains research simulators and model entry points.
@@ -498,6 +509,8 @@ such as `Tuner`, `build_tuning_config`, and `resolve_data_cache` are internal to
 | [`experiments.pipe_flow.physics_deeponet`](experiments/src/experiments/pipe_flow/physics_deeponet.py) | PhysicsNeMo DeepONet data/physics-loss study |
 | [`experiments.pipe_flow_transient.field_fno`](experiments/src/experiments/pipe_flow_transient/field_fno.py) | Neuraloperator FNO tuning, training, evaluation, checkpointing, and plots |
 | [`experiments.pipe_flow_transient.field_physics_fno`](experiments/src/experiments/pipe_flow_transient/field_physics_fno.py) | PhysicsNeMo transient pipe-flow FNO workflow |
+| [`experiments.pipe_flow_transient.field_physics_deeponet`](experiments/src/experiments/pipe_flow_transient/field_physics_deeponet.py) | PhysicsNeMo DeepONet for whole transient pipe-flow velocity fields |
+| [`experiments.pipe_flow_transient.field_physics_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/field_physics_pod_deeponet.py) | PhysicsNeMo POD-DeepONet for whole transient pipe-flow velocity fields |
 | [`experiments.pfr_heat.fno`](experiments/src/experiments/pfr_heat/fno.py) | Coupled PhysicsNeMo reactor/wall FNO workflow |
 | [`experiments.pfr_heat.deeponet_fno`](experiments/src/experiments/pfr_heat/deeponet_fno.py) | Coupled PhysicsNeMo-MLP reactor DeepONet and wall FNO workflow |
 | [`experiments.pfr_heat.pod_deeponet_fno`](experiments/src/experiments/pfr_heat/pod_deeponet_fno.py) | Coupled reactor POD-DeepONet (training-only joint basis) and wall FNO workflow |
@@ -505,6 +518,8 @@ such as `Tuner`, `build_tuning_config`, and `resolve_data_cache` are internal to
 | [`experiments.pipe_flow_transient.rollout_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_pod_deeponet.py) | DeepXDE POD-DeepONet for one-step velocity prediction and recursive rollout |
 | [`experiments.pipe_flow_transient.rollout_fno`](experiments/src/experiments/pipe_flow_transient/rollout_fno.py) | Neuraloperator 1D FNO for one-step velocity prediction and recursive rollout |
 | [`experiments.pipe_flow_transient.rollout_physics_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_physics_deeponet.py) | PhysicsNeMo DeepONet for one-step velocity prediction and recursive rollout |
+| [`experiments.pipe_flow_transient.rollout_physics_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_physics_pod_deeponet.py) | PhysicsNeMo POD-DeepONet for one-step velocity prediction and recursive rollout |
+| [`experiments.pipe_flow_transient.rollout_physics_fno`](experiments/src/experiments/pipe_flow_transient/rollout_physics_fno.py) | PhysicsNeMo 1D FNO for one-step velocity prediction and recursive rollout |
 | [`experiments.q2d.generate_dataset`](experiments/src/experiments/q2d/generate_dataset.py) | Quasi-2D CMR base datasets, mesh-resolution sweeps, and tolerance sweeps |
 | [`experiments.q2d.validate_solver`](experiments/src/experiments/q2d/validate_solver.py) | Bundled-reference and Docker-backed Q2D validation plots |
 | [`experiments.q2d.fno`](experiments/src/experiments/q2d/fno.py) | Quasi-2D FNO training, superresolution, and break-even analysis |

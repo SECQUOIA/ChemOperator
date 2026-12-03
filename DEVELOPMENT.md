@@ -27,6 +27,14 @@ Tests cover the analytical solutions, HDF5 round trips, Cantera tutorial
 comparisons, non-isothermal reactor behavior, PhysicsNeMo residuals, FNO
 normalization across resolutions, and a CPU FNO training smoke test.
 
+Small test runs:
+```
+ uv run python experiments/src/experiments/<problem>/<script>.py \
+   --data-dir datasets/<problem> \
+   --max-cases 4 --tune-epochs 1 --samples 1 --epochs 1 \
+   --runs-root <scratchpad>/runs
+```
+
 ## Static analysis
 
 ```bash

@@ -151,6 +151,11 @@ class CylindricalWall(PDE):
                 + t_solid.diff(r, 2)
                 + t_solid.diff(r) / r
             ),
+            # The two boundary equations below document the BCs but are not
+            # evaluated in training: the meshless finite-difference informer
+            # uses central stencils, which need a point outside the grid at
+            # r = R_i and z = 0, 1. pfr_heat/fno.py writes them out with
+            # one-sided stencils instead (physics_losses, "bc" term).
             "interface": (
                 t_solid.diff(r)
                 - interface_biot * (t_solid - t_gas)
