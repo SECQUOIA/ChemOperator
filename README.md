@@ -468,9 +468,10 @@ information.
 ## Included experiments
 
 The `experiments` package contains research simulators and model entry points.
-Run them as installed modules, for example
-`uv run python -m experiments.pipe_flow.deeponet --help`. Model scripts share
-the budget and resource options documented in [Model Usage](USAGE.md).
+Run them from the repository root, for example
+`uv run python experiments/src/experiments/pipe_flow/deeponet.py --help`.
+Model scripts share the budget and resource options documented in
+[Model Usage](USAGE.md).
 Direct and POD-DeepONets have separate entry points and write canonical run directories.
 
 New model entry points use `OperatorProblem`, `OperatorExperiment`,
@@ -593,7 +594,7 @@ Generate the canonical Q2D train/validation/test splits, matched resolution
 sweeps, and paired tolerance sweeps with the FNO simulator configuration:
 
 ```bash
-uv run python -m experiments.q2d.generate_dataset
+uv run python experiments/src/experiments/q2d/generate_dataset.py
 ```
 
 Use `--suite base`, `--suite resolution`, or `--suite tolerance` to generate
@@ -604,8 +605,8 @@ tutorial outputs can be checked without Docker; pass `--radial-grid` to run
 the Docker-backed validation cases instead:
 
 ```bash
-uv run python -m experiments.q2d.validate_solver
-uv run python -m experiments.q2d.validate_solver --radial-grid --lumen-points 3
+uv run python experiments/src/experiments/q2d/validate_solver.py
+uv run python experiments/src/experiments/q2d/validate_solver.py --radial-grid --lumen-points 3
 ```
 
 Alternatively, set `CHEM_OPERATOR_Q2D_SOLVER_COMMAND`. The command may contain

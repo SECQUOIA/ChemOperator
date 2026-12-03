@@ -5,7 +5,7 @@ editable `experiments` workspace package; `uv run` selects that environment.
 
 ```bash
 uv sync
-uv run python -m experiments.pfr.deeponet --help
+uv run python experiments/src/experiments/pfr/deeponet.py --help
 ```
 
 For library APIs and model architecture details, see the [README](README.md).
@@ -16,9 +16,9 @@ Each problem uses the same command pattern. Replace `<problem>` and `<model>`
 with entries from the table below:
 
 ```bash
-uv run python -m experiments.<problem>.generate_dataset
-uv run python -m experiments.<problem>.<model> [options]
-uv run python -m experiments.<problem>.plot --recent
+uv run python experiments/src/experiments/<problem>/generate_dataset.py
+uv run python experiments/src/experiments/<problem>/<model>.py [options]
+uv run python experiments/src/experiments/<problem>/plot.py --recent
 ```
 
 Dataset generators overwrite their existing splits. Check the linked generator
@@ -82,12 +82,12 @@ test metrics affect neither selection.
 
 ```bash
 # Small CPU smoke run (generate the dataset first).
-uv run python -m experiments.pipe_flow_transient.field_fno \
+uv run python experiments/src/experiments/pipe_flow_transient/field_fno.py \
   --device cpu --max-cases 8 --samples 1 --tune-epochs 1 --epochs 1 --plot-cases 1
 
 # Tune now, train later using the same run ID and runs root.
-uv run python -m experiments.pfr.deeponet --run-id pfr_01 --no-train
-uv run python -m experiments.pfr.deeponet --run-id pfr_01 --no-tune
+uv run python experiments/src/experiments/pfr/deeponet.py --run-id pfr_01 --no-train
+uv run python experiments/src/experiments/pfr/deeponet.py --run-id pfr_01 --no-tune
 ```
 
 With `--no-tune`, `--train-config best` reads the current run's saved config.
@@ -98,8 +98,8 @@ smoke runs and runs trained only from saved configurations.
 ### Multiple seeds and resuming
 
 ```bash
-uv run python -m experiments.cstr.deeponet --run-id cstr_01 --seeds 42 43 44
-uv run python -m experiments.cstr.deeponet --run-id cstr_01 --no-tune --seeds 45 46
+uv run python experiments/src/experiments/cstr/deeponet.py --run-id cstr_01 --seeds 42 43 44
+uv run python experiments/src/experiments/cstr/deeponet.py --run-id cstr_01 --no-tune --seeds 45 46
 ```
 
 Tuning artifacts stay at the run root; each seed writes a complete run under
@@ -119,7 +119,7 @@ Use repeated `--run` paths to compare compatible runs, or `--recent` to select
 the latest completed run per model. These selectors are mutually exclusive.
 
 ```bash
-uv run python -m experiments.pfr.plot \
+uv run python experiments/src/experiments/pfr/plot.py \
   --run artifacts/runs/pfr_chain/deeponet/pfr_01 \
   --run artifacts/runs/pfr_chain/fno/fno_01 --cases 2
 
@@ -137,8 +137,8 @@ renders text by default; `--use-tex` requires an external LaTeX installation.
 - **CSTR:** the generator currently writes only non-isothermal splits. Models
   use a shared log-time grid. Saved-run plots need no training archive; raw CO
   histories require it and are an optional standalone diagnostic:
-  `uv run python -m experiments.cstr.plot --co-histories`. Override its input
-  and output with `--dataset` and `--co-output`.
+  `uv run python experiments/src/experiments/cstr/plot.py --co-histories`.
+  Override its input and output with `--dataset` and `--co-output`.
 - **PFR:** the generator writes Lagrangian, chain, and non-isothermal chain
   datasets; the listed models train on the chain dataset.
 - **Packed bed:** FNO uses fixed physical positions up to `0.05 m`; DeepONets
@@ -165,10 +165,10 @@ all three suites. `--n-cases` affects the base suite only (including within
 `all`); resolution and tolerance suites have their own configured counts.
 
 ```bash
-uv run python -m experiments.q2d.generate_dataset --suite base --n-cases 100
-uv run python -m experiments.q2d.generate_dataset --suite resolution
-uv run python -m experiments.q2d.generate_dataset --suite tolerance
-uv run python -m experiments.q2d.fno --no-benchmark
+uv run python experiments/src/experiments/q2d/generate_dataset.py --suite base --n-cases 100
+uv run python experiments/src/experiments/q2d/generate_dataset.py --suite resolution
+uv run python experiments/src/experiments/q2d/generate_dataset.py --suite tolerance
+uv run python experiments/src/experiments/q2d/fno.py --no-benchmark
 ```
 
 Only FNO offers `--benchmark` / `--no-benchmark` (enabled by default), producing
@@ -182,11 +182,11 @@ least two training cases and retains 99.9% of normalized output variance.
 
 ```bash
 # Bundled-reference validation, or Docker-backed radial-grid validation.
-uv run python -m experiments.q2d.validate_solver
-uv run python -m experiments.q2d.validate_solver --radial-grid --lumen-points 3
+uv run python experiments/src/experiments/q2d/validate_solver.py
+uv run python experiments/src/experiments/q2d/validate_solver.py --radial-grid --lumen-points 3
 ```
 
 For a preprocessing diagnostic on configured reactor datasets, run
-`uv run python -m experiments.diagnostics.processing`. It takes no options,
-checks a processed batch and reconstruction round trip, and writes
+`uv run python experiments/src/experiments/diagnostics/processing.py`. It takes
+no options, checks a processed batch and reconstruction round trip, and writes
 `experiments/src/experiments/diagnostics/processing.png`.
