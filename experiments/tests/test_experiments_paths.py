@@ -92,7 +92,7 @@ def project_tree(tmp_path: Path) -> tuple[Path, Path]:
     """Create a project root and a script inside an experiments package below it."""
     root = tmp_path / "project"
     package = root / "experiments" / "src" / "experiments"
-    script = package / "pipe_flow_transient" / "transient_fno.py"
+    script = package / "pipe_flow_transient" / "field_fno.py"
     script.parent.mkdir(parents=True)
     script.touch()
     return root, script
@@ -107,7 +107,7 @@ def test_from_script_builds_conventional_paths_below_root(tmp_path: Path) -> Non
     assert paths.datasets == root / "datasets"
     assert paths.data == root / "datasets" / "pipe_flow_transient"
     assert paths.example == script.parent
-    assert paths.output == paths.example / "results" / "transient_fno"
+    assert paths.output == paths.example / "results" / "field_fno"
     assert paths.plots == root / "artifacts" / "plots"
     assert paths.ray == root / ".ray"
 

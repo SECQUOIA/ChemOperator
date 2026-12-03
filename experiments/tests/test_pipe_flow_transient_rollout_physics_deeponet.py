@@ -18,7 +18,7 @@ from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.plotting import plot_operator_fields
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import rollout_nemo_deeponet as script
+from experiments.pipe_flow_transient import rollout_physics_deeponet as script
 
 
 @pytest.fixture(scope="module")
@@ -110,7 +110,7 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
     splits = ExitStack()
     train = splits.enter_context(script.open_rollout_split(data_dir, "train", normalizer, 8))
     valid = splits.enter_context(script.open_rollout_split(data_dir, "valid", normalizer, 8))
-    context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="nemo_deeponet_physics", run_id="smoke", seed=42)
+    context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="rollout_physics_deeponet_physics", run_id="smoke", seed=42)
     try:
         trainer = script.make_trainer(config(), context, normalizer, 8,
                                       pde_name="TransientHagenPoiseuille", radial_spacing=1 / 7)
@@ -157,7 +157,7 @@ def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(script, "run_operator", lambda _args, _problem, experiment: calls.append(
         (experiment.model_id, experiment.search_space, experiment.protocol)))
     script.main()
-    assert [item[0] for item in calls] == ["nemo_deeponet_data", "nemo_deeponet_physics"]
+    assert [item[0] for item in calls] == ["rollout_physics_deeponet_data", "rollout_physics_deeponet_physics"]
     assert {item[2] for item in calls} == {"rollout-one-step-v1"}
     assert len(factories) == 1
     assert calls[0][1]["physics_weight"] == 0.0

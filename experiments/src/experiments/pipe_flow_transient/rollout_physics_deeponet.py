@@ -37,7 +37,10 @@ from experiments.pipe_flow_transient.common import (
 
 CONSTANT_NAMES = BRANCH_CONSTANT_NAMES
 PHYSICS_WEIGHT_KEYS = ("physics_weight", "constraint_weight")
-MODEL_IDS = {"data": "nemo_deeponet_data", "physics": "nemo_deeponet_physics"}
+MODEL_IDS = {
+    "data": "rollout_physics_deeponet_data",
+    "physics": "rollout_physics_deeponet_physics",
+}
 
 
 class DeepONet(nn.Module):

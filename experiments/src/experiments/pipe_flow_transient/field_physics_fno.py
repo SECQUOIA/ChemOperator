@@ -199,8 +199,8 @@ def search_space(variant="physics"):
     return space
 
 MODEL_IDS = {
-    "data": "transient_nemo_fno_data",
-    "physics": "transient_nemo_fno_physics",
+    "data": "field_physics_fno_data",
+    "physics": "field_physics_fno_physics",
 }
 MODEL_ID = MODEL_IDS["physics"]
 

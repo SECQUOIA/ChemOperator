@@ -41,10 +41,18 @@ def model_from_config(
         n_layers=int(config["n_layers"]),
         positional_embedding="grid",
     ).to(device)
-def search_space():
-    return {'modes': tune.choice([8, 12]), 'hidden_channels': tune.choice([8, 16]), 'n_layers': 3, 'learning_rate': tune.loguniform(0.0001, 0.003), 'weight_decay': tune.loguniform(1e-08, 0.0001), 'batch_size': tune.choice([2, 4, 8, 16, 32])}
 
-MODEL_ID = "transient_fno"
+def search_space():
+    return {
+        "modes": tune.choice([8, 12]), 
+        "hidden_channels": tune.choice([8, 16]), 
+        "n_layers": 3, 
+        "learning_rate": tune.loguniform(0.0001, 0.003), 
+        "weight_decay": tune.loguniform(1e-08, 0.0001), 
+        "batch_size": tune.choice([2, 4, 8, 16, 32]),
+    }
+
+MODEL_ID = "field_fno"
 
 def make_trainer(config, context, normalizer):
     loss = LpLoss(d=2, p=2, reduction="mean")

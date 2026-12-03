@@ -24,7 +24,7 @@ from experiments.pipe_flow_transient.common import (
     run_rollout_experiment,
 )
 
-MODEL_ID = "pod_deeponet"
+MODEL_ID = "rollout_pod_deeponet"
 POD_VARIANCE_THRESHOLD = 0.999
 
 

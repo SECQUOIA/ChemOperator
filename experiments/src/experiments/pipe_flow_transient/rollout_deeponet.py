@@ -22,7 +22,7 @@ from experiments.pipe_flow_transient.common import (
     run_rollout_experiment,
 )
 
-MODEL_ID = "deeponet"
+MODEL_ID = "rollout_deeponet"
 
 
 class RolloutDeepXDE(RolloutDeepXDEGrid):
