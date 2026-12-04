@@ -10,12 +10,11 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
-from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics
+from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics, split_max_cases
 from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
     PROBLEM,
-    CHECKPOINT,
     PFR_INPUTS,
     PFR_OUTPUTS,
     WALL_CONDITIONS,
@@ -23,22 +22,11 @@ from experiments.pfr_heat.common import (
     WALL_OUTPUTS,
     PHYSICS_CONSTANTS,
     EXPECTED_PDES,
-    TUNE_SAMPLES,
-    TUNE_EPOCHS,
-    EVALUATION_BATCH_SIZE,
-    HISTORY_KEYS,
     raw_dataset,
-    complete_field,
-    coordinate,
-    uniform_spacing,
-    validate_sample,
-    Moments,
-    make_normalizer,
     fit_normalizers,
     CoupledPFRHeatDataset,
     fit_training_normalizers,
     split_factory,
-    PROBLEM_ID,
 )
 
 class CoupledFNO(nn.Module):
@@ -313,7 +301,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):

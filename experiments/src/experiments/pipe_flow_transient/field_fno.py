@@ -6,7 +6,7 @@ from neuralop.losses import LpLoss
 from neuralop.models import FNO
 from ray import tune
 import torch
-from chem_operator.experiments import OperatorTrainer, LossTerm
+from chem_operator.experiments import OperatorTrainer, LossTerm, split_max_cases
 from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
@@ -54,7 +54,7 @@ def make_trainer(config, context, normalizer):
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__)
-    normalizer = fit_normalizer(args.data_dir, args.max_cases)
+    normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=field_split_factory(args, normalizer),

@@ -24,6 +24,7 @@ from chem_operator.experiments import (
     OperatorExperiment,
     parse_operator_args,
     run_operator,
+    split_max_cases,
 )
 from experiments.pfr_heat.common import (
     EXPECTED_PDES,
@@ -390,7 +391,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
 def main():
     """Tune, train, and evaluate a canonical hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):

@@ -13,7 +13,7 @@ from typing import Any, Mapping
 import torch
 from ray import tune
 
-from chem_operator.experiments import OperatorExperiment, evaluate_fields, parse_operator_args, run_operator
+from chem_operator.experiments import OperatorExperiment, evaluate_fields, parse_operator_args, run_operator, split_max_cases
 from experiments.pipe_flow_transient.common import (
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
@@ -75,8 +75,9 @@ def make_trainer(config, context, normalizer, shape: tuple[int, int], *, pde_nam
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    normalizer = fit_normalizer(args.data_dir, args.max_cases)
-    with open_field_split(args.data_dir, "train", normalizer, max_cases=args.max_cases) as data:
+    train_cases = split_max_cases(args, "train")
+    normalizer = fit_normalizer(args.data_dir, train_cases)
+    with open_field_split(args.data_dir, "train", normalizer, max_cases=train_cases) as data:
         pde_name, spacing = dataset_pde_name(data.dataset), adapter_radial_spacing(data)
         shape = tuple(int(size) for size in data[0]["y"].shape[-2:])
     dataset_factory = field_split_factory(args, normalizer)

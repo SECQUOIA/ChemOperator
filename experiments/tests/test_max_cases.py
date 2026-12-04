@@ -1,17 +1,24 @@
 """--max-cases selects physical cases at the reader, for training data, rollout windows and normalizers.
 
+--train-fraction does the same for the training split only.
+
 Runs on generated HDF5 splits with three cases each.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+import sys
+
 import pytest
 import torch
 from torch.utils.data import Subset
 
-from chem_operator.experiments import CachedSplit, reader_split
+from chem_operator.datasets import ChemOperatorDataset
+from chem_operator.experiments import CachedSplit, parse_operator_args, reader_split, split_max_cases
 from chem_operator.models import fit_fno_zscore_normalizer, fit_zscore_normalizer
 from experiments.pfr_heat import common as pfr_heat
+from experiments.pipe_flow import common as pipe_flow
 from experiments.pipe_flow import fno as pipe_fno
 from experiments.pipe_flow import physics_data
 from experiments.pipe_flow_transient import common as transient
@@ -183,3 +190,62 @@ def test_pipe_flow_fno_samples_equal_the_in_memory_tensors(cache, operator_data_
         for index in range(SELECTED):
             _assert_same(split[index], in_memory[index])
         torch.testing.assert_close(split.denormalize_output(split[0]["y"]), old.target[0].transpose(0, 1))
+
+
+# --------------------------------------------------------------------------- --train-fraction
+
+
+@pytest.fixture
+def opened_cases(monkeypatch):
+    """Record (split, case count) for every ChemOperatorDataset opened."""
+    opened = []
+    original = ChemOperatorDataset.__init__
+
+    def record(self, path, *args, **kwargs):
+        original(self, path, *args, **kwargs)
+        opened.append((Path(path).stem.rsplit("_", 1)[-1], len(self.case_names)))
+
+    monkeypatch.setattr(ChemOperatorDataset, "__init__", record)
+    return opened
+
+
+def _open_every_split(factory) -> None:
+    for split in ("train", "valid", "test"):
+        with factory(split, False):
+            pass
+
+
+def _pfr_heat_reads(args) -> None:
+    pfr, wall, shape = pfr_heat.fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
+    _open_every_split(pfr_heat.split_factory(args, pfr, wall, shape))
+
+
+def _pipe_flow_reads(args) -> None:
+    physics_data.load_physics_split(args.data_dir, "train", split_max_cases(args, "train"))
+    _open_every_split(pipe_flow.split_factory(args, pipe_flow.prepare_normalizer(args)))
+
+
+def _pipe_flow_transient_reads(args) -> None:
+    normalizer = transient.fit_normalizer(args.data_dir, split_max_cases(args, "train"))
+    _open_every_split(transient.field_split_factory(args, normalizer))
+    transient.rollout_grid(args)
+    _open_every_split(transient.rollout_split_factory(args, *transient.prepare_rollout_run(args)))
+
+
+@pytest.mark.parametrize(
+    ("problem", "module", "reads"),
+    (("pfr_heat", pfr_heat, _pfr_heat_reads),
+     ("pipe_flow", pipe_flow, _pipe_flow_reads),
+     ("pipe_flow_transient", transient, _pipe_flow_transient_reads)),
+)
+def test_train_fraction_limits_only_the_training_reads(
+    problem, module, reads, operator_data_dir, opened_cases, monkeypatch,
+) -> None:
+    directory = operator_data_dir(problem)
+    monkeypatch.setattr(sys, "argv", ["model.py", "--data-dir", str(directory), "--train-fraction", "0.5"])
+    args = parse_operator_args(module.PROBLEM)
+    assert (args.train_cases, args.max_cases) == (SELECTED, None)  # ceil(0.5 x 3)
+    reads(args)
+    assert {split for split, _ in opened_cases} == {"train", "valid", "test"}
+    for split, count in opened_cases:
+        assert count == (SELECTED if split == "train" else 3), (split, count)

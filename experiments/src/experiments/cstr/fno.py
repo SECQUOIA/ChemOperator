@@ -20,6 +20,7 @@ from chem_operator.experiments import (
     parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
 from chem_operator.models import relative_l2_loss
 from chem_operator.normalization import ZScoreNormalizer
@@ -206,7 +207,7 @@ def main() -> None:
 
     def open_split(split, cache):
         return reader_split(
-            lambda: raw_dataset(args.data_dir, split, max_cases=args.max_cases),
+            lambda: raw_dataset(args.data_dir, split, max_cases=split_max_cases(args, split)),
             lambda raw: CSTRFNOAdapter(raw, normalizer),
             cache=cache,
         )

@@ -6,7 +6,7 @@ from typing import Any
 
 from ray import tune
 
-from chem_operator.experiments import parse_operator_args
+from chem_operator.experiments import parse_operator_args, split_max_cases
 from experiments.q2d.common import (
     PROBLEM,
     deeponet_search_space,
@@ -28,7 +28,7 @@ def search_space() -> dict[str, Any]:
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, args.max_cases)
+    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, split_max_cases(args, "train"))
     run_deeponet(args, MODEL_ID, search_space(), normalizer, geometry, coordinates)
 
 

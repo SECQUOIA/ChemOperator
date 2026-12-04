@@ -19,7 +19,7 @@ from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normaliz
 from chem_operator.models import PhysicsNeMoDeepONet, PhysicsNeMoPODDeepONet, PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
-from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, reader_split, run_operator
+from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, reader_split, run_operator, split_max_cases
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
@@ -39,7 +39,7 @@ PROBLEM_ID = "pipe_flow_transient"
 
 # One tuning budget shared by every rollout and field script; final training runs
 # 2 x --tune-epochs unless --epochs is given.
-TUNE_EPOCHS = 10
+TUNE_EPOCHS = 20
 NUM_SAMPLES = 15
 
 PROBLEM = OperatorProblem(
@@ -192,7 +192,8 @@ def open_field_split(
 def field_split_factory(args, normalizer: ZScoreNormalizer):
     """Return the field runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
     def factory(split, cache):
-        return open_field_split(args.data_dir, split, normalizer, max_cases=args.max_cases, cache=cache)
+        return open_field_split(args.data_dir, split, normalizer,
+                                max_cases=split_max_cases(args, split), cache=cache)
 
     return factory
 
@@ -349,7 +350,7 @@ def rollout_split_factory(args, normalizer: ZScoreNormalizer, n_radial: int):
     """Return the rollout runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
     def factory(split, cache):
         return open_rollout_split(args.data_dir, split, normalizer, n_radial,
-                                  max_cases=args.max_cases, cache=cache)
+                                  max_cases=split_max_cases(args, split), cache=cache)
 
     return factory
 
@@ -509,8 +510,9 @@ def rollout_search_space() -> dict[str, Any]:
 
 def prepare_rollout_run(args):
     """Fit training-only preprocessing; return the normalizer and the radial node count."""
-    normalizer = fit_rollout_normalizer(args.data_dir, args.max_cases)
-    raw = rollout_raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
+    train_cases = split_max_cases(args, "train")
+    normalizer = fit_rollout_normalizer(args.data_dir, train_cases)
+    raw = rollout_raw_dataset(args.data_dir, "train", max_cases=train_cases)
     try:
         n_radial = int(raw[0]["input_fields"]["velocity"].shape[-1])
     finally:
@@ -770,7 +772,8 @@ def rollout_grid(args) -> tuple[str, int, float]:
     """Return the training PDE, radial node count and uniform r/R spacing."""
     # One sample per case: the PDE name and first profile match the rollout
     # windows without reading every one-step pair.
-    raw = rollout_raw_dataset(args.data_dir, "train", full_trajectory=True, max_cases=args.max_cases)
+    raw = rollout_raw_dataset(args.data_dir, "train", full_trajectory=True,
+                              max_cases=split_max_cases(args, "train"))
     try:
         pde_name = dataset_pde_name(raw)
         first = raw[0]

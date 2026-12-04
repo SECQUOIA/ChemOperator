@@ -24,6 +24,7 @@ from chem_operator.experiments import (
     OperatorProblem,
     fingerprint_path,
     reader_split,
+    split_max_cases,
 )
 from chem_operator.models import (
     DeepONetAdapter,
@@ -140,7 +141,7 @@ PROBLEM = OperatorProblem(
 
 def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
     """Fit normalization once on the driver, on the selected training cases (``--max-cases``)."""
-    raw = raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
+    raw = raw_dataset(args.data_dir, "train", max_cases=split_max_cases(args, "train"))
     try:
         normalizer = fit_zscore_normalizer(
             DataLoader(raw, batch_size=None, shuffle=False),
@@ -156,7 +157,7 @@ def split_factory(args: argparse.Namespace, normalizer: ZScoreNormalizer):
     """Return the DeepONet runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
     def factory(split, cache):
         return reader_split(
-            lambda: raw_dataset(args.data_dir, split, max_cases=args.max_cases),
+            lambda: raw_dataset(args.data_dir, split, max_cases=split_max_cases(args, split)),
             lambda raw: adapter(raw, normalizer),
             cache=cache,
         )

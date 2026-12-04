@@ -13,7 +13,7 @@ from typing import Any, Mapping
 import torch
 from ray import tune
 
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
+from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, split_max_cases
 from chem_operator.models import PODTransform
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
@@ -79,9 +79,10 @@ def make_trainer(config, context, normalizer, n_radial: int, pod: PODTransform, 
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    normalizer = fit_normalizer(args.data_dir, args.max_cases)
+    train_cases = split_max_cases(args, "train")
+    normalizer = fit_normalizer(args.data_dir, train_cases)
     pde_name, n_radial, radial_spacing = rollout_grid(args)
-    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, args.max_cases)
+    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, train_cases)
     print(f"Rollout POD: {pod.n_components} components explain "
           f"{pod.cumulative_explained_variance:.6f} of the variance.")
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)

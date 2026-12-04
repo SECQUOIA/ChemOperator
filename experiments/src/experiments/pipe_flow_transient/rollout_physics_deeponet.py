@@ -11,6 +11,7 @@ from chem_operator.experiments import (
     OperatorExperiment,
     parse_operator_args,
     run_operator,
+    split_max_cases,
 )
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
@@ -77,10 +78,11 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    normalizer = fit_normalizer(args.data_dir, args.max_cases)
+    train_cases = split_max_cases(args, "train")
+    normalizer = fit_normalizer(args.data_dir, train_cases)
     # One sample per case: the PDE name and first profile match the rollout
     # windows without reading every one-step pair.
-    raw = raw_dataset(args.data_dir, "train", full_trajectory=True, max_cases=args.max_cases)
+    raw = raw_dataset(args.data_dir, "train", full_trajectory=True, max_cases=train_cases)
     try:
         pde_name = dataset_pde_name(raw)
         first = raw[0]

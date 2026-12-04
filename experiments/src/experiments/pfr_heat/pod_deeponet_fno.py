@@ -13,7 +13,7 @@ from ray import tune
 from torch import nn
 from torch.utils.data import Dataset
 
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
+from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, split_max_cases
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from experiments.pfr_heat import deeponet_fno
 from experiments.pfr_heat.common import (
@@ -164,8 +164,9 @@ def make_trainer(config, context, pod, pfr, wall, shape, *, variant="physics"):
 def main():
     """Tune, train, and evaluate a canonical POD hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
-    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, args.max_cases)
+    train_cases = split_max_cases(args, "train")
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, train_cases)
+    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, train_cases)
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):

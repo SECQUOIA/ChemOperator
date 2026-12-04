@@ -5,7 +5,7 @@ from typing import Any, Mapping
 from physicsnemo.models.fno import FNO
 from ray import tune
 import torch
-from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args
+from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args, split_max_cases
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
@@ -80,8 +80,9 @@ def make_trainer(config, context, normalizer, *, pde_name, radial_spacing, varia
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    normalizer = fit_normalizer(args.data_dir, args.max_cases)
-    with open_field_split(args.data_dir, "train", normalizer, max_cases=args.max_cases) as data:
+    train_cases = split_max_cases(args, "train")
+    normalizer = fit_normalizer(args.data_dir, train_cases)
+    with open_field_split(args.data_dir, "train", normalizer, max_cases=train_cases) as data:
         pde_name, spacing = dataset_pde_name(data.dataset), adapter_radial_spacing(data)
     dataset_factory = field_split_factory(args, normalizer)
 
