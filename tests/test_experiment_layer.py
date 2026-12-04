@@ -455,6 +455,29 @@ def test_comparison_records_form_problem_by_model_matrix(tmp_path: Path) -> None
     assert len(validate_model_comparison((direct, fno))) == 2
 
 
+def _set_train_fraction(run_dir: Path, fraction: float) -> None:
+    store = ArtifactStore(run_dir)
+    manifest = store.read_manifest()
+    manifest["provenance"] = {**manifest.get("provenance", {}),
+                              "train_fraction": fraction, "train_cases": 2}
+    store.write_manifest(manifest)
+
+
+def test_train_fraction_splits_model_comparisons_and_tags_records(tmp_path: Path) -> None:
+    full = complete_run(tmp_path / "full", "deeponet")
+    explicit = complete_run(tmp_path / "explicit", "fno")
+    small = complete_run(tmp_path / "small", "fno_physics")
+    _set_train_fraction(explicit, 1.0)
+    _set_train_fraction(small, 0.25)
+
+    assert len(validate_model_comparison((full, explicit))) == 2
+    with pytest.raises(ValueError, match="mismatched train_fraction"):
+        validate_model_comparison((full, small))
+    fractions = {record.model: record.train_fraction
+                 for record in comparison_records((full, explicit, small), metric="relative_l2")}
+    assert fractions == {"deeponet": 1.0, "fno": 1.0, "fno_physics": 0.25}
+
+
 class _IdentityFields(TinyFields):
     """Normalized fields whose physical values are twice the stored ones."""
 

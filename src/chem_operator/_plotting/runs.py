@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from chem_operator._experiments.comparison import (
-    RunArtifacts, load_run, read_reconstructions, validate_complete_run,
+    RunArtifacts, load_run, manifest_train_fraction, read_reconstructions, validate_complete_run,
     validate_model_comparison,
 )
 from chem_operator._plotting.plots import (
@@ -53,7 +53,8 @@ def add_plot_run_arguments(parser: argparse.ArgumentParser, *, root: Path,
                                 "A multi-seed parent aggregates its seeds; pass "
                                 "<run>/seeds/<seed> to plot one seed.")
     selection.add_argument("--recent", action="store_true",
-                           help="Plot the newest completed run for every model.")
+                           help="Plot the newest completed run for every model, skipping "
+                                "reduced-data (--train-fraction below 1) runs.")
     parser.add_argument("--runs-root", type=Path, default=root / "artifacts" / "runs",
                         help="Root containing problem/model/run artifact directories.")
     parser.add_argument("--output-dir", type=Path,
@@ -115,7 +116,11 @@ def _group_plot_ready(run: RunArtifacts) -> bool:
 
 def select_plot_runs(args: argparse.Namespace, parser: argparse.ArgumentParser,
                      *, problem_id: str) -> tuple[RunArtifacts, ...]:
-    """Validate explicit paths or find the newest usable completed run per model."""
+    """Validate explicit paths or find the newest usable completed run per model.
+
+    ``--recent`` skips runs trained on part of the training set
+    (``--train-fraction`` below 1); pass them with ``--run`` instead.
+    """
     if args.run:
         return tuple(load_run(path) for path in args.run)
     problem = args.runs_root / problem_id
@@ -136,6 +141,8 @@ def select_plot_runs(args: argparse.Namespace, parser: argparse.ArgumentParser,
                     manifest = run.manifest
                     if (manifest["problem_id"] != problem_id
                             or manifest["model_id"] != model_dir.name):
+                        continue
+                    if manifest_train_fraction(manifest) < 1:
                         continue
                     if not _group_plot_ready(run):
                         continue

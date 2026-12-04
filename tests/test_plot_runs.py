@@ -28,7 +28,8 @@ def test_print_plot_paths_uses_one_line_per_path(capsys: pytest.CaptureFixture[s
 
 
 def _run(root: Path, model: str, run_id: str, *, stamp: str,
-         status: str = "completed", protocol: str = "shared") -> Path:
+         status: str = "completed", protocol: str = "shared",
+         train_fraction: float | None = None) -> Path:
     context = RunContext.create(root, problem="synthetic", model=model,
                                 run_id=run_id, seed=1)
     store = ArtifactStore(context)
@@ -41,6 +42,9 @@ def _run(root: Path, model: str, run_id: str, *, stamp: str,
         tuning_budget={}, project_root=root,
     )
     manifest.update(status=status, created_at=stamp)
+    if train_fraction is not None:
+        manifest["provenance"] = {**manifest.get("provenance", {}),
+                                  "train_fraction": train_fraction, "train_cases": 1}
     if status == "completed":
         manifest["completed_at"] = stamp
     store.write_manifest(manifest)
@@ -106,6 +110,7 @@ def test_recent_selects_newest_completed_per_discovered_model(tmp_path: Path) ->
     malformed = _run(root, "model_a", "malformed", stamp="2025-04-01T00:00:00+00:00")
     (malformed / "reconstructions.npz").unlink()
     (root / "synthetic" / "model_a" / "broken").mkdir()
+    _run(root, "model_a", "ablation", stamp="2025-05-01T00:00:00+00:00", train_fraction=0.25)
     parser = _parser(root)
     args = parser.parse_args(["--recent", "--runs-root", str(root)])
     selected = select_plot_runs(args, parser, problem_id="synthetic")
@@ -147,6 +152,21 @@ def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path) -> None:
     assert (output / "comparisons" / "group_1" / "validation_history.png").is_file()
     assert (output / "comparisons" / "group_1" / "reconstruction_overlay.png").is_file()
     assert all(path.is_file() for path in saved)
+
+
+def test_comparison_groups_keep_training_fractions_apart(tmp_path: Path) -> None:
+    root = tmp_path / "runs"
+    stamp = "2025-01-01T00:00:00+00:00"
+    full = _run(root, "model_a", "full", stamp=stamp)
+    explicit = _run(root, "model_b", "explicit", stamp=stamp, train_fraction=1.0)
+    small_a = _run(root, "model_a", "small", stamp=stamp, train_fraction=0.25)
+    small_b = _run(root, "model_b", "small", stamp=stamp, train_fraction=0.25)
+    other = _run(root, "model_c", "other", stamp=stamp, train_fraction=0.1)
+    parser = _parser(root)
+    argv = [arg for path in (full, small_a, explicit, other, small_b) for arg in ("--run", str(path))]
+    runs = select_plot_runs(parser.parse_args(argv), parser, problem_id="synthetic")
+    assert [[run.path for run in group] for group in comparison_groups(runs)] == [
+        [full, explicit], [small_a, small_b]]
 
 
 def test_plot_selected_runs_adds_tuning_progress_when_available(tmp_path: Path) -> None:

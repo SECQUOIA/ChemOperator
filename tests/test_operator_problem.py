@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+import h5py
 import pytest
 
 from chem_operator.experiments import (
@@ -14,7 +15,9 @@ from chem_operator.experiments import (
     operator_ray_runtime,
     operator_spec,
     parse_operator_args,
+    split_max_cases,
 )
+from chem_operator._experiments.operator_workflow import case_provenance, train_case_count
 
 
 def problem(tmp_path: Path, **overrides) -> OperatorProblem:
@@ -165,3 +168,77 @@ def test_operator_ray_runtime_uses_the_given_directory(tmp_path: Path) -> None:
     runtime = operator_ray_runtime(tmp_path / "ray", cpus=2, gpus=0)
     assert runtime.temp_dir == (tmp_path / "ray").resolve()
     assert (runtime.num_cpus, runtime.num_gpus, runtime.runtime_env) == (2, 0, None)
+
+
+def write_train_cases(directory: Path, count: int, stem: str = "synthetic") -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    with h5py.File(directory / f"{stem}_train.h5", "w") as file:
+        cases = file.create_group("cases")
+        for index in range(count):
+            cases.create_group(f"{index:06d}")
+
+
+def test_split_path_is_the_fingerprinted_file(tmp_path: Path) -> None:
+    write_splits(tmp_path / "data")
+    synthetic = problem(tmp_path)
+    assert synthetic.split_path(tmp_path / "data", "valid") == tmp_path / "data" / "synthetic_valid.h5"
+    assert synthetic.dataset_fingerprints(tmp_path / "data")["test"] == fingerprint_path(
+        synthetic.split_path(tmp_path / "data", "test"))
+
+
+@pytest.mark.parametrize(
+    ("fraction", "total", "expected"),
+    ((0.1, 240, 24), (0.05, 1597, 80), (0.25, 790, 198), (0.07, 100, 7), (1.0, 13, 13),
+     (0.01, 10, 1)),
+)
+def test_train_case_count_rounds_up_without_float_noise(fraction, total, expected) -> None:
+    assert train_case_count(fraction, total) == expected
+
+
+def test_train_fraction_limits_only_the_training_split(tmp_path: Path, monkeypatch) -> None:
+    write_train_cases(tmp_path / "data", 40)
+    monkeypatch.setattr(sys, "argv", ["model.py", "--train-fraction", "0.1"])
+    args = parse_operator_args(problem(tmp_path))
+    assert (args.train_fraction, args.train_cases, args.max_cases) == (0.1, 4, None)
+    assert [split_max_cases(args, split) for split in ("train", "valid", "test")] == [4, None, None]
+    assert case_provenance(args) == {"max_cases": None, "train_fraction": 0.1, "train_cases": 4}
+
+
+def test_without_train_fraction_every_split_follows_max_cases(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["model.py", "--max-cases", "3"])
+    args = parse_operator_args(problem(tmp_path))
+    assert (args.train_fraction, args.train_cases) == (None, None)
+    assert [split_max_cases(args, split) for split in ("train", "valid", "test")] == [3, 3, 3]
+    assert case_provenance(args) == {"max_cases": 3}
+
+    monkeypatch.setattr(sys, "argv", ["model.py"])
+    args = parse_operator_args(problem(tmp_path))
+    assert [split_max_cases(args, split) for split in ("train", "valid", "test")] == [None] * 3
+    assert case_provenance(args) == {"max_cases": None}
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    ((["--train-fraction", "0.5", "--max-cases", "4"], "not allowed with argument"),
+     (["--train-fraction", "0"], "must be in (0, 1]"),
+     (["--train-fraction", "-0.2"], "must be in (0, 1]"),
+     (["--train-fraction", "1.5"], "must be in (0, 1]"),
+     (["--train-fraction", "nan"], "must be in (0, 1]")),
+)
+def test_invalid_train_fractions_are_cli_errors(
+    argv, message, tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    write_train_cases(tmp_path / "data", 10)
+    monkeypatch.setattr(sys, "argv", ["model.py", *argv])
+    with pytest.raises(SystemExit) as error:
+        parse_operator_args(problem(tmp_path))
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_train_fraction_needs_a_readable_training_file(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "argv", ["model.py", "--train-fraction", "0.5"])
+    with pytest.raises(SystemExit) as error:
+        parse_operator_args(problem(tmp_path))
+    assert error.value.code == 2
+    assert "cannot count the training cases" in capsys.readouterr().err

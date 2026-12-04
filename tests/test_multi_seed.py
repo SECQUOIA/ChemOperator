@@ -538,10 +538,13 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     from chem_operator.experiments import recent_tuned_run
 
     def finished(run_id: str, *, width: int, stamp: str, trials: bool = True,
-                 max_cases: int | None = None) -> Path:
+                 max_cases: int | None = None, train_fraction: float | None = None) -> Path:
+        provenance = {"max_cases": max_cases}
+        if train_fraction is not None:
+            provenance.update(train_fraction=train_fraction, train_cases=3)
         run_context = RunContext.create(
             tmp_path, problem="synthetic", model="fno", run_id=run_id, seed=1, device="cpu",
-            provenance={"max_cases": max_cases},
+            provenance=provenance,
         )
         run_runner = ExperimentRunner(run_context, spec(tmp_path))
         train_final(run_runner, WorkflowStages(tune=False), config={"width": width, "seed": 1},
@@ -562,6 +565,7 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     newest = finished("newest", width=8, stamp="2025-02-01T00:00:00+00:00")
     finished("untuned", width=16, stamp="2025-03-01T00:00:00+00:00", trials=False)
     finished("smoke", width=32, stamp="2025-04-01T00:00:00+00:00", max_cases=4)
+    finished("ablation", width=64, stamp="2025-05-01T00:00:00+00:00", train_fraction=0.25)
     failed = RunContext.create(tmp_path, problem="synthetic", model="fno", run_id="zz-failed", seed=1, device="cpu")
     ExperimentRunner(failed, spec(tmp_path)).start()
     ArtifactStore(failed).mark_failed(RuntimeError("x"))
@@ -574,6 +578,9 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     train_final(target_runner, WorkflowStages(tune=False, train_config="recent", seeds=(1, 2)),
                 config=config, tuning=None, train_one=train_one, train_config_source=source)
     assert recent_tuned_run(model_dir) == newest  # the seed run has no trials
+
+    full = finished("full-fraction", width=128, stamp="2025-06-01T00:00:00+00:00", train_fraction=1.0)
+    assert recent_tuned_run(model_dir) == full
 
 
 def test_runs_trained_from_another_run_inherit_its_tuning_time(tmp_path: Path) -> None:
