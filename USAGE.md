@@ -56,6 +56,7 @@ defaults live in their modules and `common.py`.
 | `--samples N`, `--tune-epochs N` | Number of tuning trials and epochs per trial. |
 | `--epochs N` | Final-training epochs; defaults to twice `--tune-epochs`. |
 | `--max-cases N` | First N physical cases per split, before adaptation; retain all rollout windows from those cases. |
+| `--train-fraction F` | Train on the first ceil(F x N) of the N training cases, 0 < F <= 1; validation and test stay whole. Not with `--max-cases`. |
 | `--train-config CONFIG` | `best` (default), `recent`, a completed run directory, or a JSON file. |
 | `--seeds N [N ...]` | Final-training seeds; omitted means one flat run. Requires training. |
 | `--tune-seed N` | Tuning seed; also the flat-run seed. Default: 42. |
@@ -93,7 +94,8 @@ uv run python experiments/src/experiments/pfr/deeponet.py --run-id pfr_01 --no-t
 With `--no-tune`, `--train-config best` reads the current run's saved config.
 Use a run directory or JSON path to train under a new ID. `recent` selects the
 newest completed tuned run of the same problem/model, excluding `--max-cases`
-smoke runs and runs trained only from saved configurations.
+smoke runs, `--train-fraction` runs below 1, and runs trained only from saved
+configurations.
 
 ### Multiple seeds and resuming
 
@@ -113,10 +115,36 @@ reconstructions per seed. Pass the parent run to plot the aggregate or a
 `seeds/<seed>` path to plot one member. `paper/export_model_tables.py` also
 reports aggregate test errors and seed counts.
 
+### Reduced training data
+
+`--train-fraction F` trains on the first ceil(F x N) training cases. Cases are
+independent random draws named in draw order, so this subset is unbiased and
+smaller fractions are nested in larger ones. Tuning trials, normalizer and POD
+fits, and physics losses see only those cases. Validation and test use every
+case, so test metrics stay comparable across fractions. Epoch flags still count
+passes over the reduced set; scale `--tune-epochs`/`--epochs` by hand to equalize
+optimizer steps.
+
+```bash
+for f in 0.05 0.1 0.25 1; do
+  uv run python experiments/src/experiments/pfr_heat/fno.py \
+    --train-fraction "$f" --run-id "frac_$f" --seeds 42 43 44
+done
+```
+
+To reuse the full-data hyperparameters instead of tuning each fraction, add
+`--no-tune --train-config <full-data run directory>`. Manifests record
+`provenance.train_fraction` and `provenance.train_cases`.
+Each record from `comparison_records(...)` carries the fraction as
+`train_fraction`, for fraction x model tables. Model comparisons
+(`validate_model_comparison` and plot overlays) only group runs with the same
+fraction. Plot `--recent`, `--train-config recent`, and the paper tables skip
+runs below 1, so pass ablation runs explicitly.
+
 ## Plotting
 
 Use repeated `--run` paths to compare compatible runs, or `--recent` to select
-the latest completed run per model. These selectors are mutually exclusive.
+the latest completed full-data run per model. These selectors are mutually exclusive.
 
 ```bash
 uv run python experiments/src/experiments/pfr/plot.py \
