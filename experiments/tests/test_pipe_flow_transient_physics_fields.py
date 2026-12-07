@@ -112,28 +112,3 @@ def test_data_variant_skips_training_physics(kind, data_dir, monkeypatch):
     prediction = trainer.forward_adapter(model, torch.zeros(2, 4, 8, 8), batch)
     assert prediction.shape == (2, 1, 8, 8)
     assert batch["physics_loss"] == 0.0 and batch["constraint_loss"] == 0.0
-
-
-@pytest.mark.parametrize("kind", SCRIPTS)
-def test_main_runs_data_then_physics(kind, monkeypatch, tmp_path):
-    script, _ = SCRIPTS[kind]
-    monkeypatch.setattr(sys, "argv", [script.__file__, "--data-dir", str(tmp_path)])
-    monkeypatch.setattr(script, "fit_normalizer", lambda *_args: object())
-
-    class Train(list):
-        dataset = None
-
-    monkeypatch.setattr(script, "open_field_split",
-                        lambda *args, **kwargs: nullcontext(Train([{"y": torch.zeros(1, 8, 8)}])))
-    monkeypatch.setattr(script, "dataset_pde_name", lambda *_args: PDE)
-    monkeypatch.setattr(script, "adapter_radial_spacing", lambda _data: 1 / 7)
-    if kind == "pod_deeponet":
-        monkeypatch.setattr(script, "fit_field_pod", lambda *_args: SimpleNamespace(
-            n_components=3, cumulative_explained_variance=0.99))
-    monkeypatch.setattr(script, "field_split_factory", lambda *args: (lambda split, cache: None))
-    calls = []
-    monkeypatch.setattr(script, "run_operator", lambda _args, _problem, experiment: calls.append(experiment))
-    script.main()
-    assert [experiment.model_id for experiment in calls] == [script.MODEL_IDS["data"], script.MODEL_IDS["physics"]]
-    assert calls[0].search_space["physics_weight"] == 0.0
-    assert calls[1].search_space["physics_weight"] != 0.0

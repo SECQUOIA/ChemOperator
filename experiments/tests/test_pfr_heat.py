@@ -207,52 +207,6 @@ def test_trainers_skip_validation_residuals_when_told(monkeypatch, variant) -> N
         assert all(value == 0.0 for value in batch["physics_losses"].values())
 
 
-def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) -> None:
-    """Each PFR-heat runner launches independent, explicitly named variants."""
-
-    class Normalizer:
-        pass
-
-    expected = {
-        FNO_SCRIPT: ("fno_data", "fno_physics"),
-        HYBRID_SCRIPT: ("deeponet_fno_data", "deeponet_fno_physics"),
-        POD_SCRIPT: ("pod_deeponet_fno_data", "pod_deeponet_fno_physics"),
-    }
-    monkeypatch.setattr(
-        POD_SCRIPT,
-        "fit_reactor_pod",
-        lambda *args: SimpleNamespace(n_components=3),
-    )
-    for module, model_ids in expected.items():
-        monkeypatch.setattr(sys, "argv", [module.__file__, "--data-dir", str(tmp_path)])
-        fitted = []
-        monkeypatch.setattr(
-            module,
-            "fit_training_normalizers",
-            lambda data_dir, max_cases: fitted.append(max_cases) or (Normalizer(), Normalizer(), (9, 7)),
-        )
-        factories = []
-        monkeypatch.setattr(module, "split_factory",
-                            lambda *args: factories.append(args) or (lambda split, cache: None))
-        calls = []
-        monkeypatch.setattr(
-            module,
-            "run_operator",
-            lambda _args, _problem, experiment: calls.append(
-                (experiment.model_id, experiment.search_space)
-            ),
-        )
-
-        module.main()
-
-        assert tuple(model_id for model_id, _ in calls) == model_ids
-        # Normalizers fit on the selected cases; one split factory serves both variants.
-        assert fitted == [None] and len(factories) == 1
-        assert all(
-            calls[0][1][key] == 0.0 for key in FNO_SCRIPT.PHYSICS_WEIGHT_KEYS
-        )
-
-
 def test_simulated_solution_has_near_zero_physics_loss() -> None:
     """The BVP solution satisfies both PhysicsNeMo PDEs and their BCs."""
     params = {

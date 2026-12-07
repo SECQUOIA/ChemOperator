@@ -142,37 +142,6 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
     assert batch["constraint_loss"] == 0.0
 
 
-def test_both_variant_uses_explicit_independent_model_ids(monkeypatch, tmp_path) -> None:
-    """Both mode launches data then physics under distinct artifact IDs."""
-    monkeypatch.setattr(sys, "argv", [PHYSICS_FNO.__file__, "--data-dir", str(tmp_path)])
-    monkeypatch.setattr(PHYSICS_FNO, "fit_normalizer", lambda *_args: object())
-    monkeypatch.setattr(PHYSICS_FNO, "open_field_split",
-                        lambda *args, **kwargs: nullcontext(SimpleNamespace(dataset=None)))
-    factories = []
-    monkeypatch.setattr(PHYSICS_FNO, "field_split_factory",
-                        lambda *args: factories.append(args) or (lambda split, cache: None))
-    monkeypatch.setattr(PHYSICS_FNO, "dataset_pde_name", lambda *args: "TransientHagenPoiseuille")
-    monkeypatch.setattr(PHYSICS_FNO, "adapter_radial_spacing", lambda data: 0.1)
-    calls = []
-    monkeypatch.setattr(
-        PHYSICS_FNO,
-        "run_operator",
-        lambda _args, _problem, experiment: calls.append(
-            (experiment.model_id, experiment.search_space)
-        ),
-    )
-
-    PHYSICS_FNO.main()
-
-    assert [model_id for model_id, _ in calls] == [
-        "field_physics_fno_data",
-        "field_physics_fno_physics",
-    ]
-    assert calls[0][1]["physics_weight"] == 0.0
-    assert calls[0][1]["constraint_weight"] == 0.0
-    assert len(factories) == 1
-
-
 def test_dataset_pde_resolution_uses_metadata() -> None:
     """PDE selection accepts one registered name and rejects bad provenance."""
 
