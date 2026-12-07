@@ -1,7 +1,9 @@
 """PhysicsNeMo POD-DeepONet for one-step transient pipe-flow rollouts.
 
 The branch network predicts the coefficients of a POD basis fitted on the
-normalized next profiles of the training windows. It reads the same branch
+training windows' tuned ``target``: the normalized next profiles (``state``)
+or the normalized one-step changes (``delta``). Both bases are fitted before
+tuning and each trial uses the one for its target. It reads the same branch
 features as the rollout DeepONet and is trained with the same data-only or
 physics-informed losses.
 """
@@ -21,6 +23,7 @@ from experiments.pipe_flow_transient.common import (
     PHYSICS_WEIGHT_KEYS,
     PROBLEM,
     ROLLOUT_PROTOCOL,
+    ROLLOUT_TARGETS,
     RolloutPODDeepONet,
     evaluate_rollout_run as evaluate_run,
     fit_rollout_normalizer as fit_normalizer,
@@ -28,10 +31,8 @@ from experiments.pipe_flow_transient.common import (
     make_physics_informer,
     open_rollout_split,
     physics_search_space,
-    physics_trainer,
     rollout_grid,
-    rollout_physics_batch,
-    rollout_physics_losses as physics_losses,
+    rollout_physics_trainer,
     rollout_split_factory,
 )
 
@@ -55,18 +56,30 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "learning_rate": tune.loguniform(1e-4, 5e-3),
         "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([4, 8, 16]),
+        "target": tune.choice(["state", "delta"]),
     }
     return physics_search_space(space, variant)
 
 
-def make_trainer(config, context, normalizer, n_radial: int, pod: PODTransform, *,
+def select_pod(pods: PODTransform | Mapping[str, PODTransform], config: Mapping[str, Any]) -> PODTransform:
+    """Return the basis for the config's ``target``; a single basis is a state basis."""
+    target = str(config.get("target", "state"))
+    if isinstance(pods, PODTransform):
+        if target != "state":
+            raise ValueError(f"A {target!r} target needs its own POD basis.")
+        return pods
+    return pods[target]
+
+
+def make_trainer(config, context, normalizer, n_radial: int,
+                 pods: PODTransform | Mapping[str, PODTransform], *,
                  pde_name: str, radial_spacing: float, variant: str = "physics"):
-    return physics_trainer(
+    """``pods`` maps each target to its basis (a single basis serves ``state`` only)."""
+    pod = select_pod(pods, config)
+    return rollout_physics_trainer(
         lambda cfg: model_from_config(cfg, n_radial, pod, context.device), config, normalizer,
-        losses=physics_losses,
         informer=make_physics_informer(pde_name, radial_spacing, context.device),
         pde_name=pde_name, radial_spacing=radial_spacing, variant=variant,
-        batch_adapter=rollout_physics_batch,
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(), "n_radial": n_radial,
             "pde_name": pde_name, "radial_spacing": radial_spacing,
@@ -82,9 +95,11 @@ def main():
     train_cases = split_max_cases(args, "train")
     normalizer = fit_normalizer(args.data_dir, train_cases)
     pde_name, n_radial, radial_spacing = rollout_grid(args)
-    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, train_cases)
-    print(f"Rollout POD: {pod.n_components} components explain "
-          f"{pod.cumulative_explained_variance:.6f} of the variance.")
+    pods = {}
+    for target in ROLLOUT_TARGETS:
+        pods[target] = fit_rollout_pod(args.data_dir, normalizer, n_radial, train_cases, target=target)
+        print(f"Rollout POD ({target}): {pods[target].n_components} components explain "
+              f"{pods[target].cumulative_explained_variance:.6f} of the variance.")
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)
 
     def experiment(variant):
@@ -92,7 +107,7 @@ def main():
             model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
             make_trainer=lambda config, context: make_trainer(
-                config, context, normalizer, n_radial, pod, pde_name=pde_name,
+                config, context, normalizer, n_radial, pods, pde_name=pde_name,
                 radial_spacing=radial_spacing, variant=variant,
             ),
             search_space=search_space(variant),

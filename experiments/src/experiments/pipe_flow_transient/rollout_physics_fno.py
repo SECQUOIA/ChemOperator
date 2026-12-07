@@ -29,11 +29,9 @@ from experiments.pipe_flow_transient.common import (
     make_physics_informer,
     open_rollout_split,
     physics_search_space,
-    physics_trainer,
     rollout_fno_channels,
     rollout_grid,
-    rollout_physics_batch,
-    rollout_physics_losses as physics_losses,
+    rollout_physics_trainer,
     rollout_search_space,
     rollout_split_factory,
 )
@@ -83,18 +81,17 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "padding": tune.choice([0, 4, 8]),
         "decoder_layers": tune.choice([1, 2]),
         "decoder_layer_size": tune.choice([16, 32]),
+        "target": tune.choice(["state", "delta"]),
     })
     return physics_search_space(space, variant)
 
 
 def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
                  radial_spacing: float, variant: str = "physics"):
-    return physics_trainer(
+    return rollout_physics_trainer(
         lambda cfg: model_from_config(cfg, n_radial, context.device), config, normalizer,
-        losses=physics_losses,
         informer=make_physics_informer(pde_name, radial_spacing, context.device),
         pde_name=pde_name, radial_spacing=radial_spacing, variant=variant,
-        batch_adapter=rollout_physics_batch,
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(), "n_radial": n_radial,
             "pde_name": pde_name, "radial_spacing": radial_spacing,

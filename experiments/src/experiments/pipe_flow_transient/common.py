@@ -13,7 +13,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 from chem_operator.models import DeepONetTrainingConfig
-from chem_operator.datasets import ChemOperatorDataset
+from chem_operator.datasets import ChemOperatorDataset, TargetTransformConfig
 from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
 from chem_operator.models import PhysicsNeMoDeepONet, PhysicsNeMoPODDeepONet, PODTransform, fit_incremental_pod_dataset
@@ -326,6 +326,51 @@ class RolloutAdapter(Dataset):
         }
 
 
+ROLLOUT_TARGETS = ("state", "delta")
+
+
+class RolloutTarget:
+    """Convert between a rollout model's output and the next velocity profile.
+
+    ``RolloutAdapter`` always yields the normalized next profile ``y`` and the
+    physical current profile, so a tuned ``target`` can change per trial
+    without reopening the data. ``"state"`` models predict the normalized
+    next profile. ``"delta"`` models predict the normalized one-step change,
+    using the normalizer's ``mean_delta``/``std_delta``, and the change is
+    added back onto the current profile.
+    """
+
+    def __init__(self, normalizer: ZScoreNormalizer, mode: str = "state"):
+        if mode not in ROLLOUT_TARGETS:
+            raise ValueError(f"Rollout target must be one of {ROLLOUT_TARGETS}, got {mode!r}.")
+        self.normalizer = normalizer
+        self.transform = TargetTransformConfig(mode=mode)
+
+    @property
+    def mode(self) -> str:
+        return self.transform.mode
+
+    def encode(self, target: torch.Tensor, current: torch.Tensor) -> torch.Tensor:
+        """Return the training target for the normalized next profile ``target``."""
+        if not self.transform.is_delta:
+            return target
+        following = self.normalizer.denormalize(target, "velocity")
+        return self.normalizer.delta_normalize(following - current.to(following), "velocity")
+
+    def decode(self, prediction: torch.Tensor, current: torch.Tensor) -> torch.Tensor:
+        """Return the physical next profile for a model output."""
+        if not self.transform.is_delta:
+            return self.normalizer.denormalize(prediction, "velocity")
+        change = self.normalizer.delta_denormalize(prediction, "velocity")
+        return current.to(change) + change
+
+
+def rollout_target(config: Any, normalizer: ZScoreNormalizer) -> RolloutTarget:
+    """Read a trial's ``target``; configs from before the option are ``"state"``."""
+    mode = config.get("target", "state") if isinstance(config, Mapping) else "state"
+    return RolloutTarget(normalizer, str(mode))
+
+
 def fit_rollout_normalizer(data_dir: Path, max_cases: int | None = None) -> ZScoreNormalizer:
     """Fit branch and target normalization on the first ``max_cases`` training trajectories."""
     dataset = rollout_raw_dataset(data_dir, "train", full_trajectory=True, max_cases=max_cases)
@@ -358,8 +403,13 @@ def rollout_split_factory(args, normalizer: ZScoreNormalizer, n_radial: int):
 def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
                          data_dir: Path, n_radial: int, *, cases: int = 2,
                          max_cases: int | None = None) -> EvaluationOutcome:
-    """Score teacher-forced windows and recursive trajectories in physical units."""
+    """Score teacher-forced windows and recursive trajectories in physical units.
+
+    The trainer's ``target`` (see :class:`RolloutTarget`) decides how a model
+    output becomes the next profile; trainers without one predict states.
+    """
     model = trainer.model.to(context.device).eval()
+    target = rollout_target(trainer.config, normalizer)
     one_step = StreamingRegressionMetrics()
     rollout = StreamingRegressionMetrics()
     arrays = {key: [] for key in ("case_ids", "reference", "prediction", "t", "r")}
@@ -367,7 +417,7 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
     with torch.no_grad():
         for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
             predicted = model(batch["branch"].to(context.device), batch["x"].to(context.device))
-            predicted = normalizer.denormalize(predicted.cpu(), "velocity")
+            predicted = target.decode(predicted.cpu(), batch["current"])
             reference = normalizer.denormalize(batch["y"], "velocity")
             one_step.update(predicted, reference)
 
@@ -388,7 +438,7 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
                 for step in range(1, len(times)):
                     branch = adapter.branch(current, constants, times[step - 1], times[step]).to(context.device).unsqueeze(0)
                     predicted = model(branch, x)
-                    current = normalizer.denormalize(predicted.squeeze(0).cpu(), "velocity")
+                    current = target.decode(predicted.squeeze(0).cpu(), current)
                     profiles.append(current)
                 prediction = torch.stack(profiles)
                 rollout.update(prediction[1:], reference[1:])
@@ -664,8 +714,13 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
 
 def rollout_physics_losses(prediction: torch.Tensor, batch: Mapping[str, Any],
                            normalizer, informer: PhysicsInformer, *, pde_name: str,
-                           radial_spacing: float) -> tuple[torch.Tensor, torch.Tensor]:
-    """Backward-time momentum residual and next-profile boundary conditions."""
+                           radial_spacing: float,
+                           target: RolloutTarget | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """Backward-time momentum residual and next-profile boundary conditions.
+
+    ``target`` turns the model output into the next profile (default: the
+    output is the normalized next profile).
+    """
     names = batch["physicsnemo_pde"]
     if isinstance(names, str):
         names = [names]
@@ -676,8 +731,10 @@ def rollout_physics_losses(prediction: torch.Tensor, batch: Mapping[str, Any],
     constants = batch["constants"].to(device=prediction.device, dtype=prediction.dtype)
     radius, length, viscosity, pressure_drop, _density = constants.unbind(dim=-1)
     velocity_scale = pressure_drop * radius.square() / (4.0 * viscosity * length)
-    current = batch["current"].to(device=prediction.device, dtype=prediction.dtype) / velocity_scale[:, None]
-    following = normalizer.denormalize(prediction, "velocity") / velocity_scale[:, None]
+    current = batch["current"].to(device=prediction.device, dtype=prediction.dtype)
+    target = target or RolloutTarget(normalizer)
+    following = target.decode(prediction, current) / velocity_scale[:, None]
+    current = current / velocity_scale[:, None]
     _, dtau = fourier_times(batch["t_now"], batch["t_next"], constants)
     if torch.any(dtau <= 0):
         raise ValueError("Dimensionless time step must be positive.")
@@ -713,12 +770,15 @@ def physics_search_space(space: dict[str, Any], variant: str) -> dict[str, Any]:
 def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
                     config: Mapping[str, Any], normalizer, *, losses, informer: PhysicsInformer,
                     pde_name: str, radial_spacing: float, variant: str,
-                    checkpoint_metadata: Mapping[str, Any], batch_adapter=None) -> OperatorTrainer:
+                    checkpoint_metadata: Mapping[str, Any], batch_adapter=None,
+                    metric_adapter=None) -> OperatorTrainer:
     """Build the data/physics trainer shared by the PhysicsNeMo scripts.
 
     ``losses(prediction, batch, normalizer, informer, pde_name=, radial_spacing=)``
     returns the physics and constraint losses. The ``data`` variant zeroes both
     weights and skips the residuals while training; validation still reports them.
+    ``metric_adapter(prediction, target, batch)`` defaults to denormalizing both
+    as velocity states.
     """
     config = dict(config)
     if variant == "data":
@@ -748,11 +808,52 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
             LossTerm("physics_loss", lambda p, t, b: b["physics_loss"], float(config["physics_weight"]), physics=True),
             LossTerm("constraint_loss", lambda p, t, b: b["constraint_loss"], float(config["constraint_weight"]), physics=True),
         ],
-        metric_adapter=lambda p, t, b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
+        metric_adapter=metric_adapter or (
+            lambda p, t, b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity"))
+        ),
         checkpoint_metric="relative_l2",
         checkpoint_metadata=checkpoint_metadata,
         **options,
     )
+
+
+def rollout_physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
+                            config: Mapping[str, Any], normalizer: ZScoreNormalizer, *,
+                            informer: PhysicsInformer, pde_name: str, radial_spacing: float,
+                            variant: str, checkpoint_metadata: Mapping[str, Any]) -> OperatorTrainer:
+    """Build a rollout physics trainer for the config's ``target`` (``"state"`` or ``"delta"``).
+
+    The data loss compares the model output with the encoded target (the
+    normalized next profile, or the normalized one-step change). The physics
+    losses and the metrics, including ``relative_l2`` that picks the kept epoch
+    and ranks tuning trials, always use the decoded next profile, so state and
+    delta trials are compared on the same scale. The target is read from the
+    trainer's config, which a reloaded checkpoint restores.
+    """
+    trainer: OperatorTrainer | None = None
+
+    def target() -> RolloutTarget:
+        return rollout_target(trainer.config if trainer is not None else config, normalizer)
+
+    def batch_adapter(raw_batch, device, dtype):
+        inputs, following, batch = rollout_physics_batch(raw_batch, device, dtype)
+        return inputs, target().encode(following, batch["current"]), batch
+
+    def losses(prediction, batch, normalizer, informer, **options):
+        return rollout_physics_losses(prediction, batch, normalizer, informer, target=target(), **options)
+
+    def metric_adapter(prediction, _target, batch):
+        current = batch["current"].to(prediction)
+        return (target().decode(prediction, current),
+                normalizer.denormalize(batch["y"].to(prediction), "velocity"))
+
+    trainer = physics_trainer(
+        build_model, config, normalizer, losses=losses, informer=informer,
+        pde_name=pde_name, radial_spacing=radial_spacing, variant=variant,
+        checkpoint_metadata=checkpoint_metadata, batch_adapter=batch_adapter,
+        metric_adapter=metric_adapter,
+    )
+    return trainer
 
 
 def physics_metrics(trainer, data, context):
@@ -920,13 +1021,35 @@ class FieldPODDeepONet(nn.Module):
         return self.deeponet(_field_branch(x, self.shape))
 
 
+class _EncodedRolloutTargets(Dataset):
+    """Expose a rollout adapter's targets encoded for one :class:`RolloutTarget`."""
+
+    def __init__(self, adapter: RolloutAdapter, target: RolloutTarget):
+        self.adapter = adapter
+        self.target = target
+
+    def __len__(self) -> int:
+        return len(self.adapter)
+
+    def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
+        item = self.adapter[index]
+        return {"target": self.target.encode(item["target"], item["current"])}
+
+
 def fit_rollout_pod(data_dir: Path, normalizer, n_radial: int,
-                    max_cases: int | None = None, *, preload: bool = False) -> PODTransform:
-    """Fit the POD basis on every one-step pair of the first ``max_cases`` training trajectories."""
+                    max_cases: int | None = None, *, preload: bool = False,
+                    target: str = "state") -> PODTransform:
+    """Fit the POD basis on every one-step pair of the first ``max_cases`` training trajectories.
+
+    ``target`` picks what the basis spans: normalized next profiles
+    (``"state"``) or normalized one-step changes (``"delta"``).
+    """
     raw = rollout_raw_dataset(data_dir, "train", preload=preload, max_cases=max_cases)
     try:
         return fit_incremental_pod_dataset(
-            RolloutAdapter(raw, normalizer, n_radial), variance_threshold=POD_VARIANCE_THRESHOLD
+            _EncodedRolloutTargets(RolloutAdapter(raw, normalizer, n_radial),
+                                   RolloutTarget(normalizer, target)),
+            variance_threshold=POD_VARIANCE_THRESHOLD,
         )
     finally:
         raw.close()

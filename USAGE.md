@@ -187,6 +187,13 @@ the six `pipe_flow_transient` `field_physics_*` and `rollout_physics_*` scripts,
 and all three PFR-heat models. `physics` combines supervised data and physics
 losses; `both` runs separate searches with `_data` and `_physics` model IDs.
 
+The three `pipe_flow_transient` `rollout_physics_*` scripts also tune the
+one-step `target`: `state` predicts the next profile and `delta` predicts the
+normalized change from the current profile, which is added back during
+rollouts. Trials are ranked on the next profile's error either way, and
+`best_config.json` records the chosen target. The POD-DeepONet fits a basis
+for each target before tuning.
+
 ### Q2D
 
 New datasets require the external/Docker solver; see the
