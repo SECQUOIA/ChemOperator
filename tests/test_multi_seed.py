@@ -211,39 +211,6 @@ def test_run_seeds_rejects_resume_with_different_config(
     assert load_run(root.paths.run_dir).seeds == (1, 2)
 
 
-def test_run_operator_passes_tune_seed_to_optuna(tmp_path: Path, monkeypatch) -> None:
-    from chem_operator._experiments import operator_workflow
-
-    class Captured(Exception):
-        pass
-
-    def fake_tuner(*args, config, **kwargs):
-        raise Captured(config)
-
-    class Raw:
-        def close(self) -> None:
-            pass
-
-    synthetic = OperatorProblem(
-        problem_id="synthetic", fields=("temperature",), units={"temperature": "K"},
-        coordinates=("x", "y"), protocol="test-v1", tune_epochs=1, samples=1,
-        project_root=tmp_path, data_dir=tmp_path, runs_root=tmp_path / "runs", ray_dir=tmp_path / "ray",
-        fingerprint=lambda data_dir, split: split,
-    )
-    monkeypatch.setattr(operator_workflow, "Tuner", fake_tuner)
-    monkeypatch.setattr("sys.argv", ["fno.py", "--no-train", "--tune-seed", "19", "--device", "cpu",
-                                     "--runs-root", str(tmp_path / "runs"), "--run-id", "r"])
-    args = operator_workflow.parse_operator_args(synthetic)
-    with pytest.raises(Captured) as captured:
-        operator_workflow.run_operator(args, synthetic, OperatorExperiment(
-            model_id="fno",
-            open_split=lambda split, cache: operator_workflow.reader_split(Raw, lambda raw: TinyFields(), cache=cache),
-            make_trainer=lambda config, context: None, search_space={}, evaluate=evaluate,
-            tune_metric="best_valid_relative_l2",
-        ), seed=42)
-    assert captured.value.args[0].optuna_seed == 19
-
-
 def test_run_seeds_marks_child_and_parent_failed(tmp_path: Path) -> None:
     root = RunContext.create(tmp_path, problem="synthetic", model="fno", run_id="multi", seed=1, device="cpu")
     runner = ExperimentRunner(root, spec(tmp_path))

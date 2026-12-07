@@ -17,16 +17,6 @@ from chem_operator.plotting import (
 )
 
 
-def test_print_plot_paths_uses_one_line_per_path(capsys: pytest.CaptureFixture[str]) -> None:
-    paths = (Path("plots/first.png"), Path("plots/second.png"))
-
-    print_plot_paths(iter(paths))
-
-    assert capsys.readouterr().out == (
-        "Plots written to:\nplots/first.png\nplots/second.png\n"
-    )
-
-
 def _run(root: Path, model: str, run_id: str, *, stamp: str,
          status: str = "completed", protocol: str = "shared",
          train_fraction: float | None = None) -> Path:

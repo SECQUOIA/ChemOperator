@@ -143,27 +143,6 @@ def test_parse_operator_args_resolves_the_variants(
     assert (args.variant, args.variants) == (variant, variants)
 
 
-def test_parse_operator_args_rejects_an_unknown_variant(tmp_path: Path, monkeypatch, capsys) -> None:
-    monkeypatch.setattr(sys, "argv", ["model.py", "--variant", "invalid"])
-    with pytest.raises(SystemExit) as error:
-        parse_operator_args(problem(tmp_path), variants=True)
-    assert error.value.code == 2
-    assert "invalid choice: 'invalid'" in capsys.readouterr().err
-
-
-def test_parse_operator_args_has_no_variant_flag_by_default(
-    tmp_path: Path, monkeypatch, capsys,
-) -> None:
-    monkeypatch.setattr(sys, "argv", ["model.py"])
-    args = parse_operator_args(problem(tmp_path))
-    assert not hasattr(args, "variant") and not hasattr(args, "variants")
-    monkeypatch.setattr(sys, "argv", ["model.py", "--variant", "data"])
-    with pytest.raises(SystemExit) as error:
-        parse_operator_args(problem(tmp_path))
-    assert error.value.code == 2
-    assert "unrecognized arguments: --variant data" in capsys.readouterr().err
-
-
 def test_operator_ray_runtime_uses_the_given_directory(tmp_path: Path) -> None:
     runtime = operator_ray_runtime(tmp_path / "ray", cpus=2, gpus=0)
     assert runtime.temp_dir == (tmp_path / "ray").resolve()

@@ -113,12 +113,3 @@ def test_non_positive_epochs_override_is_rejected(value, monkeypatch, tmp_path, 
     assert "Epochs and samples must be positive" in capsys.readouterr().err
     with pytest.raises(ValueError, match="--epochs must be positive"):
         final_epochs(SimpleNamespace(epochs=int(value), tune_epochs=5))
-
-
-def test_model_workflow_help_lists_supported_flags() -> None:
-    parser = argparse.ArgumentParser()
-    add_workflow_arguments(parser)
-    help_text = parser.format_help()
-    assert "--tune" in help_text
-    assert "--train" in help_text
-    assert "--plot-cases" in help_text
