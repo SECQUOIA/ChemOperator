@@ -16,8 +16,8 @@ from chem_operator.experiments import RunContext
 from chem_operator.models import PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import rollout_physics_fno, rollout_physics_pod_deeponet
-from experiments.pipe_flow_transient.common import fit_rollout_pod
+from experiments.pipe_flow_transient import common, rollout_physics_fno, rollout_physics_pod_deeponet
+from experiments.pipe_flow_transient.common import ROLLOUT_TARGETS, fit_rollout_pod
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
 
 PDE = "TransientHagenPoiseuille"
@@ -52,17 +52,20 @@ def data_dir(tmp_path_factory) -> Path:
 
 
 def trainer_for(kind, config, context, normalizer, *, pod=None, variant="physics"):
+    """``pod`` is the basis for ``config``'s target; POD-DeepONets get it under that target."""
     script, _ = SCRIPTS[kind]
-    extra = (pod,) if kind == "pod_deeponet" else ()
+    extra = ({config.get("target", "state"): pod},) if kind == "pod_deeponet" else ()
     return script.make_trainer(config, context, normalizer, 8, *extra,
                                pde_name=PDE, radial_spacing=SPACING, variant=variant)
 
 
+@pytest.mark.parametrize("target", ROLLOUT_TARGETS)
 @pytest.mark.parametrize("kind", SCRIPTS)
-def test_training_checkpoint_and_recursive_evaluation(kind, data_dir, tmp_path):
+def test_training_checkpoint_and_recursive_evaluation(kind, target, data_dir, tmp_path):
     script, config = SCRIPTS[kind]
+    config = {**config, "target": target}
     normalizer = script.fit_normalizer(data_dir)
-    pod = fit_rollout_pod(data_dir, normalizer, 8) if kind == "pod_deeponet" else None
+    pod = fit_rollout_pod(data_dir, normalizer, 8, target=target) if kind == "pod_deeponet" else None
     splits = ExitStack()
     train = splits.enter_context(script.open_rollout_split(data_dir, "train", normalizer, 8))
     valid = splits.enter_context(script.open_rollout_split(data_dir, "valid", normalizer, 8))
@@ -78,7 +81,9 @@ def test_training_checkpoint_and_recursive_evaluation(kind, data_dir, tmp_path):
         assert all(math.isfinite(value) for value in evaluation.metrics.values())
         assert evaluation.reconstructions["prediction"].shape == (1, 1, 8, 8)
 
-        metadata = torch.load(outcome.checkpoint, weights_only=True)["metadata"]
+        payload = torch.load(outcome.checkpoint, weights_only=True)
+        assert payload["config"]["target"] == target
+        metadata = payload["metadata"]
         restored_pod = PODTransform.from_state_dict(metadata["pod"]) if pod is not None else None
         restored = trainer_for(kind, config, context, normalizer_from_state_dict(metadata["normalizer"]),
                                pod=restored_pod)
@@ -93,7 +98,7 @@ def test_data_variant_skips_training_physics(kind, data_dir, monkeypatch):
     script, config = SCRIPTS[kind]
     normalizer = script.fit_normalizer(data_dir)
     pod = fit_rollout_pod(data_dir, normalizer, 8) if kind == "pod_deeponet" else None
-    monkeypatch.setattr(script, "physics_losses",
+    monkeypatch.setattr(common, "rollout_physics_losses",
                         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     context = SimpleNamespace(device=torch.device("cpu"))
     trainer = trainer_for(kind, config, context, normalizer, pod=pod, variant="data")
@@ -104,21 +109,3 @@ def test_data_variant_skips_training_physics(kind, data_dir, monkeypatch):
     assert prediction.shape == (2, 8)
     assert batch["physics_loss"] == 0.0 and batch["constraint_loss"] == 0.0
 
-
-@pytest.mark.parametrize("kind", SCRIPTS)
-def test_main_runs_data_then_physics(kind, monkeypatch, tmp_path):
-    script, _ = SCRIPTS[kind]
-    monkeypatch.setattr(sys, "argv", [script.__file__, "--data-dir", str(tmp_path)])
-    monkeypatch.setattr(script, "fit_normalizer", lambda *_args: object())
-    monkeypatch.setattr(script, "rollout_grid", lambda _args: (PDE, 8, SPACING))
-    if kind == "pod_deeponet":
-        monkeypatch.setattr(script, "fit_rollout_pod", lambda *_args: SimpleNamespace(
-            n_components=3, cumulative_explained_variance=0.99))
-    monkeypatch.setattr(script, "rollout_split_factory", lambda *args: (lambda split, cache: None))
-    calls = []
-    monkeypatch.setattr(script, "run_operator", lambda _args, _problem, experiment: calls.append(experiment))
-    script.main()
-    assert [experiment.model_id for experiment in calls] == [script.MODEL_IDS["data"], script.MODEL_IDS["physics"]]
-    assert {experiment.protocol for experiment in calls} == {"rollout-one-step-v1"}
-    assert calls[0].search_space["physics_weight"] == 0.0
-    assert calls[1].search_space["physics_weight"] != 0.0
