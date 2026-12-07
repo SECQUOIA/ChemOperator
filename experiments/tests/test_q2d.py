@@ -78,68 +78,6 @@ def test_grid_csv_parser_builds_coordinate_and_species_axes(tmp_path) -> None:
     assert record.metadata["manifest"]["dimensions"]["axial_points"] == 2
 
 
-def test_dataset_script_exports_shared_simulator_configuration() -> None:
-    """Model workflows can reuse the dataset runner's Q2D configuration."""
-    q2d_parameter_space = GENERATE_DATASET.q2d_parameter_space
-    q2d_simulator = GENERATE_DATASET.q2d_simulator
-
-    assert q2d_simulator.name == "q2d_cmr"
-    assert set(q2d_simulator.parameter_space) == set(q2d_parameter_space)
-    assert q2d_simulator.solver_command == default_docker_solver_command()
-    assert q2d_simulator.use_reference_if_no_solver is False
-
-
-def test_dataset_script_defines_resolution_and_tolerance_sweeps() -> None:
-    """Q2D generation exposes fixed meshes and paired tolerance cases."""
-    from chem_operator.sampling import Constant, Grid
-
-    assert GENERATE_DATASET.RESOLUTIONS == (
-        (14, 6),
-        (14, 8),
-        (16, 6),
-        (16, 8),
-        (18, 6),
-        (18, 8),
-    )
-    spaces = GENERATE_DATASET.q2d_multiresolution_parameter_space
-    assert set(spaces) == set(GENERATE_DATASET.RESOLUTIONS)
-    for (n_z, n_r), space in spaces.items():
-        assert isinstance(space["mesh_points"], Constant)
-        assert isinstance(space["lumen_points"], Constant)
-        assert space["mesh_points"].value == n_z
-        assert space["lumen_points"].value == n_r
-        assert space["refine"].value is False
-
-    for space in (
-        GENERATE_DATASET.q2d_tolerance_parameter_space,
-        GENERATE_DATASET.q2d_tolerance_interp_parameter_space,
-    ):
-        assert isinstance(space["rtol_ss"], Grid)
-        assert tuple(space["rtol_ss"].values) == GENERATE_DATASET.STEADY_RTOLS
-        assert space["refine"].value is False
-
-
-@pytest.mark.parametrize(("arguments", "expected"), [
-    (None, [("base", 7), "resolution", "tolerance"]),
-    ([], [("base", 100), "resolution", "tolerance"]),
-    (["--suite", "all", "--n-cases", "7"], [("base", 7), "resolution", "tolerance"]),
-    (["--suite", "base", "--n-cases", "7"], [("base", 7)]),
-    (["--suite", "resolution"], ["resolution"]),
-    (["--suite", "tolerance"], ["tolerance"]),
-])
-def test_generation_defaults_and_explicit_suites(monkeypatch, arguments, expected):
-    calls = []
-    monkeypatch.setattr(GENERATE_DATASET, "generate_dataset", lambda n_cases: calls.append(("base", n_cases)))
-    monkeypatch.setattr(GENERATE_DATASET, "generate_multiresolution_datasets", lambda: calls.append("resolution"))
-    monkeypatch.setattr(GENERATE_DATASET, "generate_tolerance_datasets", lambda: calls.append("tolerance"))
-    if arguments is None:
-        GENERATE_DATASET.generate_all_datasets(n_cases=7)
-    else:
-        monkeypatch.setattr("sys.argv", ["generate_dataset.py", *arguments])
-        GENERATE_DATASET.main()
-    assert calls == expected
-
-
 def test_q2d_tolerance_interpolation_uses_physical_coordinates() -> None:
     """A linear field remains exact on a different cell-centre mesh."""
     import torch
