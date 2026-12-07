@@ -7,8 +7,7 @@ from typing import Any, Mapping
 
 import torch
 
-from chem_operator._models.deeponet import _PODOnlyDeepONet
-from chem_operator.models import PODTransform
+from chem_operator.models import DeepXDEPODDeepONet, PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.experiments import parse_operator_args, split_max_cases
 from experiments.pipe_flow_transient.common import (
@@ -34,7 +33,7 @@ class PODRolloutDeepXDE(RolloutDeepXDEGrid):
             raise ValueError("POD basis must represent one radial profile.")
         branch_width = n_radial + len(BRANCH_CONSTANT_NAMES) + 2
         super().__init__(
-            _PODOnlyDeepONet(branch_width, pod, rollout_architecture(config)),
+            DeepXDEPODDeepONet(branch_width, pod, rollout_architecture(config)),
             n_radial,
         )
 
