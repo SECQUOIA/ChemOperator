@@ -279,10 +279,32 @@ def _run_plot_name(run: RunArtifacts) -> Path:
     return Path(run.path.name)
 
 
+def _plot_comparison(runs: tuple[RunArtifacts, ...], destination: Path, *, cases: int,
+                     labels: Sequence[str] | None, xlog: bool,
+                     overlay: bool) -> list[Path]:
+    """Write validation history, tuning, and (optionally) overlay comparisons."""
+    saved = [plot_experiment_histories(
+        runs, output=destination / "validation_history.png",
+        metric="relative_l2", split="val")]
+    tuning = plot_tuning_comparison(runs, destination / "tuning_progress.png")
+    if tuning is not None:
+        saved.append(tuning)
+    if overlay:
+        path = _overlay(runs, destination, cases, labels, xlog=xlog)
+        if path is not None:
+            saved.append(path)
+    return saved
+
+
 def plot_selected_runs(runs: tuple[RunArtifacts, ...], output_dir: Path,
                        *, cases: int, labels: Sequence[str] | None = None,
                        xlog: bool = False) -> tuple[Path, ...]:
-    """Plot each run and overlay comparable runs.
+    """Plot each run, overlay comparable runs, and compare every model.
+
+    ``comparisons/group_N/`` holds runs that share a test set and reference
+    arrays. ``comparisons/all/`` compares every selected run; it includes the
+    reconstruction overlay only when all runs form one comparable group, since
+    the overlay draws a single reference.
 
     ``labels`` limits reconstruction figures and overlays to those channels,
     which keeps problems with many saved fields (e.g. CSTR species) bounded.
@@ -297,15 +319,13 @@ def plot_selected_runs(runs: tuple[RunArtifacts, ...], output_dir: Path,
         tuning = plot_tuning_progress(run.path, destination / "tuning_progress.png")
         if tuning is not None:
             saved.append(tuning)
-    for index, group in enumerate(comparison_groups(runs), start=1):
-        destination = output_dir / "comparisons" / f"group_{index}"
-        saved.append(plot_experiment_histories(
-            group, output=destination / "validation_history.png",
-            metric="relative_l2", split="val"))
-        tuning = plot_tuning_comparison(group, destination / "tuning_progress.png")
-        if tuning is not None:
-            saved.append(tuning)
-        overlay = _overlay(group, destination, cases, labels, xlog=xlog)
-        if overlay is not None:
-            saved.append(overlay)
+    groups = comparison_groups(runs)
+    for index, group in enumerate(groups, start=1):
+        saved.extend(_plot_comparison(
+            group, output_dir / "comparisons" / f"group_{index}",
+            cases=cases, labels=labels, xlog=xlog, overlay=True))
+    if len(runs) > 1:
+        saved.extend(_plot_comparison(
+            runs, output_dir / "comparisons" / "all", cases=cases, labels=labels,
+            xlog=xlog, overlay=len(groups) == 1 and len(groups[0]) == len(runs)))
     return tuple(saved)

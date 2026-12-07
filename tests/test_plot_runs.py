@@ -151,7 +151,28 @@ def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path) -> None:
         assert (output / model / run_id / "case_00.png").is_file()
     assert (output / "comparisons" / "group_1" / "validation_history.png").is_file()
     assert (output / "comparisons" / "group_1" / "reconstruction_overlay.png").is_file()
+    # all/ compares every model, but cannot overlay runs with different references.
+    assert (output / "comparisons" / "all" / "validation_history.png").is_file()
+    assert not (output / "comparisons" / "all" / "reconstruction_overlay.png").exists()
     assert all(path.is_file() for path in saved)
+
+
+def test_plot_selected_runs_compares_all_models_without_groups(tmp_path: Path) -> None:
+    root = tmp_path / "runs"
+    stamp = "2025-01-01T00:00:00+00:00"
+    a = _run(root, "model_a", "a", stamp=stamp)
+    b = _run(root, "model_b", "b", stamp=stamp, protocol="different")
+    parser = _parser(root)
+    runs = select_plot_runs(parser.parse_args(["--run", str(a), "--run", str(b)]),
+                            parser, problem_id="synthetic")
+    assert comparison_groups(runs) == ()
+    output = tmp_path / "plots"
+
+    saved = plot_selected_runs(runs, output, cases=1)
+
+    assert output / "comparisons" / "all" / "validation_history.png" in saved
+    assert not (output / "comparisons" / "group_1").exists()
+    assert not (output / "comparisons" / "all" / "reconstruction_overlay.png").exists()
 
 
 def test_comparison_groups_keep_training_fractions_apart(tmp_path: Path) -> None:
@@ -225,4 +246,5 @@ def test_plot_selected_runs_supports_log_time_axis(tmp_path: Path) -> None:
 
     assert (output / "model_a" / "a" / "case_00.png").is_file()
     assert (output / "comparisons" / "group_1" / "reconstruction_overlay.png").is_file()
+    assert (output / "comparisons" / "all" / "reconstruction_overlay.png").is_file()
     assert all(path.is_file() for path in saved)

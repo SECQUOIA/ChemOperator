@@ -157,8 +157,10 @@ uv run bash experiments/src/experiments/plot_all.sh
 
 `--runs-root` changes discovery, `--output-dir` changes the plot root, and
 `--cases N` selects a positive number of reconstructions. Individual outputs
-use `<model_id>/<run-id>/`; overlays use `comparisons/group_N/`. Matplotlib
-renders text by default; `--use-tex` requires an external LaTeX installation.
+use `<model_id>/<run-id>/`; overlays of comparable runs use
+`comparisons/group_N/`, and `comparisons/all/` compares every selected model
+(validation history and tuning; overlay only when all runs are comparable).
+Matplotlib renders text by default; `--use-tex` requires an external LaTeX installation.
 
 ## Problem-specific behavior
 
