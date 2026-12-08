@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numbers
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -69,10 +70,10 @@ def _escape_latex_text(text: str) -> str:
 
 
 def _is_zero_sentinel(value: Any) -> bool:
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
         return False
-    if isinstance(value, (int, float)):
-        return value == 0
+    if isinstance(value, numbers.Real):
+        return float(value) == 0.0
     if isinstance(value, str):
         return value.strip() in {"0", "0.0"}
     return False
@@ -109,7 +110,7 @@ def format_search_space_parameter(
         ]
         if len(formatted) == 1:
             return formatted[0]
-        return r"$\{" + ", ".join(formatted) + r"\}$" if latex else "{" + ", ".join(formatted) + "}"
+        return r"$\{$" + ", ".join(formatted) + r"$\}$" if latex else "{" + ", ".join(formatted) + "}"
 
     if isinstance(value, (list, tuple)):
         formatted = [

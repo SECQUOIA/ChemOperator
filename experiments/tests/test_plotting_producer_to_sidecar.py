@@ -153,10 +153,11 @@ def test_transient_pipe_rollout_producer_persists_params_into_case_metadata(
     meta_path = plots_dir / "rollout_deeponet" / "e2e" / "case_metadata.json"
     sidecar = json.loads(meta_path.read_text(encoding="utf-8"))
     params = sidecar["cases"][0]["parameters"]
-    assert params["radius"] == pytest.approx(1.25e-3)
-    assert params["length"] == pytest.approx(0.35)
-    assert params["pressure_drop"] == pytest.approx(65.0)
-    assert params["dynamic_viscosity"] == pytest.approx(1.2e-3)
-    assert params["density"] == pytest.approx(990.0)
+    # Exact float64 sampled precision preserved from metadata["params"] (no float32 truncation!)
+    assert params["radius"] == 1.25e-3
+    assert params["length"] == 0.35
+    assert params["pressure_drop"] == 65.0
+    assert params["dynamic_viscosity"] == 1.2e-3
+    assert params["density"] == 990.0
     assert params["n_time_points"] == 5
     assert params["n_radial_points"] == 6

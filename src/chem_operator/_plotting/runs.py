@@ -315,6 +315,12 @@ def _write_comparison_case_metadata(
             "coordinate_bounds": bounds,
         }
         params = _case_parameters_for_id(leader, data, index, case_id)
+        if params is None:
+            for sibling in group[1:]:
+                sibling_member = sibling.best_member
+                params = _case_parameters_for_id(sibling_member, {}, index, case_id)
+                if params is not None:
+                    break
         if params is not None:
             entry["parameters"] = params
         plotted_cases.append(entry)

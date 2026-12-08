@@ -295,7 +295,7 @@ def test_plot_runs_propagates_units_parent_run_ids_and_nonsequential_case_params
     )
     assert "parameters" not in meta_b["cases"][0]
 
-    # Comparison group records parent-aware run_ids
+    # Comparison group records parent-aware run_ids and falls back to sibling when leader lacks params
     comp_meta = json.loads(
         (out_dir / "comparisons" / "group_1" / "case_metadata.json").read_text(encoding="utf-8")
     )
@@ -303,24 +303,117 @@ def test_plot_runs_propagates_units_parent_run_ids_and_nonsequential_case_params
     assert comp_meta["run_ids"] == ["run_alpha", "run_beta"]
     assert comp_meta["cases"][0]["parameters"]["radius"] == pytest.approx(0.015)
 
+    # Reversed order (legacy run_beta without parameters first, run_alpha second) still populates parameters
+    rev_out = tmp_path / "plots_reversed"
+    plot_selected_runs((load_run(run_b), load_run(run_a)), rev_out, cases=1)
+    rev_comp = json.loads(
+        (rev_out / "comparisons" / "group_1" / "case_metadata.json").read_text(encoding="utf-8")
+    )
+    assert rev_comp["cases"][0]["parameters"]["radius"] == pytest.approx(0.015)
+
+
+def test_evaluate_fields_case_parameter_extraction_on_cached_split_and_subset(
+    tmp_path: Path,
+) -> None:
+    """evaluate_fields extracts exact case params from closed-reader CachedSplit and non-zero-offset Subsets."""
+    import torch
+    from torch import nn
+    from torch.utils.data import Dataset, Subset
+
+    from chem_operator._experiments.operator_workflow import (
+        evaluate_fields,
+        reader_split,
+    )
+
+    class _ClosableReader(Dataset):
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+        def __len__(self) -> int:
+            return 15
+
+        def __getitem__(self, idx: int) -> dict[str, Any]:
+            if self.closed:
+                raise RuntimeError("Reader already closed!")
+            return {
+                "metadata": {"params": {"radius": 0.001 + 0.00025 * idx, "case_tag": f"c{idx}"}},
+                "constant_inputs": {"pressure_drop": torch.tensor(10.0 * (idx + 1))},
+                "x": torch.ones(1, 4, dtype=torch.float32),
+                "y": torch.ones(1, 4, dtype=torch.float32),
+                "z": torch.linspace(0.0, 1.0, 4, dtype=torch.float32),
+            }
+
+    class _Adapter(Dataset):
+        def __init__(self, reader: _ClosableReader) -> None:
+            self.dataset = reader
+
+        def __len__(self) -> int:
+            return len(self.dataset)
+
+        def physical_item(self, idx: int) -> dict[str, Any]:
+            return self.dataset[idx]
+
+        def __getitem__(self, idx: int) -> dict[str, Any]:
+            raw = self.dataset[idx]
+            return {"x": raw["x"], "y": raw["y"], "z": raw["z"]}
+
+        def denormalize_output(self, tensor: torch.Tensor) -> torch.Tensor:
+            return tensor
+
+    class _Id(nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x
+
+    ctx = RunContext.create(tmp_path, problem="toy", model="fno", run_id="sub", seed=0, device="cpu")
+    trainer = SimpleNamespace(model=_Id(), config={"batch_size": 4})
+
+    # 1. Closed-reader CachedSplit preserves parameters without touching closed reader
+    with reader_split(_ClosableReader, _Adapter, cache=True) as cached_ds:
+        assert cached_ds.source.dataset.closed is True
+        out_cached = evaluate_fields(
+            trainer, cached_ds, ctx, labels=("u",), coordinate_names=("z",), cases=2
+        )
+        assert out_cached.metadata["selected_test_case_parameters"]["0"]["radius"] == 0.001
+        assert out_cached.metadata["selected_test_case_parameters"]["1"]["case_tag"] == "c1"
+
+        # 2. Non-zero-offset Subset(cached_ds, [5, 12]) attributes params of indices 5 and 12 (not 0 and 1!)
+        subset_ds = Subset(cached_ds, [5, 12])
+        out_subset = evaluate_fields(
+            trainer, subset_ds, ctx, labels=("u",), coordinate_names=("z",), cases=2
+        )
+        sel = out_subset.metadata["selected_test_case_parameters"]
+        assert sel["0"]["case_tag"] == "c5"
+        assert sel["0"]["radius"] == pytest.approx(0.001 + 0.00025 * 5)
+        assert sel["1"]["case_tag"] == "c12"
+        assert sel["1"]["radius"] == pytest.approx(0.001 + 0.00025 * 12)
+
 
 def test_format_search_space_parameter_and_export_search_space_table(tmp_path: Path) -> None:
     plain = format_search_space_parameter("latent_width", 0)
     assert "POD rank" in plain and "99.9%" in plain
     assert format_search_space_parameter("latent_width", "0") == plain
+    assert format_search_space_parameter("latent_width", np.int64(0)) == plain
+    assert format_search_space_parameter("latent_width", np.float32(0.0)) == plain
     # Boolean False must NOT match integer 0 sentinel
     assert format_search_space_parameter("latent_width", False) == "False"
+    assert format_search_space_parameter("latent_width", np.bool_(False)) == "False"
     assert format_search_space_parameter("latent_width", 32) == "32"
     assert format_search_space_parameter("width", 0) == "0"
 
-    # LaTeX-safe output escapes % and _ properly
+    # LaTeX-safe output escapes % and _ properly and avoids broken nested math mode
     tex_val = format_search_space_parameter("latent_width", 0, latex=True)
-    assert r"$\tau_{\mathrm{POD}} = 99.9\%$" in tex_val
+    assert tex_val == r"auto (POD rank at $\tau_{\mathrm{POD}} = 99.9\%$)"
 
-    # Supports sequences and Ray-style .categories objects
+    # Exact LaTeX string assertions for categorical domains (no inner/outer $ collision!)
     domain = SimpleNamespace(categories=[0, 32])
     domain_tex = format_search_space_parameter("latent_width", domain, latex=True)
-    assert r"\tau_{\mathrm{POD}} = 99.9\%" in domain_tex and "32" in domain_tex
+    assert domain_tex == r"$\{$auto (POD rank at $\tau_{\mathrm{POD}} = 99.9\%$), 32$\}$"
+
+    act_domain = SimpleNamespace(categories=["gelu", "tanh"])
+    assert format_search_space_parameter("activation", act_domain, latex=True) == r"$\{$gelu, tanh$\}$"
 
     # Export actual search_space.tex and verify booktabs LaTeX + JSON sidecar
     tex_path = tmp_path / "search_space.tex"
