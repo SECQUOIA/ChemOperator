@@ -39,6 +39,7 @@ class SimulationDatasetGenerator:
         self.seed = seed
         self.rejections: dict[str, list[dict]] = {}
         self.attempted_counts: dict[str, int] = {}
+        self._records_ledgers: dict[int, tuple[str, int, list[dict]]] = {}
         # self.overwrite = overwrite
 
         # if self.output_path.exists() and not self.overwrite:
@@ -89,6 +90,8 @@ class SimulationDatasetGenerator:
         record_idx = 0
         attempted = 0
         split_rejections: list[dict] = []
+        self.attempted_counts[split] = 0
+        self.rejections[split] = split_rejections
 
         print(f"{split = }")
 
@@ -103,16 +106,23 @@ class SimulationDatasetGenerator:
             ):
                 params = sampled_params | grid_params
                 attempted += 1
+                self.attempted_counts[split] = attempted
 
-                case = self.simulator.make_case(params)
+                stage = "make_case"
                 try:
+                    case = self.simulator.make_case(params)
+                    stage = "run_case"
                     record = self.simulator.run_case(case)
                 except Exception as e:
-                    print(f"Simulation case [{base_case_idx = },{record_idx = }] failed")
+                    print(
+                        f"Simulation case [{base_case_idx = },{record_idx = }] "
+                        f"failed during {stage}"
+                    )
                     print(e)
                     split_rejections.append(
                         {
                             "split": split,
+                            "stage": stage,
                             "base_case_idx": base_case_idx,
                             "grid_idx": grid_idx,
                             "seed": seed,
@@ -140,6 +150,11 @@ class SimulationDatasetGenerator:
 
         self.attempted_counts[split] = attempted
         self.rejections[split] = split_rejections
+        self._records_ledgers[id(records)] = (
+            split,
+            attempted,
+            deepcopy(split_rejections),
+        )
         return records
 
     def rejection_ledger(self, split: str) -> list[dict]:
@@ -154,26 +169,29 @@ class SimulationDatasetGenerator:
         overwrite: bool = False,
     ) -> Path:
         """Persist the rejection ledger for *split* to a standalone JSON file."""
+        if split not in self.attempted_counts:
+            raise KeyError(f"No generation ledger recorded for split {split!r}.")
         target = (
             Path(path)
             if path is not None
             else self.output_path / f"{self.simulator.name}_{split}_rejections.json"
         )
-        if target.exists() and not overwrite:
-            raise FileExistsError(f"{target} already exists. Use overwrite = True.")
         target.parent.mkdir(parents=True, exist_ok=True)
         entries = self.rejection_ledger(split)
+        n_attempted = self.attempted_counts[split]
         payload = {
             "simulator": self.simulator.name,
             "split": split,
-            "n_attempted": self.attempted_counts.get(split, len(entries)),
+            "n_cases": n_attempted - len(entries),
+            "n_attempted": n_attempted,
             "n_rejected": len(entries),
             "rejections": entries,
         }
-        target.write_text(
-            json.dumps(payload, indent=2, default=self._json_default) + "\n",
-            encoding="utf-8",
-        )
+        mode = "w" if overwrite else "x"
+        with target.open(mode, encoding="utf-8") as stream:
+            stream.write(
+                json.dumps(payload, indent=2, default=self._json_default) + "\n"
+            )
         return target
 
     def generate_splits(
@@ -235,6 +253,9 @@ class SimulationDatasetGenerator:
         split: str,
         records: list[SimulationRecord],
         overwrite: bool = False,
+        *,
+        rejections: list[dict] | None = None,
+        n_attempted: int | None = None,
     ) -> None:
         self.output_path.mkdir(parents=True, exist_ok=True)
         path = self.output_path / f"{self.simulator.name}_{split}.h5"
@@ -242,17 +263,37 @@ class SimulationDatasetGenerator:
         if path.exists() and not overwrite:
             raise FileExistsError(f"{path} already exists. Use overwrite = True.")
 
-        mode = "w" if overwrite else "x"
+        if rejections is not None:
+            split_rejections = list(rejections)
+            expected_attempted = len(records) + len(split_rejections)
+            if n_attempted is not None and n_attempted != expected_attempted:
+                raise ValueError(
+                    f"n_attempted ({n_attempted}) must equal len(records) + "
+                    f"len(rejections) ({expected_attempted})."
+                )
+            resolved_attempted = expected_attempted
+        else:
+            bound = self._records_ledgers.get(id(records))
+            if bound is not None and bound[0] == split and bound[1] == len(records) + len(bound[2]):
+                resolved_attempted = bound[1]
+                split_rejections = bound[2]
+            else:
+                split_rejections = []
+                resolved_attempted = len(records) if n_attempted is None else n_attempted
+                if resolved_attempted != len(records):
+                    raise ValueError(
+                        f"n_attempted ({resolved_attempted}) must equal len(records) "
+                        f"({len(records)}) when no rejections are provided."
+                    )
 
-        split_rejections = self.rejections.get(split, [])
-        n_attempted = self.attempted_counts.get(split, len(records) + len(split_rejections))
+        mode = "w" if overwrite else "x"
 
         with h5py.File(path, mode) as h5:
             h5.attrs["schema"] = "simulation-record-split-v0"
             h5.attrs["simulator"] = self.simulator.name
             h5.attrs["split"] = split
             h5.attrs["n_cases"] = len(records)
-            h5.attrs["n_attempted"] = n_attempted
+            h5.attrs["n_attempted"] = resolved_attempted
             h5.attrs["n_rejected"] = len(split_rejections)
             h5.attrs["rejections"] = json.dumps(
                 split_rejections, default=self._json_default

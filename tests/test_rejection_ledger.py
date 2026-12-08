@@ -10,25 +10,42 @@ import h5py
 import numpy as np
 import pytest
 
-from chem_operator.datasets import CaseParameters, CaseSimulator, SimulationDatasetGenerator, SimulationRecord
-from chem_operator.sampling import Uniform
+from chem_operator.datasets import (
+    CaseParameters,
+    CaseSimulator,
+    SimulationDatasetGenerator,
+    SimulationRecord,
+)
+from chem_operator.sampling import Grid, Uniform
 
 
 class _FlakySimulator(CaseSimulator):
     name = "flaky_sim"
 
-    def __init__(self, fail_threshold: float = 0.5) -> None:
+    def __init__(
+        self,
+        fail_threshold: float = 0.5,
+        *,
+        make_case_fail_below: float | None = None,
+        with_grid: bool = False,
+    ) -> None:
         self.fail_threshold = fail_threshold
-        self._space = {"x": Uniform(0.0, 1.0)}
+        self.make_case_fail_below = make_case_fail_below
+        self._space: dict[str, Any] = {"x": Uniform(0.0, 1.0)}
+        if with_grid:
+            self._space["g"] = Grid([1.0, 2.0])
 
     @property
     def parameter_space(self) -> Mapping[str, Any]:
         return self._space
 
     def make_case(self, params: Mapping[str, Any]) -> CaseParameters:
+        x = float(params["x"])
+        if self.make_case_fail_below is not None and x < self.make_case_fail_below:
+            raise ValueError(f"Invalid construction parameter: x={x:.4f}")
         return CaseParameters(
-            initial_conditions={"x": float(params["x"])},
-            geometry={},
+            initial_conditions={"x": x},
+            geometry={"g": float(params.get("g", 1.0))},
             controls={},
             solver_parameters={},
             mechanism_parameters={},
@@ -36,50 +53,116 @@ class _FlakySimulator(CaseSimulator):
 
     def run_case(self, case: CaseParameters) -> SimulationRecord:
         x = case.initial_conditions["x"]
-        if x >= self.fail_threshold:
-            raise ValueError(f"Admissibility failed: x={x:.4f} >= {self.fail_threshold}")
+        g = case.geometry["g"]
+        if x * g >= self.fail_threshold:
+            raise ValueError(f"Admissibility failed: x*g={x * g:.4f} >= {self.fail_threshold}")
         return SimulationRecord(
             coordinates={"z": np.array([0.0, 1.0])},
-            fields={"u": np.array([x, 2.0 * x])},
-            constants={"x": x},
+            fields={"u": np.array([x, g * x])},
+            constants={"x": x, "g": g},
             metadata={"units": {"z": "m", "u": "m/s"}},
         )
 
 
-def test_rejection_ledger_persisted_in_hdf5_and_json(tmp_path: Path) -> None:
-    sim = _FlakySimulator(fail_threshold=0.5)
+def test_rejection_ledger_persisted_in_hdf5_and_json_with_grid(tmp_path: Path) -> None:
+    sim = _FlakySimulator(fail_threshold=0.9, make_case_fail_below=0.2, with_grid=True)
     gen = SimulationDatasetGenerator(sim, tmp_path, seed=123)
     records = gen.generate_split("train", n_cases=10, seed=123)
     ledger = gen.rejection_ledger("train")
 
-    assert len(records) + len(ledger) == 10
+    # 10 base cases x 2 grid points = 20 attempted
+    assert gen.attempted_counts["train"] == 20
+    assert len(records) + len(ledger) == 20
     assert len(ledger) > 0
-    assert gen.attempted_counts["train"] == 10
+    stages = {entry["stage"] for entry in ledger}
+    assert "make_case" in stages and "run_case" in stages
 
-    for entry in ledger:
-        assert entry["split"] == "train"
-        assert entry["seed"] == 123
-        assert entry["exception_type"] == "ValueError"
-        assert "Admissibility failed" in entry["reason"]
-        assert entry["params"]["x"] >= 0.5
+    # Accepted and rejected (base_case_idx, grid_idx) pairs partition the full 10x2 grid
+    accepted_pairs = {
+        (rec.metadata["base_case_idx"], rec.metadata["grid_idx"]) for rec in records
+    }
+    rejected_pairs = {(e["base_case_idx"], e["grid_idx"]) for e in ledger}
+    assert accepted_pairs.isdisjoint(rejected_pairs)
+    assert accepted_pairs | rejected_pairs == {
+        (b, g) for b in range(10) for g in range(2)
+    }
+
+    # Defensive copy: mutating returned ledger must not alter internal state
+    ledger[0]["reason"] = "MUTATED"
+    assert gen.rejection_ledger("train")[0]["reason"] != "MUTATED"
 
     gen.save_split("train", records, overwrite=False)
     h5_path = tmp_path / "flaky_sim_train.h5"
     with h5py.File(h5_path, "r") as h5:
         assert int(h5.attrs["n_cases"]) == len(records)
-        assert int(h5.attrs["n_attempted"]) == 10
+        assert int(h5.attrs["n_attempted"]) == 20
         assert int(h5.attrs["n_rejected"]) == len(ledger)
         stored = json.loads(h5.attrs["rejections"])
         assert len(stored) == len(ledger)
-        assert stored[0]["exception_type"] == "ValueError"
-        assert stored[0]["params"]["x"] == pytest.approx(ledger[0]["params"]["x"])
+        assert {e["stage"] for e in stored} == stages
 
     json_path = gen.write_rejection_ledger("train")
     assert json_path == tmp_path / "flaky_sim_train_rejections.json"
     saved = json.loads(json_path.read_text(encoding="utf-8"))
-    assert saved["n_attempted"] == 10
+    assert saved["n_cases"] == len(records)
+    assert saved["n_attempted"] == 20
     assert saved["n_rejected"] == len(ledger)
-    assert len(saved["rejections"]) == len(ledger)
 
     with pytest.raises(FileExistsError):
         gen.write_rejection_ledger("train", overwrite=False)
+
+    custom_path = tmp_path / "custom" / "ledger.json"
+    written = gen.write_rejection_ledger("train", path=custom_path, overwrite=True)
+    assert written == custom_path
+    assert json.loads(custom_path.read_text(encoding="utf-8"))["n_attempted"] == 20
+
+    with pytest.raises(KeyError, match="unknown_split"):
+        gen.write_rejection_ledger("unknown_split")
+
+
+def test_save_split_binds_ledger_to_exact_records_across_regenerations(tmp_path: Path) -> None:
+    """Generating the same split twice and saving the first list must preserve the first ledger."""
+    sim = _FlakySimulator(fail_threshold=0.5)
+    gen = SimulationDatasetGenerator(sim, tmp_path, seed=1)
+    records_a = gen.generate_split("train", n_cases=8, seed=10)
+    ledger_a = gen.rejection_ledger("train")
+
+    _records_b = gen.generate_split("train", n_cases=4, seed=99)
+    assert gen.attempted_counts["train"] == 4
+
+    gen.save_split("train", records_a, overwrite=False)
+    with h5py.File(tmp_path / "flaky_sim_train.h5", "r") as h5:
+        assert int(h5.attrs["n_cases"]) == len(records_a)
+        assert int(h5.attrs["n_attempted"]) == 8
+        assert int(h5.attrs["n_rejected"]) == len(ledger_a)
+        stored = json.loads(h5.attrs["rejections"])
+        assert all(entry["seed"] == 10 for entry in stored)
+
+    # Saving an externally constructed list must not inherit stale rejections
+    external = list(records_a[:1])
+    gen.save_split("train", external, overwrite=True)
+    with h5py.File(tmp_path / "flaky_sim_train.h5", "r") as h5:
+        assert int(h5.attrs["n_cases"]) == 1
+        assert int(h5.attrs["n_attempted"]) == 1
+        assert int(h5.attrs["n_rejected"]) == 0
+        assert json.loads(h5.attrs["rejections"]) == []
+
+
+@pytest.mark.parametrize("threshold", [0.0, 2.0])
+def test_rejection_ledger_boundary_all_rejected_and_zero_rejected(
+    tmp_path: Path, threshold: float
+) -> None:
+    sim = _FlakySimulator(fail_threshold=threshold)
+    gen = SimulationDatasetGenerator(sim, tmp_path, seed=5)
+    records = gen.generate_split("valid", n_cases=4, seed=5)
+    gen.save_split("valid", records, overwrite=False)
+    with h5py.File(tmp_path / "flaky_sim_valid.h5", "r") as h5:
+        if threshold == 0.0:
+            assert int(h5.attrs["n_cases"]) == 0
+            assert int(h5.attrs["n_rejected"]) == 4
+            assert int(h5.attrs["n_attempted"]) == 4
+        else:
+            assert int(h5.attrs["n_cases"]) == 4
+            assert int(h5.attrs["n_rejected"]) == 0
+            assert int(h5.attrs["n_attempted"]) == 4
+            assert json.loads(h5.attrs["rejections"]) == []

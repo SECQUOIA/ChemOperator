@@ -630,11 +630,39 @@ def parse_q2d_grid_csv(
                 group: [species for _, species in items]
                 for group, items in groups.items()
             },
+            "units": _q2d_units(fields),
             "mechanism_files": _mechanism_file_values(input_values),
             "manifest": manifest,
             "input_values": input_values,
         },
     )
+
+
+def _q2d_units(fields: Mapping[str, Any]) -> dict[str, str]:
+    unit_defaults = {
+        "z": "m",
+        "r": "m",
+        "T": "K",
+        "gas_temperature": "K",
+        "solid_temperature": "K",
+        "P": "Pa",
+        "pressure": "Pa",
+        "X": "-",
+        "Y": "-",
+        "Z": "-",
+        "theta": "-",
+        "region_mask": "-",
+        "velocity_axial": "m/s",
+        "velocity_radial": "m/s",
+        "u": "m/s",
+        "v": "m/s",
+        "rho": "kg/m^3",
+        "density": "kg/m^3",
+    }
+    return {
+        key: unit_defaults.get(key, "-")
+        for key in ("z", "r", *fields.keys())
+    }
 
 
 def _read_legacy_csv(path: str | Path) -> tuple[list[str], np.ndarray]:
@@ -742,6 +770,7 @@ def parse_legacy_solution(
             fraction_group: gas_species,
             "theta": surface_species,
         },
+        "units": _q2d_units(fields),
         "mechanism_files": _mechanism_file_values(values),
         "input_values": values,
     }
