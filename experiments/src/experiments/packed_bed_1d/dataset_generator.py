@@ -1,6 +1,8 @@
 from pathlib import Path
+import math
 import os
 import time
+import warnings
 from copy import deepcopy
 from collections.abc import Mapping
 from typing import Any
@@ -40,6 +42,20 @@ def make_tutorial_case() -> CaseParameters:
 
 
 class _PackedBedModel:
+    """1D steady heterogeneous catalytic packed-bed DAE model.
+
+    Membrane boundary model (when ``membrane_present=True``):
+    ``sweep_pressure`` [Pa] acts as a fixed partial-pressure reservoir of the
+    permeating species (default ``H2``). Trans-membrane mass flux follows a
+    bidirectional linear permeance law
+    ``j = -(permeability / thickness) * (p * X_m - p_sweep) * W_m``
+    [kg m^-2 s^-1], where permeability uses Cantera molar units
+    [kmol m^-1 s^-1 Pa^-1] (or consistent SI molar units scaled by ``W_m``).
+    Permeating gas is assumed to enter or leave at the local bed temperature
+    ``T(z)``, so its enthalpy flux cancels in the non-conservative temperature
+    balance.
+    """
+
     def __init__(
         self,
         case: CaseParameters,
@@ -65,7 +81,9 @@ class _PackedBedModel:
         self.offset_Z = self.offset_Y + self.n_gas
         self.n_var = self.offset_Z + self.n_surf
 
-        self.length = case.geometry["length"]
+        self.length = float(case.geometry["length"])
+        if not math.isfinite(self.length) or self.length <= 0.0:
+            raise ValueError(f"Packed-bed length must be finite and positive; got {self.length}.")
         radius = case.geometry["radius"]
         porosity = case.geometry["porosity"]
         tortuosity = case.geometry["tortuosity"]
@@ -146,15 +164,16 @@ class _PackedBedModel:
         mu = self.gas.viscosity
         rho = self.gas.density
 
-        memsp_pres = p * self.gas.X[self.membrane_sp_ind]
-        membrane_flux = (
-            -self.permeance
-            * (memsp_pres - self.p_sweep)
-            * self.W_g[self.membrane_sp_ind]
-        )
-        mem_mass_source = (
-            self.area2vol * membrane_flux * float(bool(self.membrane_present))
-        )
+        if self.membrane_present:
+            memsp_pres = p * self.gas.X[self.membrane_sp_ind]
+            membrane_flux = (
+                -self.permeance
+                * (memsp_pres - self.p_sweep)
+                * self.W_g[self.membrane_sp_ind]
+            )
+            mem_mass_source = self.area2vol * membrane_flux
+        else:
+            mem_mass_source = 0.0
 
         sum_continuity = self.As * np.sum(sdot_g * self.W_g) + self.phi * np.sum(
             wdot_g * self.W_g
@@ -166,7 +185,8 @@ class _PackedBedModel:
             self.phi * np.multiply(wdot_g, self.W_g)
             + self.As * np.multiply(sdot_g, self.W_g)
         )
-        species_source[self.membrane_sp_ind] += mem_mass_source
+        if self.membrane_present:
+            species_source[self.membrane_sp_ind] += mem_mass_source
         res[self.offset_Y : self.offset_Y + self.n_gas] = (
             dYdz + (Y * total_continuity - species_source) / rhou
         )
@@ -188,14 +208,39 @@ class _PackedBedModel:
             res[self.offset_T] -= (conv_term - chem_term) / (rhou * cp)
 
     @staticmethod
-    def _check_solver_state(state: Any) -> None:
+    def _extract_valid_state(state: Any) -> tuple[float, np.ndarray]:
         flag = getattr(state, "flag", 0)
+        values = getattr(state, "values", None)
+        errors = getattr(state, "errors", None)
+        raw_t = getattr(values, "t", None)
+        if raw_t is None and errors is not None:
+            raw_t = getattr(errors, "t", None)
+        message = getattr(state, "message", "")
+
         if flag is not None and int(flag) < 0:
-            message = getattr(state, "message", "")
-            z_val = getattr(getattr(state, "values", None), "t", None)
             raise RuntimeError(
-                f"IDA solver failed at z={z_val} (flag={flag}): {message}"
+                f"IDA solver failed at z={raw_t} (flag={flag}): {message}"
             )
+        if flag is not None and int(flag) == 99:
+            warnings.warn(
+                f"IDA solver warning at z={raw_t} (flag={flag}): {message}",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+
+        val_t = getattr(values, "t", None)
+        val_y = getattr(values, "y", None)
+        if val_t is None or val_y is None:
+            raise RuntimeError(
+                f"IDA solver returned missing state at z={raw_t} (flag={flag}): {message}"
+            )
+        t_val = float(val_t)
+        y_val = np.asarray(val_y, dtype=float).copy()
+        if not math.isfinite(t_val) or not np.isfinite(y_val).all():
+            raise RuntimeError(
+                f"IDA solver returned nonfinite state at z={t_val} (flag={flag})."
+            )
+        return t_val, y_val
 
     def solve(self) -> tuple[np.ndarray, np.ndarray]:
         if dae is None:
@@ -204,6 +249,9 @@ class _PackedBedModel:
                 "the packed-bed DAE."
             )
         y0, yprime0 = self.initial_state()
+        max_steps = int(self.case.solver_parameters["max_steps"])
+        if max_steps < 1:
+            raise ValueError(f"max_steps must be positive; got {max_steps}.")
 
         solver = dae(
             "ida",
@@ -212,7 +260,7 @@ class _PackedBedModel:
             atol=self.case.solver_parameters["atol"],
             rtol=self.case.solver_parameters["rtol"],
             algebraic_vars_idx=list(range(self.offset_Z, self.offset_Z + self.n_surf)),
-            max_steps=self.case.solver_parameters["max_steps"],
+            max_steps=max_steps,
             tstop=self.length,
             one_step_compute=True,
             old_api=False,
@@ -221,33 +269,35 @@ class _PackedBedModel:
         distance: list[float] = []
         solution: list[np.ndarray] = []
         state = solver.init_step(0.0, y0, yprime0)
-        self._check_solver_state(state)
+        t_curr, y_curr = self._extract_valid_state(state)
 
-        t_curr = float(state.values.t)
-        y_curr = np.asarray(state.values.y, dtype=float).copy()
+        steps_taken = 0
         while t_curr < self.length:
+            if steps_taken >= max_steps:
+                raise RuntimeError(
+                    f"IDA solver exceeded max_steps={max_steps} before reaching "
+                    f"z={self.length} (stopped at z={t_curr})."
+                )
             distance.append(t_curr)
             solution.append(y_curr)
             prev_t = t_curr
             state = solver.step(self.length)
-            self._check_solver_state(state)
-            t_curr = float(state.values.t)
-            y_curr = np.asarray(state.values.y, dtype=float).copy()
+            t_curr, y_curr = self._extract_valid_state(state)
+            steps_taken += 1
             if t_curr <= prev_t:
                 raise RuntimeError(
                     f"IDA solver did not advance past z={prev_t} (got z={t_curr})."
                 )
 
-        if t_curr > self.length and distance:
+        if t_curr > self.length:
+            if not distance:
+                raise RuntimeError(
+                    f"IDA initial coordinate z={t_curr} exceeds length={self.length}."
+                )
             t_prev = distance[-1]
             y_prev = solution[-1]
-            if np.isclose(t_curr, self.length, rtol=0.0, atol=1.0e-12 * max(1.0, self.length)):
-                t_curr = float(self.length)
-            else:
-                alpha = (self.length - t_prev) / (t_curr - t_prev)
-                y_curr = y_prev + alpha * (y_curr - y_prev)
-                t_curr = float(self.length)
-        elif t_curr > self.length:
+            alpha = (self.length - t_prev) / (t_curr - t_prev)
+            y_curr = y_prev + alpha * (y_curr - y_prev)
             t_curr = float(self.length)
 
         distance.append(t_curr)

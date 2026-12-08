@@ -2,23 +2,33 @@
 
 from __future__ import annotations
 
+import cantera as ct
 import numpy as np
 import pytest
 
 from experiments.packed_bed_1d import dataset_generator as pb
 
 
-def _sample_case(*, membrane_present: bool = True, solve_energy: bool = True):
+def _sample_case(
+    *,
+    membrane_present: bool = True,
+    solve_energy: bool = True,
+    sweep_pressure: float = 1.0e5,
+    inlet_X: dict[str, float] | None = None,
+    wall_temperature: float = 723.0,
+    length: float = 5.0e-2,
+    max_steps: int = 8000,
+):
     sim = pb.PackedBed1DSim()
-    return sim.make_case(
+    case = sim.make_case(
         {
             "T0": 673.15,
             "P0": 5.0e5,
             "inlet_velocity": 1.5e-3,
             "inlet_nh3_mole_fraction": 0.985,
-            "wall_temperature": 723.0,
+            "wall_temperature": wall_temperature,
             "diluent_species": "AR",
-            "length": 5.0e-2,
+            "length": length,
             "radius": 5.0e-3,
             "porosity": 0.5,
             "tortuosity": 2.0,
@@ -30,90 +40,134 @@ def _sample_case(*, membrane_present: bool = True, solve_energy: bool = True):
             "membrane_permeability": 1.0e-15,
             "membrane_thickness": 3.0e-6,
             "membrane_species": "H2",
-            "sweep_pressure": 1.0e5,
+            "sweep_pressure": sweep_pressure,
             "first_step_size": 1.0e-15,
             "atol": 1.0e-14,
             "rtol": 1.0e-6,
-            "max_steps": 8000,
+            "max_steps": max_steps,
         }
     )
+    if inlet_X is not None:
+        case.initial_conditions["gas/X"] = inlet_X
+    return case
 
 
-def test_species_residuals_sum_to_zero_with_active_membrane():
-    """Species mass-fraction residuals must satisfy sum_k(res[Y_k]) == 0 for sum_k(Y_k) == 1."""
-    case = _sample_case(membrane_present=True, solve_energy=True)
+@pytest.mark.parametrize(
+    ("mode", "membrane_present", "inlet_X", "sweep_pressure", "expected_sign"),
+    [
+        ("disabled", False, {"NH3": 0.985, "AR": 0.015}, 1.0e5, 0.0),
+        ("inflow", True, {"NH3": 0.985, "AR": 0.015}, 1.0e5, 1.0),
+        ("outflow", True, {"NH3": 0.4, "H2": 0.5, "AR": 0.1}, 1.0e4, -1.0),
+    ],
+)
+def test_species_elemental_and_enthalpy_conservation_from_first_principles(
+    mode: str,
+    membrane_present: bool,
+    inlet_X: dict[str, float],
+    sweep_pressure: float,
+    expected_sign: float,
+):
+    """Verify signed membrane source, mass-fraction sum, elemental flux, and full enthalpy closure."""
+    case = _sample_case(
+        membrane_present=membrane_present,
+        solve_energy=True,
+        sweep_pressure=sweep_pressure,
+        inlet_X=inlet_X,
+    )
     model = pb._PackedBedModel(
         case,
         pb.DEFAULT_MECHANISM_FILE_NAME,
         pb.DEFAULT_SURFACE_PHASE_NAME,
     )
-    y0, _ = model.initial_state()
-    yprime = np.zeros_like(y0)
-    res = np.zeros_like(y0)
-    model.residual(0.0, y0, yprime, res)
+    # initial_state() advances surface coverages to steady state (sdot_s ~ 0)
+    # and returns yprime0 = -res(0, y0, 0) = exact implied spatial derivatives.
+    y0, yprime0 = model.initial_state()
 
-    res_Y = res[model.offset_Y : model.offset_Y + model.n_gas]
-    assert np.isclose(np.sum(res_Y), 0.0, atol=1.0e-12)
-
-    # Verify individual membrane contribution scales inversely with rhou.
-    case_no_mem = _sample_case(membrane_present=False, solve_energy=True)
-    model_no_mem = pb._PackedBedModel(
-        case_no_mem,
-        pb.DEFAULT_MECHANISM_FILE_NAME,
-        pb.DEFAULT_SURFACE_PHASE_NAME,
-    )
-    res_no_mem = np.zeros_like(y0)
-    model_no_mem.residual(0.0, y0, yprime, res_no_mem)
+    # Check residual evaluates to zero at (y0, yprime0) for differential variables.
+    res_check = np.zeros_like(y0)
+    model.residual(0.0, y0, yprime0, res_check)
+    assert np.allclose(res_check[: model.offset_Z], 0.0, atol=1.0e-12)
 
     rhou = y0[model.offset_rhou]
-    delta_rhou_res = res_no_mem[model.offset_rhou] - res[model.offset_rhou]
-    assert delta_rhou_res != 0.0
-    # delta_rhou_res equals mem_mass_source = area2vol * membrane_flux.
-    expected_delta_res_Y = (
-        y0[model.offset_Y : model.offset_Y + model.n_gas] * delta_rhou_res
-    ) / rhou
-    expected_delta_res_Y[model.membrane_sp_ind] -= delta_rhou_res / rhou
-    observed_delta_res_Y = (
-        res[model.offset_Y : model.offset_Y + model.n_gas]
-        - res_no_mem[model.offset_Y : model.offset_Y + model.n_gas]
+    p = y0[model.offset_p]
+    T = y0[model.offset_T]
+    Y = y0[model.offset_Y : model.offset_Y + model.n_gas]
+    drhoudz = yprime0[model.offset_rhou]
+    dTdz = yprime0[model.offset_T]
+    dYdz = yprime0[model.offset_Y : model.offset_Y + model.n_gas]
+
+    # 1. Mass-fraction sum conservation: sum_k dY_k/dz == 0 identically.
+    assert np.isclose(np.sum(dYdz), 0.0, atol=1.0e-12)
+
+    # 2. Independently compute signed volumetric membrane mass source from first principles.
+    model.gas.TPY = T, p, Y
+    area2vol = 2.0 / case.geometry["radius"]
+    permeance = (
+        case.controls["membrane_permeability"] / case.controls["membrane_thickness"]
     )
-    assert np.allclose(observed_delta_res_Y, expected_delta_res_Y, rtol=1.0e-12, atol=1.0e-14)
+    W_g = model.gas.molecular_weights
+    h2_idx = model.gas.species_index("H2")
+    if membrane_present:
+        p_h2 = p * model.gas.X[h2_idx]
+        expected_mem_source = -area2vol * permeance * (p_h2 - sweep_pressure) * W_g[h2_idx]
+        assert np.sign(expected_mem_source) == expected_sign
+    else:
+        expected_mem_source = 0.0
 
+    # 3. Elemental molar flux conservation for every element (N, H, Ar):
+    #    sum_k (n_{e,k} / W_k) * d(rhou * Y_k)/dz == (n_{e,H2} / W_H2) * expected_mem_source
+    #    at surface steady state (sum_k n_{e,k} * sdot_g_k == 0).
+    d_rhou_Y_dz = rhou * dYdz + Y * drhoudz
+    assert np.isclose(np.sum(d_rhou_Y_dz), drhoudz, rtol=1.0e-12, atol=1.0e-12)
+    for elem in ("N", "H", "Ar"):
+        if elem not in model.gas.element_names:
+            continue
+        atoms = np.array(
+            [model.gas.n_atoms(k, elem) for k in range(model.n_gas)], dtype=float
+        )
+        lhs_elem_flux_deriv = float(np.sum((atoms / W_g) * d_rhou_Y_dz))
+        rhs_elem_source = float((atoms[h2_idx] / W_g[h2_idx]) * expected_mem_source)
+        # Surface steady state holds to ~1e-8 relative tolerance from Cantera advance_coverages_to_steady_state.
+        scale = max(abs(rhs_elem_source), float(np.sum(np.abs((atoms / W_g) * d_rhou_Y_dz))), 1.0)
+        assert np.isclose(lhs_elem_flux_deriv, rhs_elem_source, rtol=1.0e-6, atol=1.0e-7 * scale), (
+            f"[{mode}] Elemental {elem} conservation mismatch: lhs={lhs_elem_flux_deriv:.6e}, "
+            f"rhs={rhs_elem_source:.6e}"
+        )
 
-def test_energy_convective_term_has_volumetric_units_without_extra_circumference():
-    """Wall heat transfer must use volumetric 4/D_h = 2/R scaling without an extra 2*pi*R factor."""
-    case_heated = _sample_case(membrane_present=False, solve_energy=True)
-    case_adiabatic = _sample_case(membrane_present=False, solve_energy=True)
-    case_adiabatic.controls["wall_temperature"] = case_adiabatic.initial_conditions["gas/T"]
-
-    m_heated = pb._PackedBedModel(
-        case_heated, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
+    # 4. Full enthalpy balance closure (without canceling chem_term):
+    #    rhou * cp * dT/dz + sum_k (h_k / W_k) * d(rhou * Y_k)/dz
+    #      == (4 / D_h) * h_conv * (T_wall - T) + expected_mem_source * (h_H2 / W_H2)
+    cp = model.gas.cp_mass
+    hk_mass = model.gas.partial_molar_enthalpies / W_g  # J / kg
+    lhs_enthalpy_deriv = rhou * cp * dTdz + float(np.sum(hk_mass * d_rhou_Y_dz))
+    q_wall = (4.0 / (2.0 * case.geometry["radius"])) * case.controls["heat_transfer_coefficient"] * (
+        case.controls["wall_temperature"] - T
     )
-    m_adiab = pb._PackedBedModel(
-        case_adiabatic, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
+    rhs_enthalpy_source = q_wall + expected_mem_source * hk_mass[h2_idx]
+    assert np.isclose(lhs_enthalpy_deriv, rhs_enthalpy_source, rtol=1.0e-12, atol=1.0e-8), (
+        f"[{mode}] Enthalpy balance mismatch: lhs={lhs_enthalpy_deriv:.6e}, rhs={rhs_enthalpy_source:.6e}"
     )
-    y0, _ = m_heated.initial_state()
-    yprime = np.zeros_like(y0)
-    res_h = np.zeros_like(y0)
-    res_a = np.zeros_like(y0)
-    m_heated.residual(0.0, y0, yprime, res_h)
-    m_adiab.residual(0.0, y0, yprime, res_a)
 
-    delta_res_T = res_a[m_heated.offset_T] - res_h[m_heated.offset_T]
-    rhou = y0[m_heated.offset_rhou]
-    cp = m_heated.gas.cp_mass
-    expected_conv_slope = (
-        (4.0 / m_heated.D_h)
-        * m_heated.h_coeff
-        * (m_heated.T_wall - y0[m_heated.offset_T])
-        / (rhou * cp)
+
+def test_disabled_membrane_ignores_nan_sweep_pressure_and_validates_length():
+    """membrane_present=False must not propagate NaN from unused sweep_pressure; length <= 0 raises."""
+    case = _sample_case(membrane_present=False, sweep_pressure=float("nan"))
+    model = pb._PackedBedModel(
+        case, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
     )
-    assert np.isclose(delta_res_T, expected_conv_slope, rtol=1.0e-6)
+    y0, yprime0 = model.initial_state()
+    assert np.isfinite(yprime0).all()
+
+    bad_case = _sample_case(length=0.0)
+    with pytest.raises(ValueError, match="length must be finite and positive"):
+        pb._PackedBedModel(
+            bad_case, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
+        )
 
 
-def test_solve_passes_tstop_clips_overshoot_and_raises_on_ida_errors(monkeypatch):
-    """solve() must configure tstop=length, interpolate any overshoot to length, and raise on failure."""
-    case = _sample_case(membrane_present=False, solve_energy=True)
+def test_solve_tstop_clipping_max_steps_and_nonfinite_guards(monkeypatch):
+    """solve() must pass tstop=length, clip overshoot, enforce max_steps, and reject errors/NaNs."""
+    case = _sample_case(membrane_present=False, solve_energy=True, max_steps=5)
     model = pb._PackedBedModel(
         case, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
     )
@@ -124,10 +178,11 @@ def test_solve_passes_tstop_clips_overshoot_and_raises_on_ida_errors(monkeypatch
             self.y = y
 
     class FakeState:
-        def __init__(self, t, y, flag=0, message="IDA_SUCCESS"):
+        def __init__(self, t, y, flag=0, message="IDA_SUCCESS", errors=None):
             self.values = FakeValues(t, y)
             self.flag = flag
             self.message = message
+            self.errors = errors
 
     recorded_kwargs: dict[str, object] = {}
 
@@ -152,7 +207,7 @@ def test_solve_passes_tstop_clips_overshoot_and_raises_on_ida_errors(monkeypatch
     assert np.isclose(z[-1], model.length, atol=1.0e-12)
     assert sol.shape == (len(z), model.n_var)
 
-    # Defensive interpolation if an external solver slightly overshoots self.length
+    # Defensive linear interpolation if a solver overshoots self.length
     class OvershootingSolver(TStopSolver):
         def step(self, t_end):
             self._step_idx += 1
@@ -168,14 +223,42 @@ def test_solve_passes_tstop_clips_overshoot_and_raises_on_ida_errors(monkeypatch
     expected_T_end = sol_over[1, model.offset_T] + (0.05 - 0.03) / (0.055 - 0.03) * 25.0
     assert np.isclose(sol_over[-1, model.offset_T], expected_T_end, rtol=1.0e-12)
 
+    # Negative flag with values.t=None and errors.t set (real scikits.odes convention)
     class FailingSolver(TStopSolver):
         def step(self, t_end):
-            return FakeState(0.01, self._y0.copy(), flag=-1, message="IDA_TOO_MUCH_WORK")
+            return FakeState(
+                None,
+                None,
+                flag=-1,
+                message="IDA_TOO_MUCH_WORK",
+                errors=FakeValues(0.0123, None),
+            )
 
     monkeypatch.setattr(pb, "dae", lambda *a, **kw: FailingSolver(*a, **kw))
-    with pytest.raises(RuntimeError, match="IDA solver failed"):
+    with pytest.raises(RuntimeError, match="z=0.0123"):
         model.solve()
 
+    # Nonfinite coordinate NaN must raise instead of returning a trajectory ending in NaN
+    class NaNTimeSolver(TStopSolver):
+        def step(self, t_end):
+            return FakeState(float("nan"), self._y0.copy(), flag=0)
+
+    monkeypatch.setattr(pb, "dae", lambda *a, **kw: NaNTimeSolver(*a, **kw))
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.solve()
+
+    # Nonfinite state component must raise
+    class NaNStateSolver(TStopSolver):
+        def step(self, t_end):
+            bad_y = self._y0.copy()
+            bad_y[model.offset_T] = float("nan")
+            return FakeState(0.02, bad_y, flag=0)
+
+    monkeypatch.setattr(pb, "dae", lambda *a, **kw: NaNStateSolver(*a, **kw))
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.solve()
+
+    # Stalled step must raise
     class StalledSolver(TStopSolver):
         def step(self, t_end):
             return FakeState(0.0, self._y0.copy(), flag=0)
@@ -183,3 +266,27 @@ def test_solve_passes_tstop_clips_overshoot_and_raises_on_ida_errors(monkeypatch
     monkeypatch.setattr(pb, "dae", lambda *a, **kw: StalledSolver(*a, **kw))
     with pytest.raises(RuntimeError, match="did not advance"):
         model.solve()
+
+    # Exceeding max_steps across Python one-step loop must raise
+    class SlowStepSolver(TStopSolver):
+        def step(self, t_end):
+            self._step_idx += 1
+            return FakeState(0.001 * self._step_idx, self._y0.copy(), flag=0)
+
+    monkeypatch.setattr(pb, "dae", lambda *a, **kw: SlowStepSolver(*a, **kw))
+    with pytest.raises(RuntimeError, match="exceeded max_steps=5"):
+        model.solve()
+
+
+@pytest.mark.skipif(pb.dae is None, reason="scikits-odes (sundials extra) is not installed")
+@pytest.mark.parametrize("membrane_present", [False, True])
+def test_real_ida_integration_reaches_exact_length(membrane_present: bool):
+    """End-to-end SUNDIALS IDA check executed when the optional sundials extra is installed."""
+    case = _sample_case(membrane_present=membrane_present, solve_energy=True)
+    sim = pb.PackedBed1DSim()
+    record = sim.run_case(case)
+    z = record.coordinates["z"]
+    assert np.isclose(z[0], 0.0, atol=1.0e-15)
+    assert np.isclose(z[-1], case.geometry["length"], atol=1.0e-12)
+    assert np.isfinite(record.fields["T"]).all()
+    assert np.allclose(np.sum(record.fields["Y"], axis=-1), 1.0, atol=1.0e-5)
