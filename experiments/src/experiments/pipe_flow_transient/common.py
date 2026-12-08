@@ -582,110 +582,21 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
     target = rollout_target(trainer.config, normalizer)
     one_step = StreamingRegressionMetrics()
     timer = ForwardTimer(context.device)
-    tf_pde_sum = 0.0
-    tf_bc_sum = 0.0
-    tf_count = 0
-    tf_informer: PhysicsInformer | None = None
-    tf_pde_name: str | None = None
-    tf_radial_spacing: float | None = None
     with torch.no_grad():
         for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
             predicted = model(batch["branch"].to(context.device), batch["x"].to(context.device))
-            if (
-                "physicsnemo_pde" in batch
-                and "constants" in batch
-                and "t_now" in batch
-                and "t_next" in batch
-                and "current" in batch
-                and n_radial >= 3
-            ):
-                if tf_informer is None:
-                    raw_names = batch["physicsnemo_pde"]
-                    pde_cand = str(raw_names if isinstance(raw_names, str) else raw_names[0])
-                    x0 = batch["x"][0]
-                    dx0 = x0[1:] - x0[:-1]
-                    if pde_cand in PDE_REGISTRY and torch.allclose(
-                        dx0, dx0[0].expand_as(dx0), rtol=1.0e-4, atol=1.0e-6
-                    ):
-                        tf_pde_name = pde_cand
-                        tf_radial_spacing = float(dx0[0])
-                        tf_informer = make_physics_informer(
-                            tf_pde_name, tf_radial_spacing, context.device
-                        )
-                if tf_informer is not None and tf_pde_name is not None and tf_radial_spacing is not None:
-                    moved_batch = {
-                        k: v.to(device=context.device, dtype=predicted.dtype)
-                        if isinstance(v, torch.Tensor)
-                        else v
-                        for k, v in batch.items()
-                    }
-                    tf_pde, tf_bc = rollout_physics_losses(
-                        predicted,
-                        moved_batch,
-                        normalizer,
-                        tf_informer,
-                        pde_name=tf_pde_name,
-                        radial_spacing=tf_radial_spacing,
-                        target=target,
-                    )
-                    bs = int(predicted.shape[0])
-                    tf_pde_sum += float(tf_pde.detach().cpu()) * bs
-                    tf_bc_sum += float(tf_bc.detach().cpu()) * bs
-                    tf_count += bs
             predicted = target.decode(predicted.cpu(), batch["current"])
             reference = normalizer.denormalize(batch["y"], "velocity")
             one_step.update(predicted, reference)
         groups = load_rollout_trajectories(data_dir, "test", n_radial, max_cases)
         predictions = [recursive_rollout(model, target, normalizer, group, context.device, dtype, timer=timer)
                        for group in groups]
-        recursive_sums: dict[str, float] = {}
-        reference_sums: dict[str, float] = {}
-        shared_case_count = 0
-        shared_informer: PhysicsInformer | None = None
-        shared_spacing: float | None = None
-        for prediction_group, group in zip(predictions, groups):
-            for row in range(len(group.positions)):
-                prediction = prediction_group[row]
-                reference = group.reference[row]
-                times = group.times[row]
-                r = group.r[row]
-                constants = group.constants[row]
-                if len(times) >= 3 and n_radial >= 3:
-                    pde_cand = group.pde_names[row]
-                    x_cpu = r / constants[0]
-                    dx = x_cpu[1:] - x_cpu[:-1]
-                    if pde_cand in PDE_REGISTRY and torch.allclose(
-                        dx, dx[0].expand_as(dx), rtol=1.0e-4, atol=1.0e-6
-                    ):
-                        if shared_informer is None:
-                            shared_spacing = float(dx[0])
-                            shared_informer = make_physics_informer(
-                                pde_cand, shared_spacing, context.device
-                            )
-                        assert shared_spacing is not None
-                        rec_res = transient_pipe_shared_residuals(
-                            prediction.unsqueeze(0).to(context.device),
-                            times.unsqueeze(0).to(context.device),
-                            r.unsqueeze(0).to(context.device),
-                            constants.unsqueeze(0).to(context.device),
-                            shared_informer,
-                            radial_spacing=shared_spacing,
-                        )
-                        ref_res = transient_pipe_shared_residuals(
-                            reference.unsqueeze(0).to(context.device),
-                            times.unsqueeze(0).to(context.device),
-                            r.unsqueeze(0).to(context.device),
-                            constants.unsqueeze(0).to(context.device),
-                            shared_informer,
-                            radial_spacing=shared_spacing,
-                        )
-                        for key, val in rec_res.items():
-                            rec_key = f"recursive_{key}"
-                            recursive_sums[rec_key] = recursive_sums.get(rec_key, 0.0) + float(val.detach().cpu())
-                        for key, val in ref_res.items():
-                            ref_key = f"reference_{key}"
-                            reference_sums[ref_key] = reference_sums.get(ref_key, 0.0) + float(val.detach().cpu())
-                        shared_case_count += 1
+    collected_trajectories = (
+        (prediction[row], group.reference[row], group.times[row], group.r[row],
+         group.constants[row], group.pde_names[row])
+        for prediction, group in zip(predictions, groups)
+        for row in range(len(group.positions))
+    )
     scores = {f"one_step_{key}": value for key, value in one_step.compute().items()}
     scores.update(rollout_scores([(prediction, group.reference)
                                   for prediction, group in zip(predictions, groups)], normalizer))
@@ -701,14 +612,116 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
         arrays["r"].append(group.r[row].numpy())
     diagnostics = trainer.evaluate_losses(data, context)
     scores.update({key: value for key, value in diagnostics.items() if key.endswith("_loss")})
-    if "physics_loss" in scores:
-        scores["teacher_forced_physics_loss"] = float(scores["physics_loss"])
-    elif tf_count > 0:
-        scores["teacher_forced_physics_loss"] = tf_pde_sum / tf_count
-    if "constraint_loss" in scores:
-        scores["teacher_forced_constraint_loss"] = float(scores["constraint_loss"])
-    elif tf_count > 0:
-        scores["teacher_forced_constraint_loss"] = tf_bc_sum / tf_count
+
+    # Post-timer teacher-forced fallback strictly for trainers omitting physics/constraint losses
+    need_tf_pde = "pde_loss" not in scores
+    need_tf_bc = "boundary_loss" not in scores
+    if need_tf_pde or need_tf_bc:
+        tf_pde_sum = 0.0
+        tf_bc_sum = 0.0
+        tf_count = 0
+        tf_informer: PhysicsInformer | None = None
+        tf_pde_name: str | None = None
+        tf_radial_spacing: float | None = None
+        with torch.no_grad():
+            for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
+                if not (
+                    "physicsnemo_pde" in batch
+                    and "constants" in batch
+                    and "t_now" in batch
+                    and "t_next" in batch
+                    and "current" in batch
+                    and n_radial >= 3
+                ):
+                    break
+                if tf_informer is None:
+                    raw_names = batch["physicsnemo_pde"]
+                    pde_cand = str(raw_names if isinstance(raw_names, str) else raw_names[0])
+                    x0 = batch["x"][0]
+                    dx0 = x0[1:] - x0[:-1]
+                    if pde_cand in PDE_REGISTRY and torch.allclose(
+                        dx0, dx0[0].expand_as(dx0), rtol=1.0e-4, atol=1.0e-6
+                    ):
+                        tf_pde_name = pde_cand
+                        tf_radial_spacing = float(dx0[0])
+                        tf_informer = make_physics_informer(
+                            tf_pde_name, tf_radial_spacing, context.device
+                        )
+                if tf_informer is None or tf_pde_name is None or tf_radial_spacing is None:
+                    break
+                predicted = model(batch["branch"].to(context.device), batch["x"].to(context.device))
+                moved_batch = {
+                    k: v.to(device=context.device, dtype=predicted.dtype)
+                    if isinstance(v, torch.Tensor)
+                    else v
+                    for k, v in batch.items()
+                }
+                tf_pde, tf_bc = rollout_physics_losses(
+                    predicted,
+                    moved_batch,
+                    normalizer,
+                    tf_informer,
+                    pde_name=tf_pde_name,
+                    radial_spacing=tf_radial_spacing,
+                    target=target,
+                )
+                bs = int(predicted.shape[0])
+                tf_pde_sum += float(tf_pde.detach().cpu()) * bs
+                tf_bc_sum += float(tf_bc.detach().cpu()) * bs
+                tf_count += bs
+        if tf_count > 0:
+            if need_tf_pde:
+                scores["teacher_forced_physics_loss"] = tf_pde_sum / tf_count
+            if need_tf_bc:
+                scores["teacher_forced_constraint_loss"] = tf_bc_sum / tf_count
+    if "pde_loss" in scores:
+        scores["teacher_forced_physics_loss"] = float(scores["pde_loss"])
+    if "boundary_loss" in scores:
+        scores["teacher_forced_constraint_loss"] = float(scores["boundary_loss"])
+
+    # Post-timer recursive-trajectory shared-stencil residuals and reference baselines
+    recursive_sums: dict[str, float] = {}
+    reference_sums: dict[str, float] = {}
+    shared_case_count = 0
+    shared_informer: PhysicsInformer | None = None
+    shared_spacing: float | None = None
+    with torch.no_grad():
+        for prediction, reference, times, r, constants, pde_cand in collected_trajectories:
+            if len(times) < 3 or n_radial < 3 or pde_cand not in PDE_REGISTRY:
+                continue
+            x_cpu = r / constants[0]
+            dx = x_cpu[1:] - x_cpu[:-1]
+            if not torch.allclose(dx, dx[0].expand_as(dx), rtol=1.0e-4, atol=1.0e-6):
+                continue
+            if shared_informer is None:
+                shared_spacing = float(dx[0])
+                shared_informer = make_physics_informer(
+                    pde_cand, shared_spacing, context.device
+                )
+            assert shared_spacing is not None
+            rec_res = transient_pipe_shared_residuals(
+                prediction.unsqueeze(0).to(context.device),
+                times.unsqueeze(0).to(context.device),
+                r.unsqueeze(0).to(context.device),
+                constants.unsqueeze(0).to(context.device),
+                shared_informer,
+                radial_spacing=shared_spacing,
+            )
+            ref_res = transient_pipe_shared_residuals(
+                reference.unsqueeze(0).to(context.device),
+                times.unsqueeze(0).to(context.device),
+                r.unsqueeze(0).to(context.device),
+                constants.unsqueeze(0).to(context.device),
+                shared_informer,
+                radial_spacing=shared_spacing,
+            )
+            for key, val in rec_res.items():
+                rec_key = f"recursive_{key}"
+                recursive_sums[rec_key] = recursive_sums.get(rec_key, 0.0) + float(val.detach().cpu())
+            for key, val in ref_res.items():
+                ref_key = f"reference_{key}"
+                reference_sums[ref_key] = reference_sums.get(ref_key, 0.0) + float(val.detach().cpu())
+            shared_case_count += 1
     if shared_case_count > 0:
         for key, total in recursive_sums.items():
             scores[key] = total / shared_case_count

@@ -27,9 +27,7 @@ from typing import Any
 from chem_operator.experiments import (
     MetricSummary,
     RunArtifacts,
-    aggregate_metrics,
     load_run,
-    read_best_config,
 )
 
 _LATEX_ESCAPES: dict[str, str] = {
@@ -164,12 +162,10 @@ def parse_physics_model_id(
         return None
 
     proto = str(protocol or "").strip().lower()
-    if "rollout" in proto:
+    if "rollout" in proto or "rollout" in lowered:
         task = "rollout"
     elif "field" in proto or "cartesian" in proto or "operator" in proto:
         task = "operator_cartesian"
-    elif "rollout" in lowered:
-        task = "rollout"
     else:
         task = "operator_cartesian"
     return task, base_arch, variant
@@ -187,6 +183,30 @@ def _best_config_sha256(run_dir: Path) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _file_sha256(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _metrics_sha256(run: RunArtifacts) -> str:
+    digest = hashlib.sha256()
+    members = sorted(run.seed_members, key=lambda m: str(m.path))
+    for member in members:
+        rel = member.path.relative_to(run.path).as_posix() if member.path != run.path else "."
+        metrics_path = member.path / "metrics.csv"
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        if metrics_path.is_file():
+            digest.update(metrics_path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def run_identity_fingerprint(run_dir: str | Path) -> dict[str, Any]:
     """Return the canonical identity fingerprint for a completed run directory."""
     run = load_run(run_dir, require_complete=True)
@@ -199,27 +219,42 @@ def run_identity_fingerprint(run_dir: str | Path) -> dict[str, Any]:
         "git_commit": str(manifest.get("git_commit") or ""),
         "seeds": list(run.seeds),
         "best_config_sha256": _best_config_sha256(run.path),
+        "tuning_trials_sha256": _file_sha256(run.path / "tuning_trials.csv"),
+        "metrics_sha256": _metrics_sha256(run),
     }
 
 
+def _coerce_expected_fingerprint(item: str | Path | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(item, Mapping):
+        required = ("problem_id", "model_id", "run_id", "git_commit", "seeds", "best_config_sha256")
+        missing = [k for k in required if k not in item]
+        if missing:
+            raise ValueError(f"Expected fingerprint dict missing fields: {', '.join(missing)}.")
+        return dict(item)
+    return run_identity_fingerprint(item)
+
+
 def verify_matched_runs(
-    table_run_dirs: Sequence[str | Path],
+    table_run_dirs: Sequence[str | Path | Mapping[str, Any]] | None,
     plot_run_dirs: Sequence[str | Path],
+    *,
+    comparison_json: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Verify that plotted runs match the exact frozen summary-table runs.
 
-    Compares ``(problem_id, model_id)`` sets and checks that every matched pair
-    shares the identical ``run_id``, ``git_commit``, completed ``seeds``, and
-    ``best_config_sha256``. Raises ``ValueError`` with concrete mismatch details
-    if any run is missing, extra, or drifted.
+    Supports either direct ``table_run_dirs`` (paths or pre-captured fingerprint
+    dicts) or a frozen ``comparison_json`` snapshot written by
+    :func:`export_physics_comparison`. When ``comparison_json`` is provided,
+    saved ``run_fingerprints`` are filtered to the problem ID(s) represented in
+    ``plot_run_dirs`` and verified against live plot runs across ``run_id``,
+    ``git_commit``, ``seeds``, ``best_config_sha256``, ``tuning_trials_sha256``,
+    and ``metrics_sha256``. Raises ``ValueError`` with concrete mismatch details
+    if any run is missing, extra, or modified after table export.
     """
-    table_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for path in table_run_dirs:
-        fp = run_identity_fingerprint(path)
-        key = (fp["problem_id"], fp["model_id"])
-        if key in table_by_key:
-            raise ValueError(f"Duplicate table run entry for {key[0]}/{key[1]}.")
-        table_by_key[key] = fp
+    if table_run_dirs is None and comparison_json is None:
+        raise ValueError("Provide either table_run_dirs or comparison_json.")
+    if not plot_run_dirs:
+        raise ValueError("plot_run_dirs must be non-empty.")
 
     plot_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for path in plot_run_dirs:
@@ -228,6 +263,38 @@ def verify_matched_runs(
         if key in plot_by_key:
             raise ValueError(f"Duplicate plot run entry for {key[0]}/{key[1]}.")
         plot_by_key[key] = fp
+
+    expected_items: list[dict[str, Any]] = []
+    if comparison_json is not None:
+        snap_path = Path(comparison_json)
+        payload = json.loads(snap_path.read_text(encoding="utf-8"))
+        saved_fps = payload.get("run_fingerprints")
+        if not isinstance(saved_fps, list) or not saved_fps:
+            raise ValueError(
+                f"{snap_path} does not contain a non-empty 'run_fingerprints' snapshot."
+            )
+        plot_problems = {fp["problem_id"] for fp in plot_by_key.values()}
+        filtered = [
+            _coerce_expected_fingerprint(item)
+            for item in saved_fps
+            if str(item.get("problem_id", "")) in plot_problems
+        ]
+        if not filtered:
+            raise ValueError(
+                f"{snap_path} has no frozen run fingerprints for problem(s) "
+                + ", ".join(sorted(plot_problems))
+            )
+        expected_items.extend(filtered)
+
+    if table_run_dirs is not None:
+        expected_items.extend(_coerce_expected_fingerprint(item) for item in table_run_dirs)
+
+    table_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for fp in expected_items:
+        key = (fp["problem_id"], fp["model_id"])
+        if key in table_by_key:
+            raise ValueError(f"Duplicate table run entry for {key[0]}/{key[1]}.")
+        table_by_key[key] = fp
 
     mismatches: list[str] = []
     missing = sorted(set(table_by_key) - set(plot_by_key))
@@ -246,13 +313,21 @@ def verify_matched_runs(
         t_fp = table_by_key[key]
         p_fp = plot_by_key[key]
         diffs: list[str] = []
-        for field in ("run_id", "git_commit", "seeds", "best_config_sha256"):
-            if t_fp[field] != p_fp[field]:
-                diffs.append(f"{field}: table={t_fp[field]!r} vs plot={p_fp[field]!r}")
+        fields_to_check = (
+            "run_id",
+            "git_commit",
+            "seeds",
+            "best_config_sha256",
+            "tuning_trials_sha256",
+            "metrics_sha256",
+        )
+        for field in fields_to_check:
+            if field in t_fp and t_fp[field] != p_fp.get(field):
+                diffs.append(f"{field}: table={t_fp[field]!r} vs plot={p_fp.get(field)!r}")
         if diffs:
             mismatches.append(f"{key[0]}/{key[1]} mismatch ({'; '.join(diffs)})")
         else:
-            matched.append(t_fp)
+            matched.append(p_fp)
 
     if mismatches:
         raise ValueError("Frozen table/plot run mismatch:\n- " + "\n- ".join(mismatches))
@@ -291,18 +366,37 @@ class PhysicsRunRecord:
     def tune_plus_train_seconds(self) -> float | None:
         if self.tuning_seconds is None or self.final_training_seconds is None:
             return None
-        return self.tuning_seconds + self.final_training_seconds.mean
+        total = self.tuning_seconds + self.final_training_seconds.mean
+        return total if math.isfinite(total) else None
 
 
-def _is_smoke_run(run_dir: Path) -> bool:
+def _read_manifest_provenance(run_dir: Path) -> Mapping[str, Any]:
     manifest_path = run_dir / "manifest.json"
     if not manifest_path.is_file():
-        return False
+        return {}
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return {}
+    prov = manifest.get("provenance")
+    return prov if isinstance(prov, Mapping) else {}
+
+
+def _is_smoke_run(run_dir: Path) -> bool:
+    return _read_manifest_provenance(run_dir).get("max_cases") is not None
+
+
+def _is_reduced_data_run(run_dir: Path) -> bool:
+    raw = _read_manifest_provenance(run_dir).get("train_fraction")
+    if raw is None:
         return False
-    return (manifest.get("provenance") or {}).get("max_cases") is not None
+    if isinstance(raw, bool):
+        return True
+    try:
+        fraction = float(raw)
+    except (TypeError, ValueError):
+        return True
+    return (not math.isfinite(fraction)) or fraction < 1.0 - 1.0e-12
 
 
 def _first_present(
@@ -313,6 +407,34 @@ def _first_present(
         if key in metrics:
             return metrics[key]
     return None
+
+
+def _aggregate_member_metrics(
+    members: Sequence[RunArtifacts],
+    *,
+    split: str = "test",
+) -> dict[str, MetricSummary]:
+    """Aggregate finite member metrics by name without crashing on NaN/Inf rows."""
+    columns: dict[str, list[float]] = {}
+    for member in members:
+        for row in member.metrics:
+            if row.get("split") != split:
+                continue
+            name = str(row.get("metric") or "")
+            if not name:
+                continue
+            try:
+                val = float(row["value"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.isfinite(val):
+                columns.setdefault(name, []).append(val)
+    summaries: dict[str, MetricSummary] = {}
+    for name, vals in columns.items():
+        summary = _summarize_values(vals)
+        if summary is not None:
+            summaries[name] = summary
+    return summaries
 
 
 def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
@@ -327,7 +449,7 @@ def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
         return None
     task, base_arch, variant = parsed
     members: tuple[RunArtifacts, ...] = run.seed_members
-    metrics = aggregate_metrics(members, split="test")
+    metrics = _aggregate_member_metrics(members, split="test")
 
     if task == "rollout":
         shared_pde = _first_present(
@@ -432,9 +554,19 @@ def discover_physics_runs(
     runs_root: str | Path,
     *,
     min_seeds: int = 1,
+    target_seeds: int = 5,
     exclude_smoke: bool = True,
+    exclude_reduced_data: bool = True,
 ) -> list[PhysicsRunRecord]:
-    """Discover latest completed ``*_data`` and ``*_physics`` runs meeting ``min_seeds``."""
+    """Discover completed ``*_data`` and ``*_physics`` runs meeting ``min_seeds``.
+
+    Excludes ``--max-cases`` smoke runs and ``--train-fraction < 1.0`` reduced-data
+    ablation runs by default. When multiple completed runs exist for the same
+    ``(problem_id, task, base_architecture, variant)``, prefers runs with higher
+    seed coverage (capped at ``target_seeds``) before tie-breaking by
+    ``(completed_at, run_id)`` so a newer single-seed exploratory run never
+    shadows a completed multi-seed benchmark run.
+    """
     root = Path(runs_root)
     if not root.is_dir():
         return []
@@ -446,6 +578,8 @@ def discover_physics_runs(
                     continue
                 if exclude_smoke and _is_smoke_run(run_dir):
                     continue
+                if exclude_reduced_data and _is_reduced_data_run(run_dir):
+                    continue
                 try:
                     rec = summarize_physics_run(run_dir)
                 except (OSError, ValueError, KeyError):
@@ -455,8 +589,9 @@ def discover_physics_runs(
                 key = (rec.problem_id, rec.task, rec.base_architecture, rec.variant)
                 grouped.setdefault(key, []).append(rec)
 
+    cap = max(1, int(target_seeds))
     selected = [
-        max(items, key=lambda r: (r.completed_at, r.run_id))
+        max(items, key=lambda r: (min(r.seed_count, cap), r.completed_at, r.run_id))
         for items in grouped.values()
     ]
     return sorted(
@@ -478,7 +613,9 @@ def audit_physics_benchmark_coverage(
     missing: list[dict[str, str]] = []
     under_seeded: list[dict[str, Any]] = []
     complete: list[dict[str, Any]] = []
+    missing_commit_runs: list[dict[str, Any]] = []
     commits: set[str] = set()
+    observed_count = 0
 
     for prob, task, arch, variant in expected_entries:
         rec = by_key.get((prob, task, arch, variant))
@@ -492,8 +629,7 @@ def audit_physics_benchmark_coverage(
                 }
             )
             continue
-        if rec.git_commit:
-            commits.add(rec.git_commit)
+        observed_count += 1
         entry = {
             "problem_id": prob,
             "task": task,
@@ -503,19 +639,33 @@ def audit_physics_benchmark_coverage(
             "git_commit": rec.git_commit,
             "run_id": rec.run_id,
         }
+        if rec.git_commit:
+            commits.add(rec.git_commit)
+        else:
+            missing_commit_runs.append(entry)
         if rec.seed_count < target_seeds:
             under_seeded.append(entry)
         else:
             complete.append(entry)
 
+    single_frozen = (
+        observed_count > 0
+        and len(commits) == 1
+        and not missing_commit_runs
+    )
     return {
         "target_seeds": int(target_seeds),
         "expected_count": len(expected_entries),
+        "observed_count": observed_count,
         "complete_count": len(complete),
         "missing": missing,
         "under_seeded": under_seeded,
+        "missing_commit_runs": missing_commit_runs,
         "observed_commits": sorted(commits),
-        "single_frozen_commit": len(commits) <= 1,
+        "single_frozen_commit": single_frozen,
+        "all_required_complete_on_single_commit": (
+            single_frozen and len(complete) == len(expected_entries)
+        ),
     }
 
 
@@ -563,14 +713,21 @@ def render_data_vs_physics_table(records: Sequence[PhysicsRunRecord]) -> str:
     return "\n".join(lines)
 
 
+def _finite_or_none(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    fval = float(value)
+    return fval if math.isfinite(fval) else None
+
+
 def _metric_to_dict(summary: MetricSummary | None) -> dict[str, Any] | None:
     if summary is None:
         return None
     return {
-        "mean": summary.mean,
-        "std": summary.std,
+        "mean": _finite_or_none(summary.mean),
+        "std": _finite_or_none(summary.std),
         "count": summary.count,
-        "values": list(summary.values),
+        "values": [_finite_or_none(v) for v in summary.values],
     }
 
 
@@ -581,10 +738,15 @@ def export_physics_comparison(
     min_seeds: int = 1,
     target_seeds: int = 5,
     exclude_smoke: bool = True,
+    exclude_reduced_data: bool = True,
 ) -> dict[str, Path]:
     """Export ``data_vs_physics_comparison.tex`` and ``data_vs_physics_comparison.json``."""
     records = discover_physics_runs(
-        runs_root, min_seeds=min_seeds, exclude_smoke=exclude_smoke
+        runs_root,
+        min_seeds=min_seeds,
+        target_seeds=target_seeds,
+        exclude_smoke=exclude_smoke,
+        exclude_reduced_data=exclude_reduced_data,
     )
     coverage = audit_physics_benchmark_coverage(records, target_seeds=target_seeds)
     out = Path(output_dir)
@@ -594,6 +756,7 @@ def export_physics_comparison(
     tex_path.write_text(render_data_vs_physics_table(records), encoding="utf-8")
 
     json_rows = []
+    run_fingerprints = []
     for r in records:
         raw = asdict(r)
         for key in (
@@ -608,14 +771,18 @@ def export_physics_comparison(
             "inference_seconds",
         ):
             raw[key] = _metric_to_dict(getattr(r, key))
-        raw["tune_plus_train_seconds"] = r.tune_plus_train_seconds
+        raw["preprocessing_seconds"] = _finite_or_none(r.preprocessing_seconds)
+        raw["tuning_seconds"] = _finite_or_none(r.tuning_seconds)
+        raw["tune_plus_train_seconds"] = _finite_or_none(r.tune_plus_train_seconds)
         json_rows.append(raw)
+        run_fingerprints.append(run_identity_fingerprint(r.run_dir))
 
     json_path = out / "data_vs_physics_comparison.json"
     json_path.write_text(
         json.dumps(
             {
                 "records": json_rows,
+                "run_fingerprints": run_fingerprints,
                 "coverage_audit": coverage,
             },
             indent=2,
@@ -634,6 +801,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Path]:
     parser.add_argument("--min-seeds", type=int, default=1)
     parser.add_argument("--target-seeds", type=int, default=5)
     parser.add_argument("--include-smoke", action="store_true")
+    parser.add_argument("--include-reduced-data", action="store_true")
     args = parser.parse_args(argv)
     written = export_physics_comparison(
         args.runs_root,
@@ -641,6 +809,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Path]:
         min_seeds=args.min_seeds,
         target_seeds=args.target_seeds,
         exclude_smoke=not args.include_smoke,
+        exclude_reduced_data=not args.include_reduced_data,
     )
     for label, path in written.items():
         print(f"Wrote {label} -> {path}")

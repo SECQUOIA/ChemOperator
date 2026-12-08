@@ -237,6 +237,9 @@ def _best_so_far_trial_curve(run_dir: Path) -> tuple[list[int], list[float]]:
     values: list[float] = []
     with trials_path.open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream):
+            status = str(row.get("status") or "").strip().upper()
+            if status in {"ERROR", "FAILED", "CRASHED"}:
+                continue
             raw = row.get("value")
             if raw in (None, ""):
                 raw = row.get("metric")
@@ -263,42 +266,55 @@ def plot_matched_tuning_progress(
     output_path: str | Path,
     *,
     expected_table_runs: Sequence[str | Path] | None = None,
+    comparison_json: str | Path | None = None,
     title: str = "PFR with Wall Heat Conduction: Matched Tuning Progress",
 ) -> tuple[Path, Path]:
     """Plot tuning-progress comparison strictly from verified frozen runs.
 
-    When ``expected_table_runs`` is supplied, calls :func:`verify_matched_runs`
-    first so unmatched or drifted runs fail loudly instead of silently
-    regenerating inconsistent figures. Writes both the figure and a companion
-    ``<stem>_provenance.json`` sidecar recording every plotted run's identity.
+    When ``comparison_json`` (from :func:`export_physics_comparison`) or
+    ``expected_table_runs`` is supplied, calls :func:`verify_matched_runs`
+    first so unmatched or post-export modified runs fail loudly. Every
+    requested run must supply a non-empty, finite ``tuning_trials.csv``
+    trajectory; otherwise ``ValueError`` is raised listing the missing runs so
+    the figure and ``<stem>_provenance.json`` sidecar always agree.
     """
     import matplotlib.pyplot as plt
 
     if not run_dirs:
         raise ValueError("run_dirs must be non-empty.")
-    if expected_table_runs is not None:
-        fingerprints = verify_matched_runs(expected_table_runs, run_dirs)
+    verified = expected_table_runs is not None or comparison_json is not None
+    if verified:
+        fingerprints = verify_matched_runs(
+            expected_table_runs,
+            run_dirs,
+            comparison_json=comparison_json,
+        )
     else:
         fingerprints = [run_identity_fingerprint(path) for path in run_dirs]
 
-    dest = Path(output_path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    figure, axis = plt.subplots(figsize=(7.5, 4.2))
-    plotted = 0
-    all_positive = True
+    trajectories: list[tuple[str, list[int], list[float]]] = []
+    missing_trials: list[str] = []
     for path in run_dirs:
         run = load_run(path, require_complete=True)
         trials, curve = _best_so_far_trial_curve(run.path)
         if not trials:
+            missing_trials.append(str(run.path))
             continue
-        if any(val <= 0.0 for val in curve):
-            all_positive = False
         label = f"{run.manifest['model_id']} ({run.path.name})"
+        trajectories.append((label, trials, curve))
+
+    if missing_trials:
+        raise ValueError(
+            "Missing or empty tuning_trials.csv trajectories for verified run(s): "
+            + ", ".join(missing_trials)
+        )
+
+    dest = Path(output_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    figure, axis = plt.subplots(figsize=(7.5, 4.2))
+    all_positive = all(val > 0.0 for _, _, curve in trajectories for val in curve)
+    for label, trials, curve in trajectories:
         axis.plot(trials, curve, marker="o", markersize=3.5, label=label)
-        plotted += 1
-    if plotted == 0:
-        plt.close(figure)
-        raise ValueError("No non-empty tuning_trials.csv trajectories found in run_dirs.")
 
     axis.set_xlabel("Completed tuning trial")
     axis.set_ylabel("Best-so-far validation metric")
@@ -316,7 +332,12 @@ def plot_matched_tuning_progress(
         json.dumps(
             {
                 "figure": dest.name,
-                "verified_against_table_runs": expected_table_runs is not None,
+                "verified_against_table_runs": verified,
+                "comparison_json": (
+                    str(Path(comparison_json).resolve())
+                    if comparison_json is not None
+                    else None
+                ),
                 "runs": fingerprints,
             },
             indent=2,
@@ -349,6 +370,16 @@ def main():
         default=None,
         help="Expected frozen table run directory (repeatable) to verify against plotted runs.",
     )
+    parser.add_argument(
+        "--verify-comparison-json",
+        dest="verify_comparison_json",
+        type=Path,
+        default=None,
+        help=(
+            "Path to a frozen data_vs_physics_comparison.json snapshot whose "
+            "persisted run_fingerprints must match the plotted runs."
+        ),
+    )
     args = parser.parse_args()
     use_publication_style(use_tex=args.use_tex)
 
@@ -369,6 +400,7 @@ def main():
             [run.path for run in runs],
             args.output_dir / "comparisons" / "pfr_heat_tuning_progress.png",
             expected_table_runs=args.verify_table_runs,
+            comparison_json=args.verify_comparison_json,
         )
         paths.extend((fig_path, sidecar))
     print_plot_paths(paths)
