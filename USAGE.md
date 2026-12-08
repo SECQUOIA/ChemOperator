@@ -114,23 +114,28 @@ reconstructions per seed. Pass the parent run to plot the aggregate or a
 
 ### Exporting benchmark LaTeX tables
 
-Export publication-ready `booktabs` summary, epoch, timing, break-even, and
-configuration tables directly from canonical run directories:
+Export publication-ready `booktabs` summary, epoch, timing, break-even,
+search-space, sampled-parameter, and configuration tables directly from
+canonical run directories:
 
 ```bash
 uv run python paper/export_model_tables.py \
   --runs-root artifacts/runs \
+  --datasets-root datasets \
   --output-dir paper/tables
 ```
 
 By default, when multi-seed runs are present, single-seed exploratory runs are
 routed to `model_configs_exploratory.tex` and omitted from primary tables; pass
-`--include-exploratory` (or `--min-seeds N`) to control this threshold. Every
-exported table includes an explicit `Task` column (separating `rollout` and
-`operator_cartesian`, plus `data` and `physics` variants), reports tuning
-epochs (`E_tune`) separately from executed final epochs (`E_train`), and
-includes `preprocessing_seconds` (`T_prep`) in offline cost and break-even
-tables.
+`--include-exploratory` (or `--min-seeds N`) to control this threshold. Pass
+`--datasets-root` to populate `breakeven_evaluations.tex` with reference
+per-case solve times and test-split sizes from dataset HDF5 metadata. Pass
+`--no-sampled-tables` or `--no-search-space` to omit the dynamically introspected
+`sampled_*.tex` or `search_space.tex` tables. Every exported table includes an
+explicit `Task` column (separating `rollout` and `operator_cartesian`, plus
+`data` and `physics` variants), reports tuning epochs (`E_tune`) separately from
+executed final epochs (`E_train`), and includes `preprocessing_seconds` (`T_prep`)
+in offline cost and break-even tables.
 
 ## Plotting
 

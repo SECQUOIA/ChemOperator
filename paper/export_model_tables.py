@@ -2,19 +2,21 @@
 
 Reads canonical ``ExperimentRunner`` run directories
 (``<runs-root>/<problem_id>/<model_id>/<run_id>/``) and optional HDF5 dataset
-splits to generate publication-ready ``booktabs`` LaTeX tables with:
+splits (``--datasets-root``) to generate publication-ready ``booktabs`` LaTeX
+tables with:
 
 - An explicit ``Task`` column disambiguating ``rollout`` vs.
   ``operator_cartesian`` (and ``data`` vs. ``physics``) variants.
 - Separate ``E_tune`` and executed ``E_train`` columns read directly from
   saved manifests and ``history.csv`` trajectories (never mixing tuning and
   final-training epochs across model families).
-- Filtering of unrun and single-seed exploratory runs out of primary summary
-  tables (routing exploratory runs to ``model_configs_exploratory.tex`` unless
-  ``--include-exploratory`` is given).
+- Filtering of ``--max-cases`` smoke runs, unrun directories, and single-seed
+  exploratory runs out of primary summary tables (selecting primary multi-seed
+  runs before exploratory runs and routing exploratory runs to
+  ``model_configs_exploratory.tex`` unless ``--include-exploratory`` is given).
 - Offline cost and break-even tables incorporating preprocessing time
-  (``T_prep`` / ``preprocessing_seconds``) alongside data generation, tuning,
-  and training costs.
+  (``T_prep`` / ``preprocessing_seconds``), reference solver timing
+  (``T_ref``), and per-case test-set normalization for ``T_inf`` (s/case).
 - Explicit ``auto (POD rank at $\\tau_{\\mathrm{POD}}=99.9\\%$)`` labeling for
   ``latent_width = 0`` in ``search_space.tex``.
 - ``booktabs``-formatted sampled-parameter tables with zero vertical rules.
@@ -24,13 +26,21 @@ from __future__ import annotations
 
 import argparse
 import csv
+import importlib
 import json
-import math
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _candidate in (_REPO_ROOT / "src", _REPO_ROOT / "experiments" / "src"):
+    if _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.append(str(_candidate))
+
+import h5py
 
 from chem_operator._experiments.comparison import (
     MetricSummary,
@@ -52,15 +62,38 @@ from chem_operator.sampling import (
 
 POD_VARIANCE_THRESHOLD_PCT = 99.9
 
-# Canonical problem-level tune-epoch defaults (final default is 2 * TUNE_EPOCHS).
-PROBLEM_TUNE_EPOCH_DEFAULTS: dict[str, int] = {
-    "cstr_non_isothermal": 40,
-    "pfr_chain": 40,
-    "packed_bed_1d": 30,
-    "pipe_flow": 20,
-    "pipe_flow_transient": 10,
-    "pfr_heat": 60,
-    "q2d_cmr": 30,
+# Fallback defaults used only when the ``experiments`` package is not importable.
+_FALLBACK_EPOCH_DEFAULTS: dict[str, tuple[int, int]] = {
+    "cstr_non_isothermal": (40, 80),
+    "pfr_chain": (40, 80),
+    "packed_bed_1d": (30, 60),
+    "pipe_flow": (20, 40),
+    "pipe_flow_transient": (10, 20),
+    "pfr_heat": (60, 120),
+    "q2d_cmr": (30, 60),
+}
+
+_PROBLEM_COMMON_MODULES: dict[str, str] = {
+    "cstr_non_isothermal": "experiments.cstr.common",
+    "pfr_chain": "experiments.pfr.common",
+    "packed_bed_1d": "experiments.packed_bed_1d.common",
+    "pipe_flow": "experiments.pipe_flow.common",
+    "pipe_flow_transient": "experiments.pipe_flow_transient.common",
+    "pfr_heat": "experiments.pfr_heat.common",
+    "q2d_cmr": "experiments.q2d.common",
+}
+
+_LATEX_ESCAPES: dict[str, str] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
 }
 
 
@@ -89,8 +122,10 @@ class RunSummary:
     final_training_seconds: MetricSummary
     inference_seconds: MetricSummary
     best_config: dict[str, Any]
+    completed_at: str = ""
     test_case_count: int | None = None
     reference_case_seconds: float | None = None
+    inference_is_per_case: bool = False
 
     @property
     def task_label(self) -> str:
@@ -111,25 +146,30 @@ class RunSummary:
     def tune_plus_train_seconds(self) -> float:
         return self.tuning_seconds + self.final_training_seconds.mean
 
+    @property
+    def inference_per_case_seconds(self) -> float | None:
+        """Per-case inference latency in s/case when units are established."""
+        if self.inference_seconds.count == 0:
+            return None
+        if self.inference_is_per_case:
+            return self.inference_seconds.mean
+        if self.test_case_count is not None and self.test_case_count > 0:
+            return self.inference_seconds.mean / float(self.test_case_count)
+        return None
+
 
 def escape_latex(text: Any) -> str:
-    """Escape plain-text tokens for safe LaTeX table rendering."""
-    raw = str(text)
-    replacements = (
-        ("\\", r"\textbackslash{}"),
-        ("&", r"\&"),
-        ("%", r"\%"),
-        ("$", r"\$"),
-        ("#", r"\#"),
-        ("_", r"\_"),
-        ("{", r"\{"),
-        ("}", r"\}"),
-        ("~", r"\textasciitilde{}"),
-        ("^", r"\textasciicircum{}"),
-    )
-    for old, new in replacements:
-        raw = raw.replace(old, new)
-    return raw
+    """Escape plain-text tokens for safe LaTeX table rendering in a single pass."""
+    return "".join(_LATEX_ESCAPES.get(ch, ch) for ch in str(text))
+
+
+def _safe_positive_float(value: Any) -> float:
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def infer_task_and_variant(
@@ -140,16 +180,20 @@ def infer_task_and_variant(
     protocol = str(manifest.get("benchmark_protocol_id", "")).lower()
     model_id = str(manifest.get("model_id", "")).lower()
 
-    if "rollout" in protocol or "rollout" in model_id:
+    if "rollout" in protocol:
         task = "rollout"
     elif "field" in protocol or "cartesian" in protocol or "operator" in protocol:
         task = "operator_cartesian"
     elif protocol:
         task = protocol
+    elif "rollout" in model_id:
+        task = "rollout"
     else:
         task = "operator_cartesian"
 
-    if model_id.endswith("_physics") or "physics" in model_id and not model_id.endswith("_data"):
+    if model_id.endswith("_physics") or (
+        "physics" in model_id and not model_id.endswith("_data")
+    ):
         variant = "physics"
     elif model_id.endswith("_data"):
         variant = "data"
@@ -163,7 +207,7 @@ def infer_task_and_variant(
             "lambda_s",
             "lambda_bc",
         )
-        if any(float(cfg.get(k, 0.0) or 0.0) > 0.0 for k in physics_keys):
+        if any(_safe_positive_float(cfg.get(k)) > 0.0 for k in physics_keys):
             variant = "physics"
         else:
             variant = "standard"
@@ -188,11 +232,24 @@ def _read_tuning_max_iteration(run_dir: Path) -> int | None:
 
 
 def _member_executed_epochs(member: RunArtifacts) -> int | None:
+    """Return authoritative executed epoch count or terminal positive history epoch.
+
+    Prefers ``training_metadata["executed_epochs"]`` (and
+    ``provenance["executed_epochs"]``) when recorded. Otherwise uses the
+    terminal positive epoch number in ``member.history`` (handling sparse
+    logging intervals and ignoring epoch-0 initial evaluations). Returns
+    ``None`` when history cannot establish executed epochs.
+    """
     tm = member.manifest.get("training_metadata") or {}
-    if tm.get("executed_epochs") is not None:
-        return int(tm["executed_epochs"])
+    explicit = tm.get("executed_epochs")
+    if explicit is None:
+        explicit = (member.manifest.get("provenance") or {}).get("executed_epochs")
+    if explicit is not None and not isinstance(explicit, bool):
+        return int(explicit)
     if member.history:
-        return len({event.epoch for event in member.history})
+        positive_epochs = [int(event.epoch) for event in member.history if int(event.epoch) > 0]
+        if positive_epochs:
+            return max(positive_epochs)
     return None
 
 
@@ -204,10 +261,242 @@ def _summarize_values(values: Sequence[float]) -> MetricSummary:
     return MetricSummary(statistics.fmean(vals), std, len(vals), vals)
 
 
+def load_canonical_epoch_defaults() -> dict[str, tuple[int, int]]:
+    """Load canonical ``(tune_epochs, final_epochs)`` defaults from ``experiments.*.common``."""
+    defaults: dict[str, tuple[int, int]] = dict(_FALLBACK_EPOCH_DEFAULTS)
+    for problem_id, mod_name in _PROBLEM_COMMON_MODULES.items():
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        problem = getattr(mod, "PROBLEM", None)
+        tune_ep = getattr(mod, "TUNE_EPOCHS", None)
+        if tune_ep is None and problem is not None:
+            tune_ep = getattr(problem, "tune_epochs", None)
+        if tune_ep is not None:
+            tune_int = int(tune_ep)
+            final_ep = getattr(mod, "FINAL_EPOCHS", 2 * tune_int)
+            defaults[problem_id] = (tune_int, int(final_ep))
+    return defaults
+
+
+def load_canonical_sampled_spaces() -> tuple[
+    dict[str, Mapping[str, ParameterSpec]],
+    dict[str, Mapping[str, str]],
+]:
+    """Load canonical dataset-generator parameter spaces from ``experiments``."""
+    specs: list[tuple[str, str, str, Mapping[str, str]]] = [
+        (
+            "cstr",
+            "experiments.cstr.generate_dataset",
+            "cstr_non_isothermal_simulator",
+            {
+                "T0": "K",
+                "P0": "Pa",
+                "phi": "-",
+                "reactive_fraction": "-",
+                "reactor_volume": "m^3",
+                "residence_time": "s",
+                "ambient_temperature": "K",
+                "wall_area": "m^2",
+                "heat_transfer_coefficient": "W/(m^2 K)",
+                "t_final": "s",
+            },
+        ),
+        (
+            "pfr",
+            "experiments.pfr.generate_dataset",
+            "pfr_chain_param_space",
+            {
+                "T0": "K",
+                "P0": "Pa",
+                "phi": "-",
+                "ar_o2_ratio": "-",
+                "u0": "m/s",
+                "length": "m",
+                "area": "m^2",
+            },
+        ),
+        (
+            "packed_bed_1d",
+            "experiments.packed_bed_1d.generate_dataset",
+            "packed_bed_simulator",
+            {
+                "T0": "K",
+                "P0": "Pa",
+                "inlet_velocity": "m/s",
+                "inlet_nh3_mole_fraction": "-",
+                "wall_temperature": "K",
+                "length": "m",
+                "radius": "m",
+                "porosity": "-",
+                "particle_diameter": "m",
+            },
+        ),
+        (
+            "pipe_flow",
+            "experiments.pipe_flow.generate_dataset",
+            "pipe_flow_simulator",
+            {
+                "radius": "m",
+                "length": "m",
+                "pressure_drop": "Pa",
+                "dynamic_viscosity": "Pa s",
+                "density": "kg/m^3",
+            },
+        ),
+        (
+            "pipe_flow_transient",
+            "experiments.pipe_flow_transient.generate_dataset",
+            "pipe_flow_transient_simulator",
+            {
+                "radius": "m",
+                "length": "m",
+                "pressure_drop": "Pa",
+                "dynamic_viscosity": "Pa s",
+                "density": "kg/m^3",
+                "max_fourier_number": "-",
+            },
+        ),
+        (
+            "pfr_heat",
+            "experiments.pfr_heat.generate_dataset",
+            "pfr_heat_simulator",
+            {
+                "inlet_flow_a": "mol/s",
+                "inlet_concentration_a": "mol/m^3",
+                "inlet_temperature": "K",
+                "outer_temperature": "K",
+                "volumetric_heat_transfer": "W/(m^3 K)",
+                "wall_aspect_ratio_sq": "-",
+                "interface_biot": "-",
+                "inner_radius": "m",
+                "outer_radius": "m",
+            },
+        ),
+        (
+            "q2d_cmr",
+            "experiments.q2d.generate_dataset",
+            "q2d_parameter_space",
+            {
+                "T0": "K",
+                "P0": "Pa",
+                "sccm": "sccm",
+            },
+        ),
+    ]
+    spaces: dict[str, Mapping[str, ParameterSpec]] = {}
+    units: dict[str, Mapping[str, str]] = {}
+    for name, mod_name, attr_name, unit_map in specs:
+        try:
+            mod = importlib.import_module(mod_name)
+            obj = getattr(mod, attr_name)
+            if callable(obj):
+                obj = obj()
+            param_space = getattr(obj, "parameter_space", obj)
+            if isinstance(param_space, Mapping) and param_space:
+                spaces[name] = dict(param_space)
+                units[name] = dict(unit_map)
+        except Exception:
+            continue
+    return spaces, units
+
+
+def load_canonical_search_spaces() -> list[tuple[str, str, str, Mapping[str, Any]]]:
+    """Load canonical model hyperparameter search spaces from ``experiments``."""
+    entries: list[tuple[str, str, str, Mapping[str, Any]]] = []
+    targets: list[tuple[str, str, str, str, tuple[Any, ...], dict[str, Any]]] = [
+        ("cstr_non_isothermal", "operator_cartesian", "deeponet", "experiments.cstr.deeponet", (), {}),
+        ("cstr_non_isothermal", "operator_cartesian", "pod_deeponet", "experiments.cstr.pod_deeponet", (0,), {}),
+        ("cstr_non_isothermal", "operator_cartesian", "fno", "experiments.cstr.fno", (), {}),
+        ("pfr_chain", "operator_cartesian", "deeponet", "experiments.pfr.deeponet", (), {}),
+        ("pfr_chain", "operator_cartesian", "pod_deeponet", "experiments.pfr.pod_deeponet", (0,), {}),
+        ("pfr_chain", "operator_cartesian", "fno", "experiments.pfr.fno", (), {}),
+        ("packed_bed_1d", "operator_cartesian", "deeponet", "experiments.packed_bed_1d.deeponet", (), {}),
+        ("packed_bed_1d", "operator_cartesian", "pod_deeponet", "experiments.packed_bed_1d.pod_deeponet", (0,), {}),
+        ("packed_bed_1d", "operator_cartesian", "fno", "experiments.packed_bed_1d.fno", (), {}),
+        ("pipe_flow", "operator_cartesian", "deeponet", "experiments.pipe_flow.deeponet", (), {}),
+        ("pipe_flow", "operator_cartesian", "pod_deeponet", "experiments.pipe_flow.pod_deeponet", (0,), {}),
+        ("pipe_flow", "operator_cartesian (data)", "fno_data", "experiments.pipe_flow.fno", (), {"variant": "data"}),
+        ("pipe_flow", "operator_cartesian (physics)", "fno_physics", "experiments.pipe_flow.fno", (), {"variant": "physics"}),
+        ("pipe_flow_transient", "rollout", "rollout_deeponet", "experiments.pipe_flow_transient.rollout_deeponet", (), {}),
+        ("pipe_flow_transient", "rollout", "rollout_fno", "experiments.pipe_flow_transient.rollout_fno", (), {}),
+        ("pipe_flow_transient", "operator_cartesian", "transient_fno", "experiments.pipe_flow_transient.field_fno", (), {}),
+        ("pipe_flow_transient", "operator_cartesian (physics)", "field_nemo_fno_physics", "experiments.pipe_flow_transient.field_nemo_fno", (), {"variant": "physics"}),
+        ("pfr_heat", "operator_cartesian (data)", "fno_data", "experiments.pfr_heat.fno", (), {"variant": "data"}),
+        ("pfr_heat", "operator_cartesian (physics)", "fno_physics", "experiments.pfr_heat.fno", (), {"variant": "physics"}),
+        ("pfr_heat", "operator_cartesian (physics)", "deeponet_fno_physics", "experiments.pfr_heat.deeponet_fno", (), {"variant": "physics"}),
+        ("pfr_heat", "operator_cartesian (physics)", "pod_deeponet_fno_physics", "experiments.pfr_heat.pod_deeponet_fno", (), {"variant": "physics", "pod": None}),
+        ("q2d_cmr", "operator_cartesian", "deeponet", "experiments.q2d.deeponet", (), {}),
+        ("q2d_cmr", "operator_cartesian", "pod_deeponet", "experiments.q2d.pod_deeponet", (0,), {}),
+        ("q2d_cmr", "operator_cartesian", "fno", "experiments.q2d.fno", (), {}),
+        ("q2d_cmr", "operator_cartesian", "tfno", "experiments.q2d.tfno", (), {}),
+        ("q2d_cmr", "operator_cartesian", "uno", "experiments.q2d.uno", (), {}),
+    ]
+    for problem_id, task_label, model_id, mod_name, pos_args, kw_args in targets:
+        try:
+            mod = importlib.import_module(mod_name)
+            fn = getattr(mod, "search_space")
+            space = dict(fn(*pos_args, **kw_args))
+            if model_id == "pod_deeponet_fno_physics" and "latent_width" not in space:
+                space["latent_width"] = 0
+            entries.append((problem_id, task_label, model_id, space))
+        except Exception:
+            continue
+    return entries
+
+
+def load_dataset_reference_stats(
+    datasets_root: str | Path,
+) -> tuple[dict[str, float], dict[str, int]]:
+    """Read per-case reference solver wall times and test-case counts from HDF5 test splits.
+
+    Scans ``<datasets_root>/**/*_test.h5`` (ignoring resolution/tolerance sweeps),
+    returning ``(reference_case_seconds_by_problem, test_case_count_by_problem)``.
+    """
+    root = Path(datasets_root)
+    if not root.is_dir():
+        return {}, {}
+    ref_times: dict[str, float] = {}
+    test_counts: dict[str, int] = {}
+    for h5_path in sorted(root.rglob("*_test.h5")):
+        stem = h5_path.stem
+        if not stem.endswith("_test"):
+            continue
+        problem_key = stem.removesuffix("_test")
+        try:
+            with h5py.File(h5_path, "r") as h5:
+                if "cases" not in h5:
+                    continue
+                cases = h5["cases"]
+                keys = list(cases.keys())
+                if not keys:
+                    continue
+                test_counts[problem_key] = len(keys)
+                wall_times: list[float] = []
+                for key in keys:
+                    raw_meta = cases[key].attrs.get("metadata")
+                    if raw_meta is None:
+                        continue
+                    if isinstance(raw_meta, bytes):
+                        raw_meta = raw_meta.decode("utf-8", errors="replace")
+                    if isinstance(raw_meta, str):
+                        meta = json.loads(raw_meta)
+                        wt = meta.get("wall_time")
+                        if isinstance(wt, (int, float)) and not isinstance(wt, bool) and wt >= 0.0:
+                            wall_times.append(float(wt))
+                if wall_times:
+                    ref_times[problem_key] = statistics.fmean(wall_times)
+        except (OSError, ValueError, KeyError):
+            continue
+    return ref_times, test_counts
+
+
 def summarize_run(
     run_dir: str | Path,
     *,
     reference_case_seconds: float | None = None,
+    test_case_count: int | None = None,
     data_generation_seconds_override: float | None = None,
 ) -> RunSummary:
     """Load one completed canonical run directory into a ``RunSummary``."""
@@ -225,7 +514,11 @@ def summarize_run(
     # Epochs: tuning vs executed final training (strictly separated)
     tuning_budget = manifest.get("tuning_budget") or {}
     raw_tune_epochs = tuning_budget.get("epochs")
-    tune_epochs = int(raw_tune_epochs) if raw_tune_epochs is not None else _read_tuning_max_iteration(run.path)
+    tune_epochs = (
+        int(raw_tune_epochs)
+        if raw_tune_epochs is not None
+        else _read_tuning_max_iteration(run.path)
+    )
 
     raw_cfg_epochs = best_config.get("epochs")
     if raw_cfg_epochs is None:
@@ -236,7 +529,7 @@ def summarize_run(
     exec_min = min(exec_counts) if exec_counts else None
     exec_max = max(exec_counts) if exec_counts else None
 
-    # Timings
+    # Timings: preserve missing (None) entries rather than coercing to 0.0
     parent_timings = manifest.get("timings") or {}
     data_gen_s = (
         float(data_generation_seconds_override)
@@ -246,19 +539,49 @@ def summarize_run(
     prep_s = float(parent_timings.get("preprocessing_seconds") or 0.0)
     if prep_s == 0.0:
         member_preps = [
-            float((m.manifest.get("timings") or {}).get("preprocessing_seconds") or 0.0)
+            float((m.manifest.get("timings") or {}).get("preprocessing_seconds"))
             for m in members
+            if (m.manifest.get("timings") or {}).get("preprocessing_seconds") is not None
         ]
-        if any(v > 0.0 for v in member_preps):
+        if member_preps:
             prep_s = statistics.fmean(member_preps)
     tune_s = float(parent_timings.get("tuning_seconds") or 0.0)
-    train_summary = _summarize_values(
-        [float((m.manifest.get("timings") or {}).get("final_training_seconds") or 0.0) for m in members]
+
+    train_vals = [
+        float((m.manifest.get("timings") or {}).get("final_training_seconds"))
+        for m in members
+        if (m.manifest.get("timings") or {}).get("final_training_seconds") is not None
+    ]
+    inf_vals = [
+        float((m.manifest.get("timings") or {}).get("inference_seconds"))
+        for m in members
+        if (m.manifest.get("timings") or {}).get("inference_seconds") is not None
+    ]
+    train_summary = _summarize_values(train_vals)
+    inf_summary = _summarize_values(inf_vals)
+
+    param_count = int(
+        manifest.get("parameter_count")
+        or (members[0].manifest.get("parameter_count") if members else 0)
+        or 0
     )
-    inf_summary = _summarize_values(
-        [float((m.manifest.get("timings") or {}).get("inference_seconds") or 0.0) for m in members]
-    )
-    param_count = int(manifest.get("parameter_count") or members[0].manifest.get("parameter_count") or 0)
+
+    eval_meta = manifest.get("evaluation_metadata") or {}
+    if not eval_meta and members:
+        eval_meta = members[0].manifest.get("evaluation_metadata") or {}
+    prov = manifest.get("provenance") or {}
+    resolved_test_cases = test_case_count
+    if resolved_test_cases is None:
+        raw_tc = eval_meta.get("test_case_count", prov.get("test_case_count"))
+        if raw_tc is not None and not isinstance(raw_tc, bool):
+            resolved_test_cases = int(raw_tc)
+    resolved_ref_s = reference_case_seconds
+    if resolved_ref_s is None:
+        raw_ref = eval_meta.get("reference_case_seconds", prov.get("reference_case_seconds"))
+        if raw_ref is not None and not isinstance(raw_ref, bool):
+            resolved_ref_s = float(raw_ref)
+    inf_is_per_case = bool(eval_meta.get("inference_is_per_case", False))
+    completed_at = str(manifest.get("completed_at") or manifest.get("created_at") or "")
 
     return RunSummary(
         problem_id=str(manifest["problem_id"]),
@@ -282,41 +605,105 @@ def summarize_run(
         final_training_seconds=train_summary,
         inference_seconds=inf_summary,
         best_config=best_config,
-        reference_case_seconds=reference_case_seconds,
+        completed_at=completed_at,
+        test_case_count=resolved_test_cases,
+        reference_case_seconds=resolved_ref_s,
+        inference_is_per_case=inf_is_per_case,
     )
+
+
+def _is_smoke_run(run_dir: Path) -> bool:
+    manifest_path = run_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    prov = manifest.get("provenance") or {}
+    return prov.get("max_cases") is not None
 
 
 def discover_completed_runs(
     runs_root: str | Path,
     *,
     latest_only: bool = True,
+    exclude_smoke: bool = True,
+    reference_case_seconds_by_problem: Mapping[str, float] | None = None,
+    test_case_count_by_problem: Mapping[str, int] | None = None,
 ) -> list[RunSummary]:
-    """Discover completed runs under ``<runs_root>/<problem>/<model>/<run_id>``."""
+    """Discover completed runs under ``<runs_root>/<problem>/<model>/<run_id>``.
+
+    Excludes ``--max-cases`` smoke runs when ``exclude_smoke=True``. When
+    ``latest_only=True``, selects the latest run per
+    ``(problem_id, task_label, model_id)`` so distinct tasks/variants under the
+    same model directory never collide.
+    """
     root = Path(runs_root)
     if not root.is_dir():
         return []
-    discovered: list[RunSummary] = []
+    all_runs: list[RunSummary] = []
     for problem_dir in sorted(p for p in root.iterdir() if p.is_dir()):
         for model_dir in sorted(m for m in problem_dir.iterdir() if m.is_dir()):
-            candidates: list[tuple[str, str, RunSummary]] = []
             for run_dir in sorted(r for r in model_dir.iterdir() if r.is_dir()):
                 if not (run_dir / "manifest.json").is_file():
                     continue
+                if exclude_smoke and _is_smoke_run(run_dir):
+                    continue
                 try:
-                    summary = summarize_run(run_dir)
+                    summary = summarize_run(
+                        run_dir,
+                        reference_case_seconds=(
+                            (reference_case_seconds_by_problem or {}).get(problem_dir.name)
+                        ),
+                        test_case_count=(
+                            (test_case_count_by_problem or {}).get(problem_dir.name)
+                        ),
+                    )
                 except (OSError, ValueError, KeyError):
                     continue
-                manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
-                stamp = str(manifest.get("completed_at") or manifest.get("created_at") or "")
-                candidates.append((stamp, run_dir.name, summary))
-            if not candidates:
-                continue
-            if latest_only:
-                best = max(candidates, key=lambda item: (item[0], item[1]))
-                discovered.append(best[2])
-            else:
-                discovered.extend(item[2] for item in candidates)
-    return sorted(discovered, key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id))
+                if (
+                    summary.reference_case_seconds is None
+                    and reference_case_seconds_by_problem
+                    and summary.problem_id in reference_case_seconds_by_problem
+                ) or (
+                    summary.test_case_count is None
+                    and test_case_count_by_problem
+                    and summary.problem_id in test_case_count_by_problem
+                ):
+                    summary = summarize_run(
+                        run_dir,
+                        reference_case_seconds=(
+                            reference_case_seconds_by_problem.get(summary.problem_id)
+                            if reference_case_seconds_by_problem
+                            else summary.reference_case_seconds
+                        ),
+                        test_case_count=(
+                            test_case_count_by_problem.get(summary.problem_id)
+                            if test_case_count_by_problem
+                            else summary.test_case_count
+                        ),
+                    )
+                all_runs.append(summary)
+
+    if not latest_only:
+        return sorted(
+            all_runs,
+            key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id),
+        )
+
+    by_key: dict[tuple[str, str, str], list[RunSummary]] = {}
+    for s in all_runs:
+        by_key.setdefault((s.problem_id, s.task_label, s.model_id), []).append(s)
+
+    selected: list[RunSummary] = []
+    for group in by_key.values():
+        best = max(group, key=lambda s: (s.completed_at, s.run_id))
+        selected.append(best)
+    return sorted(
+        selected,
+        key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id),
+    )
 
 
 def partition_primary_and_exploratory(
@@ -324,54 +711,107 @@ def partition_primary_and_exploratory(
     *,
     min_seeds: int | None = None,
     include_exploratory: bool = False,
+    deduplicate_latest: bool = True,
 ) -> tuple[list[RunSummary], list[RunSummary]]:
     """Separate multi-seed primary runs from single-seed exploratory runs.
 
-    When ``min_seeds`` is ``None``, automatically sets the primary threshold to
-    ``2`` if any run has multiple seeds (so single-seed exploratory runs move to
-    the exploratory appendix table), or ``1`` if all runs are single-seed.
+    Applies primary seed eligibility BEFORE choosing the latest run per
+    ``(problem_id, task_label, model_id)`` so a newer single-seed exploratory
+    run can never shadow an existing completed multi-seed primary run.
     """
     if include_exploratory:
-        return list(summaries), []
+        if not deduplicate_latest:
+            return list(summaries), []
+        by_key: dict[tuple[str, str, str], list[RunSummary]] = {}
+        for s in summaries:
+            by_key.setdefault((s.problem_id, s.task_label, s.model_id), []).append(s)
+        picked = [
+            max(group, key=lambda s: (s.completed_at, s.run_id))
+            for group in by_key.values()
+        ]
+        return (
+            sorted(picked, key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id)),
+            [],
+        )
+
     threshold = min_seeds
     if threshold is None:
         threshold = 2 if any(s.seed_count > 1 for s in summaries) else 1
-    primary = [s for s in summaries if s.seed_count >= threshold]
-    exploratory = [s for s in summaries if s.seed_count < threshold]
-    return primary, exploratory
+
+    eligible_primary = [s for s in summaries if s.seed_count >= threshold]
+    eligible_exploratory = [s for s in summaries if s.seed_count < threshold]
+
+    if not deduplicate_latest:
+        return eligible_primary, eligible_exploratory
+
+    def _latest_per_key(items: Sequence[RunSummary]) -> list[RunSummary]:
+        grouped: dict[tuple[str, str, str], list[RunSummary]] = {}
+        for item in items:
+            grouped.setdefault(
+                (item.problem_id, item.task_label, item.model_id), []
+            ).append(item)
+        return sorted(
+            (max(g, key=lambda s: (s.completed_at, s.run_id)) for g in grouped.values()),
+            key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id),
+        )
+
+    return _latest_per_key(eligible_primary), _latest_per_key(eligible_exploratory)
 
 
-def reconcile_epoch_defaults(summaries: Sequence[RunSummary]) -> list[str]:
-    """Return human-readable notes where saved runs differ from ``common.py`` defaults."""
+def reconcile_epoch_defaults(
+    summaries: Sequence[RunSummary],
+    *,
+    epoch_defaults: Mapping[str, tuple[int, int]] | None = None,
+) -> list[str]:
+    """Compare saved configured epochs against canonical ``common.py`` defaults.
+
+    Reports configured-budget overrides separately from early stopping
+    (``executed_epochs_max < configured_final_epochs``).
+    """
+    defaults = (
+        dict(epoch_defaults)
+        if epoch_defaults is not None
+        else load_canonical_epoch_defaults()
+    )
     notes: list[str] = []
     for s in summaries:
-        default_tune = PROBLEM_TUNE_EPOCH_DEFAULTS.get(s.problem_id)
-        if default_tune is None:
+        pair = defaults.get(s.problem_id)
+        if pair is None:
             continue
-        default_final = 2 * default_tune
+        default_tune, default_final = pair
         if s.tune_epochs is not None and s.tune_epochs != default_tune:
             notes.append(
                 f"{s.problem_id}/{s.model_id} ({s.task_label}): saved E_tune={s.tune_epochs} "
                 f"differs from common.py default {default_tune}"
             )
-        if s.executed_epochs_max is not None and s.executed_epochs_max != default_final:
+        if (
+            s.configured_final_epochs is not None
+            and s.configured_final_epochs != default_final
+        ):
             notes.append(
-                f"{s.problem_id}/{s.model_id} ({s.task_label}): executed E_train={s.executed_epochs_max} "
-                f"differs from common.py default 2x={default_final}"
+                f"{s.problem_id}/{s.model_id} ({s.task_label}): configured E_train={s.configured_final_epochs} "
+                f"differs from common.py default {default_final}"
+            )
+        if (
+            s.configured_final_epochs is not None
+            and s.executed_epochs_max is not None
+            and s.executed_epochs_max < s.configured_final_epochs
+        ):
+            notes.append(
+                f"{s.problem_id}/{s.model_id} ({s.task_label}): early stopping triggered "
+                f"(executed E_train={s.executed_epochs_max} < configured {s.configured_final_epochs})"
             )
     return notes
 
 
-def _fmt_mean_std(summary: MetricSummary | None, *, sci: bool = False) -> str:
-    if summary is None or summary.count == 0:
-        return "--"
-    if sci:
-        if summary.count == 1:
-            return f"${summary.mean:.2e}$"
-        return f"${summary.mean:.2e} \\pm {summary.std:.2e}$"
-    if summary.count == 1:
-        return f"{summary.mean:.3g}"
-    return f"${summary.mean:.3g} \\pm {summary.std:.2g}$"
+def _fmt_sci_number(value: float) -> str:
+    if value == 0.0:
+        return "0"
+    mantissa_str, exp_str = f"{value:.2e}".split("e")
+    exponent = int(exp_str)
+    if exponent == 0:
+        return mantissa_str
+    return rf"{mantissa_str} \times 10^{{{exponent}}}"
 
 
 def _fmt_seconds(value: float) -> str:
@@ -382,6 +822,24 @@ def _fmt_seconds(value: float) -> str:
     if value < 100.0:
         return f"{value:.2f}"
     return f"{value:,.1f}"
+
+
+def _fmt_seconds_summary(summary: MetricSummary | None) -> str:
+    if summary is None or summary.count == 0:
+        return "--"
+    if summary.count == 1:
+        return _fmt_seconds(summary.mean)
+    return f"${_fmt_seconds(summary.mean)} \\pm {_fmt_seconds(summary.std)}$"
+
+
+def _fmt_mean_std(summary: MetricSummary | None, *, sci: bool = False) -> str:
+    if summary is None or summary.count == 0:
+        return "--"
+    if sci:
+        if summary.count == 1:
+            return f"${_fmt_sci_number(summary.mean)}$"
+        return f"${_fmt_sci_number(summary.mean)} \\pm {_fmt_sci_number(summary.std)}$"
+    return _fmt_seconds_summary(summary)
 
 
 def _fmt_epochs(lo: int | None, hi: int | None) -> str:
@@ -407,12 +865,48 @@ def _booktabs_table(
     return "\n".join(lines)
 
 
+def _is_zero_sentinel(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        return value.strip() in {"0", "0.0"}
+    return False
+
+
 def format_search_space_value(name: str, value: Any) -> str:
     """Format a hyperparameter search-space value for ``search_space.tex``."""
-    if name == "latent_width" and value == 0:
-        return rf"auto (POD rank at $\tau_{{\mathrm{{POD}}}}={POD_VARIANCE_THRESHOLD_PCT:.1f}\%$)"
+    auto_pod = (
+        rf"auto (POD rank at $\tau_{{\mathrm{{POD}}}}={POD_VARIANCE_THRESHOLD_PCT:.1f}\%$)"
+    )
+    if isinstance(value, (Choice, Grid)):
+        vals = ", ".join(format_search_space_value(name, v) for v in value.values)
+        return r"\{" + vals + r"\}"
+    if isinstance(value, Constant):
+        return format_search_space_value(name, value.value)
+    if isinstance(value, (Uniform, LogUniform)):
+        return f"$[{value.low:g}, {value.high:g}]$"
+    if hasattr(value, "categories"):
+        items = list(value.categories)
+        if len(items) == 1:
+            return format_search_space_value(name, items[0])
+        vals = ", ".join(format_search_space_value(name, v) for v in items)
+        return r"\{" + vals + r"\}"
+    if (
+        not isinstance(value, (str, bytes))
+        and hasattr(value, "lower")
+        and hasattr(value, "upper")
+        and not callable(value.lower)
+        and not callable(value.upper)
+    ):
+        return f"$[{float(value.lower):g}, {float(value.upper):g}]$"
     if isinstance(value, (list, tuple)):
-        return r"\{" + ", ".join(escape_latex(v) for v in value) + r"\}"
+        if len(value) == 1:
+            return format_search_space_value(name, value[0])
+        return r"\{" + ", ".join(format_search_space_value(name, v) for v in value) + r"\}"
+    if name == "latent_width" and _is_zero_sentinel(value):
+        return auto_pod
     return escape_latex(value)
 
 
@@ -440,7 +934,7 @@ def render_stats_table(summaries: Sequence[RunSummary]) -> str:
             f"{s.parameter_count:,}",
             _fmt_seconds(s.preprocessing_seconds),
             _fmt_seconds(s.tune_plus_train_seconds),
-            _fmt_mean_std(s.inference_seconds, sci=False),
+            _fmt_seconds_summary(s.inference_seconds),
         )
         for s in summaries
     ]
@@ -524,7 +1018,7 @@ def render_training_time_table(summaries: Sequence[RunSummary]) -> str:
             escape_latex(s.model_id),
             _fmt_seconds(s.preprocessing_seconds),
             _fmt_seconds(s.tuning_seconds),
-            _fmt_mean_std(s.final_training_seconds),
+            _fmt_seconds_summary(s.final_training_seconds),
             _fmt_seconds(s.preprocessing_seconds + s.tune_plus_train_seconds),
         )
         for s in summaries
@@ -540,7 +1034,7 @@ def render_inference_time_table(summaries: Sequence[RunSummary]) -> str:
             escape_latex(s.task_label),
             escape_latex(s.model_id),
             str(s.seed_count),
-            _fmt_mean_std(s.inference_seconds),
+            _fmt_seconds_summary(s.inference_seconds),
         )
         for s in summaries
     ]
@@ -560,8 +1054,8 @@ def render_breakeven_table(summaries: Sequence[RunSummary]) -> str:
     rows = []
     for s in summaries:
         t_ref = s.reference_case_seconds
-        t_inf = s.inference_seconds.mean
-        if t_ref is not None and t_ref > t_inf:
+        t_inf = s.inference_per_case_seconds
+        if t_ref is not None and t_inf is not None and t_ref > t_inf:
             breakeven = f"{s.offline_seconds / (t_ref - t_inf):,.1f}"
         else:
             breakeven = "--"
@@ -572,7 +1066,7 @@ def render_breakeven_table(summaries: Sequence[RunSummary]) -> str:
                 escape_latex(s.model_id),
                 _fmt_seconds(s.offline_seconds),
                 _fmt_seconds(t_ref) if t_ref is not None else "--",
-                _fmt_seconds(t_inf),
+                _fmt_seconds(t_inf) if t_inf is not None else "--",
                 breakeven,
             )
         )
@@ -664,14 +1158,41 @@ def export_tables(
     *,
     min_seeds: int | None = None,
     include_exploratory: bool = False,
+    datasets_root: str | Path | None = None,
+    reference_case_seconds_by_problem: Mapping[str, float] | None = None,
+    test_case_count_by_problem: Mapping[str, int] | None = None,
     sampled_spaces: Mapping[str, Mapping[str, ParameterSpec]] | None = None,
     sampled_units: Mapping[str, Mapping[str, str]] | None = None,
     search_spaces: Sequence[tuple[str, str, str, Mapping[str, Any]]] | None = None,
+    summaries: Sequence[RunSummary] | None = None,
 ) -> dict[str, Path]:
     """Export all canonical LaTeX tables and return a map of filename to path."""
-    summaries = discover_completed_runs(runs_root)
+    ref_map: dict[str, float] = {}
+    count_map: dict[str, int] = {}
+    if datasets_root is not None:
+        ds_ref, ds_counts = load_dataset_reference_stats(datasets_root)
+        ref_map.update(ds_ref)
+        count_map.update(ds_counts)
+    if reference_case_seconds_by_problem:
+        ref_map.update(reference_case_seconds_by_problem)
+    if test_case_count_by_problem:
+        count_map.update(test_case_count_by_problem)
+
+    all_summaries = (
+        list(summaries)
+        if summaries is not None
+        else discover_completed_runs(
+            runs_root,
+            latest_only=False,
+            reference_case_seconds_by_problem=ref_map or None,
+            test_case_count_by_problem=count_map or None,
+        )
+    )
     primary, exploratory = partition_primary_and_exploratory(
-        summaries, min_seeds=min_seeds, include_exploratory=include_exploratory
+        all_summaries,
+        min_seeds=min_seeds,
+        include_exploratory=include_exploratory,
+        deduplicate_latest=True,
     )
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -687,8 +1208,11 @@ def export_tables(
         "breakeven_evaluations.tex": render_breakeven_table(primary),
         "model_configs.tex": render_model_configs_table(primary),
     }
+    exploratory_path = out / "model_configs_exploratory.tex"
     if exploratory:
         outputs["model_configs_exploratory.tex"] = render_model_configs_table(exploratory)
+    elif exploratory_path.is_file():
+        exploratory_path.unlink()
     if search_spaces is not None:
         outputs["search_space.tex"] = render_search_space_table(search_spaces)
 
@@ -722,6 +1246,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Root directory of canonical experiment runs.",
     )
     parser.add_argument(
+        "--datasets-root",
+        type=Path,
+        default=None,
+        help="Optional root directory of HDF5 dataset splits for T_ref and test-case counts.",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("paper/tables"),
@@ -740,19 +1270,56 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Keep single-seed exploratory runs in primary tables rather than "
         "routing them to model_configs_exploratory.tex.",
     )
+    parser.add_argument(
+        "--no-sampled-tables",
+        action="store_true",
+        help="Skip exporting canonical data_generation/sampled/*.tex tables.",
+    )
+    parser.add_argument(
+        "--no-search-space",
+        action="store_true",
+        help="Skip exporting canonical search_space.tex.",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> dict[str, Path]:
     args = _build_parser().parse_args(argv)
-    summaries = discover_completed_runs(args.runs_root)
-    for note in reconcile_epoch_defaults(summaries):
+    ref_map: dict[str, float] = {}
+    count_map: dict[str, int] = {}
+    if args.datasets_root is not None:
+        ref_map, count_map = load_dataset_reference_stats(args.datasets_root)
+
+    all_summaries = discover_completed_runs(
+        args.runs_root,
+        latest_only=False,
+        reference_case_seconds_by_problem=ref_map or None,
+        test_case_count_by_problem=count_map or None,
+    )
+    primary, _ = partition_primary_and_exploratory(
+        all_summaries,
+        min_seeds=args.min_seeds,
+        include_exploratory=args.include_exploratory,
+        deduplicate_latest=True,
+    )
+    for note in reconcile_epoch_defaults(primary):
         print(f"[epoch-note] {note}")
+
+    sampled_spaces = None
+    sampled_units = None
+    if not args.no_sampled_tables:
+        sampled_spaces, sampled_units = load_canonical_sampled_spaces()
+    search_spaces = None if args.no_search_space else load_canonical_search_spaces()
+
     written = export_tables(
         args.runs_root,
         args.output_dir,
         min_seeds=args.min_seeds,
         include_exploratory=args.include_exploratory,
+        sampled_spaces=sampled_spaces or None,
+        sampled_units=sampled_units or None,
+        search_spaces=search_spaces or None,
+        summaries=all_summaries,
     )
     for rel, path in sorted(written.items()):
         print(f"Wrote {rel} -> {path}")
