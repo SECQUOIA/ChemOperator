@@ -277,6 +277,12 @@ def summarize_hdf5_split(
                             batch_max = np.where(finite, flat, -np.inf).max(axis=0)
                         sp_entry["min"] = np.minimum(sp_entry["min"], batch_min)
                         sp_entry["max"] = np.maximum(sp_entry["max"], batch_max)
+                    elif field_name in species_stats:
+                        raise ValueError(
+                            f"Missing or mismatched species metadata for field {field_name!r} "
+                            f"in {case_key}: expected {len(species_stats[field_name]['labels'])} "
+                            f"species channels, got {n_channels} channels without matching labels."
+                        )
 
         summarized_fields: dict[str, dict[str, Any]] = {}
         for name, entry in sorted(field_stats.items()):
@@ -331,14 +337,21 @@ def summarize_hdf5_split(
                 if counts[idx] > 0
             ]
             n_total = len(labels)
+            observed_mask = counts > 0
+            n_observed = int(np.sum(observed_mask))
+            n_unobserved = n_total - n_observed
             n_active_var = int(np.sum(active_variation_mask))
+            n_inactive_var = int(np.sum(observed_mask & ~active_variation_mask))
             n_active_mag = int(np.sum(active_magnitude_mask))
             summarized_species[field_name] = {
                 "total_species": n_total,
+                "observed_species": n_observed,
+                "unobserved_species_count": n_unobserved,
                 "activity_threshold": float(activity_threshold),
                 "active_by_range_count": n_active_var,
-                "inactive_by_range_count": n_total - n_active_var,
-                "active_by_range_fraction": (n_active_var / n_total) if n_total else 0.0,
+                "inactive_by_range_count": n_inactive_var,
+                "active_by_range_fraction": (n_active_var / n_observed) if n_observed else 0.0,
+                "active_by_range_denominator": "observed_species",
                 "active_by_magnitude_count": n_active_mag,
                 "top_active_species": top_species,
             }
@@ -396,9 +409,22 @@ def _resolve_case_key(
     if text.startswith("case_"):
         suffix = text.split("_", 1)[1]
         if suffix.isdigit():
-            idx = int(suffix)
-            if 0 <= idx < len(keys):
-                return idx, keys[idx]
+            target_num = int(suffix)
+            matches: list[tuple[int, str]] = []
+            for pos, key in enumerate(keys):
+                if key.startswith("case_"):
+                    key_suffix = key.split("_", 1)[1]
+                    if key_suffix.isdigit() and int(key_suffix) == target_num:
+                        matches.append((pos, key))
+                elif key.isdigit() and int(key) == target_num:
+                    matches.append((pos, key))
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                raise KeyError(
+                    f"Ambiguous case_id {case_id!r} in {split_path}: "
+                    f"matched multiple keys {[m[1] for m in matches]}."
+                )
     raise KeyError(
         f"case_id {case_id!r} was not found in {split_path} (available keys: {list(keys[:5])})."
     )

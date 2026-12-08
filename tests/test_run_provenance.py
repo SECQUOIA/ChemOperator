@@ -241,21 +241,40 @@ def test_runner_records_executed_epochs_and_refreshes_resumed_provenance(
     assert sparse_manifest["training_metadata"]["executed_epochs"] == 20
     assert sparse_manifest["provenance"]["executed_epochs"] == 20
 
-    # 3. Two-stage tune-then-train followed by multi-seed extension updates provenance
-    stage1_ctx = RunContext.create(
-        tmp_path,
-        problem="toy",
-        model="fno",
-        run_id="two_stage",
-        seed=1,
-        device="cpu",
-        provenance={
-            "requested_seeds": [1],
-            "data_loading": {"data_cache": "off", "cache_data": False, "num_workers": 0},
-        },
+    # 3. Two-stage CLI workflow (--no-train -> --no-tune --seeds ...) preserves
+    # historical tuning provenance and does not pollute requested_seeds.
+    parser = argparse.ArgumentParser()
+    add_run_arguments(parser)
+    add_workflow_arguments(parser)
+    parser.add_argument("--tune-epochs", type=int, default=5)
+    parser.add_argument("--epochs", type=int, default=None)
+    stage1_ns = parser.parse_args(
+        [
+            "--runs-root",
+            str(tmp_path),
+            "--run-id",
+            "two_stage",
+            "--device",
+            "cpu",
+            "--no-train",
+            "--tune-seed",
+            "7",
+            "--concurrent-trials",
+            "4",
+            "--cpus-per-trial",
+            "2",
+            "--data-cache",
+            "off",
+        ]
     )
-    stage1_runner = ExperimentRunner(stage1_ctx, spec)
-    stage1_runner.start()
+    stage1_ctx = run_context_from_namespace(
+        stage1_ns, problem="toy", model="fno", seed=42
+    )
+    assert stage1_ctx.provenance["tune_seed"] == 7
+    assert stage1_ctx.provenance["tuning_resources"]["concurrent_trials"] == 4
+    assert stage1_ctx.provenance["tuning_resources"]["cpus_per_trial"] == 2
+    assert "requested_seeds" not in stage1_ctx.provenance
+    ExperimentRunner(stage1_ctx, spec).start()
 
     epochs_map = {10: 4, 20: 6, 30: 5}
 
@@ -269,30 +288,46 @@ def test_runner_records_executed_epochs_and_refreshes_resumed_provenance(
             evaluator=_eval,
         )
 
-    stage2_ctx = RunContext.create(
-        tmp_path,
-        problem="toy",
-        model="fno",
-        run_id="two_stage",
-        seed=1,
-        device="cpu",
-        provenance={
-            "requested_seeds": [10, 20],
-            "data_loading": {"data_cache": "on", "cache_data": True, "num_workers": 2},
-        },
+    stage2_ns = parser.parse_args(
+        [
+            "--runs-root",
+            str(tmp_path),
+            "--run-id",
+            "two_stage",
+            "--device",
+            "cpu",
+            "--no-tune",
+            "--seeds",
+            "10",
+            "20",
+            "--data-cache",
+            "on",
+            "--num-workers",
+            "2",
+        ]
     )
+    stage2_ctx = run_context_from_namespace(
+        stage2_ns, problem="toy", model="fno", seed=42
+    )
+    assert "tune_seed" not in stage2_ctx.provenance
+    assert "tuning_resources" not in stage2_ctx.provenance
+    assert stage2_ctx.provenance["requested_seeds"] == [10, 20]
     ExperimentRunner(stage2_ctx, spec).run_seeds(
         (10, 20), _train_one, config={"epochs": 10}
     )
-    # Extend with seed 30
+
+    # Extend with seed 30 using direct RunContext.create (including default tuning fields)
+    # to verify preserve_tuning protects Stage 1 provenance even for programmatic callers.
     stage3_ctx = RunContext.create(
         tmp_path,
         problem="toy",
         model="fno",
         run_id="two_stage",
-        seed=1,
+        seed=42,
         device="cpu",
         provenance={
+            "tune_seed": 42,
+            "tuning_resources": {"cpus_per_trial": 1, "gpus_per_trial": 0, "concurrent_trials": 1},
             "requested_seeds": [30],
             "data_loading": {"data_cache": "on", "cache_data": True, "num_workers": 2},
         },
@@ -302,11 +337,15 @@ def test_runner_records_executed_epochs_and_refreshes_resumed_provenance(
     )
     parent_manifest = json.loads(stage3_ctx.paths.manifest.read_text(encoding="utf-8"))
     assert parent_manifest["seeds"] == [10, 20, 30]
+    assert parent_manifest["tuning_seed"] == 7
+    assert parent_manifest["provenance"]["tune_seed"] == 7
+    assert parent_manifest["provenance"]["tuning_resources"]["concurrent_trials"] == 4
+    assert parent_manifest["provenance"]["tuning_resources"]["cpus_per_trial"] == 2
     assert parent_manifest["provenance"]["executed_epochs_by_seed"] == {
         "10": 4,
         "20": 6,
         "30": 5,
     }
-    assert parent_manifest["provenance"]["requested_seeds"] == [1, 10, 20, 30]
+    assert parent_manifest["provenance"]["requested_seeds"] == [10, 20, 30]
     assert parent_manifest["provenance"]["data_loading"]["cache_data"] is True
-    assert parent_manifest["provenance"]["tuning_data_loading"]["cache_data"] is False
+    assert parent_manifest["provenance"]["tuning_data_loading"]["data_cache"] == "off"

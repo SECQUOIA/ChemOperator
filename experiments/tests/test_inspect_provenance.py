@@ -255,3 +255,56 @@ def test_summarize_run_provenance_and_cli(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit):
         inspect_main(["--run-dir", str(ctx.paths.run_dir), "--case-ids", "0"])
+
+
+def test_inspect_provenance_edge_cases_noncontiguous_unobserved_and_missing_species(
+    tmp_path: Path,
+) -> None:
+    # 1. Noncontiguous case keys: "case_02" must resolve to "case_0002", not positional index 2.
+    gapped = tmp_path / "gapped.h5"
+    with h5py.File(gapped, "w") as h5:
+        cases = h5.create_group("cases")
+        for num, temp in ((0, 900.0), (2, 1100.0), (3, 1300.0)):
+            grp = cases.create_group(f"case_{num:04d}")
+            grp.create_group("coords").create_dataset("t", data=np.array([0.0, 1.0]))
+            grp.create_group("fields").create_dataset("T", data=np.array([temp, temp + 10.0]))
+            grp.create_group("constants").create_dataset("T0", data=np.array(temp))
+    resolved = extract_case_parameters(gapped, ["case_02"])
+    assert len(resolved) == 1
+    assert resolved[0]["case_key"] == "case_0002"
+    assert resolved[0]["constants"]["T0"] == pytest.approx(1100.0)
+    with pytest.raises(KeyError):
+        extract_case_parameters(gapped, ["case_01"])
+
+    # 2. All-NaN species channel is counted as unobserved, not inactive.
+    nan_split = tmp_path / "nan_species.h5"
+    with h5py.File(nan_split, "w") as h5:
+        cases = h5.create_group("cases")
+        grp = cases.create_group("case_0000")
+        grp.create_group("coords").create_dataset("t", data=np.array([0.0, 1.0]))
+        x_vals = np.array([[0.1, 0.2, np.nan], [0.5, 0.2, np.nan]], dtype=np.float64)
+        grp.create_group("fields").create_dataset("X", data=x_vals)
+        grp.attrs["metadata"] = json.dumps({"species": ["A", "B", "C"]})
+    summary = summarize_hdf5_split(nan_split, activity_threshold=1.0e-6)
+    sp = summary["species_activity"]["X"]
+    assert sp["total_species"] == 3
+    assert sp["observed_species"] == 2
+    assert sp["unobserved_species_count"] == 1
+    assert sp["active_by_range_count"] == 1
+    assert sp["inactive_by_range_count"] == 1
+    assert sp["active_by_range_fraction"] == pytest.approx(0.5)
+    assert sp["active_by_range_denominator"] == "observed_species"
+
+    # 3. Missing species metadata on a subsequent case raises ValueError.
+    dropped_meta = tmp_path / "dropped_meta.h5"
+    with h5py.File(dropped_meta, "w") as h5:
+        cases = h5.create_group("cases")
+        c0 = cases.create_group("case_0000")
+        c0.create_group("coords").create_dataset("t", data=np.array([0.0, 1.0]))
+        c0.create_group("fields").create_dataset("X", data=np.ones((2, 2)))
+        c0.attrs["metadata"] = json.dumps({"species": ["A", "B"]})
+        c1 = cases.create_group("case_0001")
+        c1.create_group("coords").create_dataset("t", data=np.array([0.0, 1.0]))
+        c1.create_group("fields").create_dataset("X", data=np.ones((2, 2)))
+    with pytest.raises(ValueError, match="Missing or mismatched species metadata"):
+        summarize_hdf5_split(dropped_meta)

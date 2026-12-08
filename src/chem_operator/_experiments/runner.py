@@ -82,6 +82,7 @@ def _merge_provenance(
     incoming: Mapping[str, Any] | None,
     *,
     requested_seeds: Sequence[int] | None = None,
+    preserve_tuning: bool = False,
 ) -> dict[str, Any]:
     """Merge provenance when reopening an existing run directory across stages."""
     merged = dict(existing or {})
@@ -92,8 +93,11 @@ def _merge_provenance(
         merged.setdefault("tuning_data_loading", prev_loading)
     prev_seeds = merged.get("requested_seeds")
     new_seeds = new_vals.get("requested_seeds")
+    tuning_keys = frozenset({"tune_seed", "tuning_resources"})
     for key, value in new_vals.items():
         if key == "requested_seeds":
+            continue
+        if preserve_tuning and key in tuning_keys and key in merged:
             continue
         merged[key] = value
     combined_seeds: list[int] = []
@@ -267,6 +271,7 @@ class ExperimentRunner:
             existing_provenance = _merge_provenance(
                 self.artifacts.read_manifest().get("provenance"),
                 self.context.provenance,
+                preserve_tuning=tuning is None,
             )
             existing_provenance["executed_epochs"] = executed_epochs
             offline_timings = {"tuning_seconds": tuning_seconds, **training.timings}
@@ -343,12 +348,18 @@ class ExperimentRunner:
                 manifest.get("provenance"),
                 self.context.provenance,
                 requested_seeds=requested,
+                preserve_tuning=tuning is None,
             )
             merged_provenance["train_config_source"] = train_config_source
-            self.artifacts.update_manifest(
-                tuning_seed=self.context.seed,
-                provenance=merged_provenance,
-            )
+            manifest_updates: dict[str, Any] = {"provenance": merged_provenance}
+            if tuning is not None or manifest.get("tuning_seed") is None:
+                resolved_tuning_seed = (
+                    merged_provenance.get("tune_seed", self.context.seed)
+                    if tuning is None
+                    else self.context.seed
+                )
+                manifest_updates["tuning_seed"] = int(resolved_tuning_seed)
+            self.artifacts.update_manifest(**manifest_updates)
             self.artifacts.write_best_config(config)
             if tuning is None:
                 if not self.artifacts.paths.tuning_trials.is_file():
