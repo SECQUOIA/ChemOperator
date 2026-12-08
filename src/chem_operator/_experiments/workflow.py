@@ -294,7 +294,14 @@ def run_context_from_namespace(
         "%Y%m%dT%H%M%SZ"
     )
     tune_seed = getattr(namespace, "tune_seed", None)
+    resolved_seed = seed if tune_seed is None else int(tune_seed)
+    requested_seeds = getattr(namespace, "seeds", None)
     provenance = dict(provenance or {})
+    provenance.setdefault("tune_seed", resolved_seed)
+    provenance.setdefault(
+        "requested_seeds",
+        [int(s) for s in requested_seeds] if requested_seeds is not None else [resolved_seed],
+    )
     if hasattr(namespace, "num_workers"):
         provenance.setdefault("data_loading", data_loading_provenance(namespace))
     if hasattr(namespace, "tune_epochs"):
@@ -308,7 +315,7 @@ def run_context_from_namespace(
         problem=problem,
         model=model,
         run_id=run_id,
-        seed=seed if tune_seed is None else int(tune_seed),
+        seed=resolved_seed,
         dtype=dtype,
         device=device,
         num_workers=int(getattr(namespace, "num_workers", 0)),

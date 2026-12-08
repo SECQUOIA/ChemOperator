@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+import psutil
 import torch
 
 
@@ -97,10 +98,13 @@ class ForwardTimer:
 def hardware_metadata(device: str | torch.device) -> dict[str, Any]:
     """Describe the hardware visible to the current process."""
     resolved = resolve_device(device)
+    vm = psutil.virtual_memory()
     metadata: dict[str, Any] = {
         "platform": platform.platform(),
         "processor": platform.processor(),
         "logical_cpu_count": os.cpu_count(),
+        "total_ram_bytes": int(vm.total),
+        "available_ram_bytes": int(vm.available),
         "device_type": resolved.type,
     }
     if resolved.type == "cuda":

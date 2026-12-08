@@ -217,13 +217,22 @@ class ExperimentRunner:
             parameter_count = int(
                 training.metadata.get("n_params", training.metadata.get("parameter_count", 0))
             )
+            executed_epochs = len({event.epoch for event in training.history})
+            training_metadata = {
+                **dict(training.metadata),
+                "executed_epochs": executed_epochs,
+                "best_epoch": int(training.best_epoch),
+            }
+            existing_provenance = dict(self.artifacts.read_manifest().get("provenance") or {})
+            existing_provenance["executed_epochs"] = executed_epochs
             offline_timings = {"tuning_seconds": tuning_seconds, **training.timings}
             if preprocessing_seconds is not None:
                 offline_timings["preprocessing_seconds"] = preprocessing_seconds
             self.artifacts.update_manifest(
                 parameter_count=parameter_count,
                 timings=offline_timings,
-                training_metadata=dict(training.metadata),
+                training_metadata=training_metadata,
+                provenance=existing_provenance,
             )
             started = time.perf_counter()
             evaluation = evaluator(trainer, test, self.context)
@@ -324,12 +333,26 @@ class ExperimentRunner:
             training_seconds = 0.0
             inference_seconds = 0.0
             evaluation_seconds = 0.0
+            executed_epochs_by_seed: dict[str, int] = {}
             for seed in completed:
-                timings = ArtifactStore(self.context.seed_child(seed)).read_manifest()["timings"]
+                child_manifest = ArtifactStore(self.context.seed_child(seed)).read_manifest()
+                timings = child_manifest["timings"]
                 training_seconds += float(timings.get("final_training_seconds") or 0.0)
                 inference_seconds += float(timings.get("inference_seconds") or 0.0)
                 evaluation_seconds += float(timings.get("evaluation_seconds") or 0.0)
-            self.artifacts.update_manifest(seeds=list(completed))
+                child_executed = (child_manifest.get("training_metadata") or {}).get(
+                    "executed_epochs",
+                    (child_manifest.get("provenance") or {}).get("executed_epochs"),
+                )
+                if child_executed is not None:
+                    executed_epochs_by_seed[str(seed)] = int(child_executed)
+            updated_provenance = dict(self.artifacts.read_manifest().get("provenance") or {})
+            if executed_epochs_by_seed:
+                updated_provenance["executed_epochs_by_seed"] = executed_epochs_by_seed
+            self.artifacts.update_manifest(
+                seeds=list(completed),
+                provenance=updated_provenance,
+            )
             self.artifacts.mark_completed(
                 timings={
                     "data_generation_seconds": float(manifest["timings"].get("data_generation_seconds") or 0.0),
