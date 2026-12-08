@@ -255,7 +255,14 @@ class CSTRSim(CaseSimulator):
             metadata={
                 "wall_time": toc - tic,
                 "mechanism": self.mechanism_file_name,
-                "solver_parameters": deepcopy(case.solver_parameters)
+                "species": list(gas.species_names),
+                "units": {
+                    "t": "s",
+                    "T": "K",
+                    "P": "Pa",
+                    "X": "-",
+                },
+                "solver_parameters": deepcopy(case.solver_parameters),
             }
         )
 

@@ -37,6 +37,8 @@ class SimulationDatasetGenerator:
         self.simulator = simulator
         self.output_path = Path(output_path)
         self.seed = seed
+        self.rejections: dict[str, list[dict]] = {}
+        self.attempted_counts: dict[str, int] = {}
         # self.overwrite = overwrite
 
         # if self.output_path.exists() and not self.overwrite:
@@ -85,6 +87,8 @@ class SimulationDatasetGenerator:
         )
 
         record_idx = 0
+        attempted = 0
+        split_rejections: list[dict] = []
 
         print(f"{split = }")
 
@@ -98,6 +102,7 @@ class SimulationDatasetGenerator:
                 SimulationDatasetGenerator.iter_grid_combinations(grid_specs)
             ):
                 params = sampled_params | grid_params
+                attempted += 1
 
                 case = self.simulator.make_case(params)
                 try:
@@ -105,6 +110,17 @@ class SimulationDatasetGenerator:
                 except Exception as e:
                     print(f"Simulation case [{base_case_idx = },{record_idx = }] failed")
                     print(e)
+                    split_rejections.append(
+                        {
+                            "split": split,
+                            "base_case_idx": base_case_idx,
+                            "grid_idx": grid_idx,
+                            "seed": seed,
+                            "params": deepcopy(params),
+                            "exception_type": type(e).__name__,
+                            "reason": str(e),
+                        }
+                    )
                     continue
 
                 record.metadata.update(
@@ -122,7 +138,43 @@ class SimulationDatasetGenerator:
                 records.append(record)
                 record_idx += 1
 
+        self.attempted_counts[split] = attempted
+        self.rejections[split] = split_rejections
         return records
+
+    def rejection_ledger(self, split: str) -> list[dict]:
+        """Return a copy of the structured rejection ledger recorded for *split*."""
+        return deepcopy(self.rejections.get(split, []))
+
+    def write_rejection_ledger(
+        self,
+        split: str,
+        path: str | Path | None = None,
+        *,
+        overwrite: bool = False,
+    ) -> Path:
+        """Persist the rejection ledger for *split* to a standalone JSON file."""
+        target = (
+            Path(path)
+            if path is not None
+            else self.output_path / f"{self.simulator.name}_{split}_rejections.json"
+        )
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"{target} already exists. Use overwrite = True.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        entries = self.rejection_ledger(split)
+        payload = {
+            "simulator": self.simulator.name,
+            "split": split,
+            "n_attempted": self.attempted_counts.get(split, len(entries)),
+            "n_rejected": len(entries),
+            "rejections": entries,
+        }
+        target.write_text(
+            json.dumps(payload, indent=2, default=self._json_default) + "\n",
+            encoding="utf-8",
+        )
+        return target
 
     def generate_splits(
         self,
@@ -192,11 +244,19 @@ class SimulationDatasetGenerator:
 
         mode = "w" if overwrite else "x"
 
+        split_rejections = self.rejections.get(split, [])
+        n_attempted = self.attempted_counts.get(split, len(records) + len(split_rejections))
+
         with h5py.File(path, mode) as h5:
             h5.attrs["schema"] = "simulation-record-split-v0"
             h5.attrs["simulator"] = self.simulator.name
             h5.attrs["split"] = split
             h5.attrs["n_cases"] = len(records)
+            h5.attrs["n_attempted"] = n_attempted
+            h5.attrs["n_rejected"] = len(split_rejections)
+            h5.attrs["rejections"] = json.dumps(
+                split_rejections, default=self._json_default
+            )
 
             if records:
                 h5.create_dataset(
