@@ -187,7 +187,7 @@ def test_escape_latex_single_pass_and_search_space_formatting() -> None:
     )
     assert exporter.format_search_space_value(
         "learning_rate", SimpleNamespace(lower=1e-4, upper=1e-2)
-    ) == "$[0.0001, 0.01]$"
+    ) == r"$[1.00 \times 10^{-4}, 0.01]$"
 
 
 def test_primary_eligibility_smoke_filtering_task_separation_and_epochs(
@@ -352,19 +352,29 @@ def test_primary_eligibility_smoke_filtering_task_separation_and_epochs(
     # Scientific notation renders with \times 10^{...}, never raw e-02
     assert r"\times 10^{-2}" in stats_tex
     assert "e-02" not in stats_tex
-    # Physics variant inferred from lambda_f > 0, and missing timings render as "--" (not 0)
+    # Physics variant inferred from lambda_f > 0, and missing timings render as "--" (never fabricated sums)
     assert "operator\\_cartesian (physics)" in stats_tex
+    pfr_stats_line = next(line for line in stats_tex.splitlines() if "pfr\\_heat" in line)
+    assert " & -- & -- \\\\" in pfr_stats_line
+    assert "100.0" not in pfr_stats_line
+
+    train_tex = written["T_tune_T_train_s.tex"].read_text(encoding="utf-8")
+    pfr_train_line = next(line for line in train_tex.splitlines() if "pfr\\_heat" in line)
+    assert " & -- & -- \\\\" in pfr_train_line
+    assert "101.0" not in pfr_train_line
 
     epochs_tex = written["epochs.tex"].read_text(encoding="utf-8")
-    # Sparse history (0, 10, 20, 30) reports terminal positive epoch 30, NOT count 4!
+    # Sparse history (10, 20, 30) reports terminal positive epoch 30, NOT count 3!
     assert " & 30 & 70 " in epochs_tex
 
     # Break-even table has numeric T_ref (1.00), per-case T_inf (0.1), and break-even N*!
     breakeven_tex = written["breakeven_evaluations.tex"].read_text(encoding="utf-8")
     # Offline = 1.3 + 0.2 + 4496.0 + 1207.0 = 5704.5; N* = 5704.5 / (1.0 - 0.1) = 6,338.3
     assert "6,338.3" in breakeven_tex
-    # Missing inference timing row must emit "--", never 0
-    assert "pfr\\_heat" in breakeven_tex
+    # Missing training/inference timings must emit "--" for T_offline and N* (never 1,095.0)
+    pfr_be_line = next(line for line in breakeven_tex.splitlines() if "pfr\\_heat" in line)
+    assert "1,095.0" not in pfr_be_line
+    assert " & -- & -- & -- & -- \\\\" in pfr_be_line
 
     # Reconcile epoch defaults distinguishes configured override vs early stopping
     all_runs = exporter.discover_completed_runs(runs_root, latest_only=False)
@@ -431,3 +441,112 @@ def test_export_tables_sampled_parameter_and_search_space_rendering(
     )
     assert (cli_out / "stats.tex").is_file()
     assert "stats.tex" in cli_written
+
+
+def test_missing_timings_exploratory_threshold_and_dataset_precedence(
+    tmp_path: Path,
+) -> None:
+    exporter = _load_exporter()
+
+    # 1. Exploratory-only tree: default min_seeds=2 excludes single-seed runs from primary!
+    solo_runs = tmp_path / "solo_runs"
+    _write_run(
+        solo_runs,
+        problem_id="q2d_cmr",
+        model_id="tfno",
+        run_id="solo_01",
+        protocol="operator-cartesian-v1",
+        seeds=(1,),
+        tune_epochs=30,
+        final_epochs_cfg=60,
+        executed_epochs=45,
+        explicit_executed_epochs=45,
+        rel_l2=0.02,
+        norm_rel_l2=0.02,
+        params=50000,
+        t_data=100.0,
+        t_prep=1.0,
+        t_tune=50.0,
+        t_train=None,  # Missing training time even though t_ref and t_inf are available!
+        t_inf=10.0,
+        extra_eval_metadata={"test_case_count": 10},  # Saved count = 10 -> 1.0 s/case
+    )
+    discovered = exporter.discover_completed_runs(solo_runs, latest_only=False)
+    primary, exploratory = exporter.partition_primary_and_exploratory(discovered)
+    assert primary == []
+    assert len(exploratory) == 1
+    assert exploratory[0].executed_epochs_min == 45
+    assert exploratory[0].executed_epochs_max == 45
+    assert exploratory[0].tune_plus_train_seconds is None
+    assert exploratory[0].offline_seconds is None
+
+    # Explicit min_seeds=1 includes it, and saved test_case_count=10 overrides 100-case dataset!
+    ds_root = tmp_path / "datasets"
+    (ds_root / "q2d_cmr").mkdir(parents=True)
+    with h5py.File(ds_root / "q2d_cmr" / "q2d_cmr_test.h5", "w") as h5:
+        grp = h5.create_group("cases")
+        for i in range(100):
+            c = grp.create_group(f"case_{i:04d}")
+            c.attrs["metadata"] = json.dumps({"wall_time": 5.0})
+    # Sweep files must be ignored (not trigger duplicate error or overwrite!)
+    (ds_root / "q2d_cmr" / "sweeps").mkdir()
+    with h5py.File(ds_root / "q2d_cmr" / "sweeps" / "q2d_cmr_test.h5", "w") as h5:
+        c = h5.create_group("cases").create_group("case_0000")
+        c.attrs["metadata"] = json.dumps({"wall_time": 999.0})
+    with h5py.File(ds_root / "q2d_cmr" / "q2d_cmr_32_16_test.h5", "w") as h5:
+        c = h5.create_group("cases").create_group("case_0000")
+        c.attrs["metadata"] = json.dumps({"wall_time": 888.0})
+
+    out_dir = tmp_path / "solo_tables"
+    written = exporter.export_tables(
+        solo_runs, out_dir, datasets_root=ds_root, min_seeds=1
+    )
+    be_tex = written["breakeven_evaluations.tex"].read_text(encoding="utf-8")
+    # Saved test_case_count=10 -> T_inf = 10.0 / 10 = 1.00 s/case (NOT 0.1!), T_ref = 5.00,
+    # and because t_train=None, T_offline and N* MUST render "--"!
+    assert " & -- & 5.00 & 1.00 & -- \\\\" in be_tex
+
+    # Duplicate non-sweep dataset stems with different contents raise ValueError!
+    (ds_root / "dup").mkdir()
+    with h5py.File(ds_root / "dup" / "q2d_cmr_test.h5", "w") as h5:
+        c = h5.create_group("cases").create_group("case_0000")
+        c.attrs["metadata"] = json.dumps({"wall_time": 2.0})
+    with pytest.raises(ValueError, match="Ambiguous duplicate test split"):
+        exporter.load_dataset_reference_stats(ds_root)
+
+    # 2. Scientific notation & NaN/Inf guards + null protocol + partial-seed early stopping
+    assert exporter._fmt_seconds(4.57e-5) == r"$4.57 \times 10^{-5}$"
+    assert exporter._fmt_seconds(float("nan")) == "--"
+    assert exporter._fmt_sci_number(float("inf")) == "--"
+    assert r"1.00 \times 10^{-8}" in exporter.format_search_space_value(
+        "weight_decay", LogUniform(1e-8, 1e-4)
+    )
+    task, _ = exporter.infer_task_and_variant(
+        {"benchmark_protocol_id": None, "model_id": "fno"}
+    )
+    assert task == "operator_cartesian"
+    partial_es = exporter.RunSummary(
+        problem_id="pfr_heat",
+        task="operator_cartesian",
+        variant="standard",
+        model_id="fno",
+        run_id="r1",
+        run_dir=tmp_path,
+        seed_count=2,
+        seeds=(1, 2),
+        tune_epochs=60,
+        configured_final_epochs=120,
+        executed_epochs_min=40,
+        executed_epochs_max=120,
+        parameter_count=10,
+        relative_l2=None,
+        normalized_relative_l2=None,
+        data_generation_seconds=1.0,
+        preprocessing_seconds=0.0,
+        tuning_seconds=1.0,
+        final_training_seconds=exporter._summarize_values([1.0, 1.0]),
+        inference_seconds=exporter._summarize_values([0.1, 0.1]),
+        best_config={},
+    )
+    notes = exporter.reconcile_epoch_defaults([partial_es], epoch_defaults={"pfr_heat": (60, 120)})
+    assert any("early stopping triggered (executed E_train=40--120 < configured 120)" in n for n in notes)

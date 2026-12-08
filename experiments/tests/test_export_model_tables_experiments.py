@@ -35,11 +35,24 @@ def test_cli_introspects_live_experiments_search_and_sampled_spaces(
     assert "cstr\\_non\\_isothermal" in search_tex
     assert "pfr\\_heat" in search_tex
     assert "q2d\\_cmr" in search_tex
+    assert "physics\\_deeponet\\_physics" in search_tex
+    assert "nemo\\_deeponet\\_physics" in search_tex
+    assert "pod\\_deeponet\\_fno\\_data" in search_tex
+    assert "1e-08" not in search_tex
+    assert r"1.00 \times 10^{-8}" in search_tex
 
     sampled_dir = out_dir / "data_generation" / "sampled"
-    sampled_files = sorted(sampled_dir.glob("*.tex"))
-    assert len(sampled_files) >= 5
-    for tex_file in sampled_files:
+    sampled_names = {p.stem for p in sampled_dir.glob("*.tex")}
+    expected_core = {
+        "cstr",
+        "pfr",
+        "pipe_flow",
+        "pipe_flow_transient",
+        "pfr_heat",
+        "q2d_cmr",
+    }
+    assert expected_core.issubset(sampled_names)
+    for tex_file in sorted(sampled_dir.glob("*.tex")):
         content = tex_file.read_text(encoding="utf-8")
         assert r"\toprule" in content and r"\bottomrule" in content
         assert "|c|" not in content and "|l|" not in content

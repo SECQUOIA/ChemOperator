@@ -125,17 +125,18 @@ uv run python paper/export_model_tables.py \
   --output-dir paper/tables
 ```
 
-By default, when multi-seed runs are present, single-seed exploratory runs are
-routed to `model_configs_exploratory.tex` and omitted from primary tables; pass
-`--include-exploratory` (or `--min-seeds N`) to control this threshold. Pass
-`--datasets-root` to populate `breakeven_evaluations.tex` with reference
-per-case solve times and test-split sizes from dataset HDF5 metadata. Pass
-`--no-sampled-tables` or `--no-search-space` to omit the dynamically introspected
-`sampled_*.tex` or `search_space.tex` tables. Every exported table includes an
-explicit `Task` column (separating `rollout` and `operator_cartesian`, plus
-`data` and `physics` variants), reports tuning epochs (`E_tune`) separately from
-executed final epochs (`E_train`), and includes `preprocessing_seconds` (`T_prep`)
-in offline cost and break-even tables.
+By default, primary tables require at least 2 completed seeds (`--min-seeds 2`)
+and route single-seed exploratory runs to `model_configs_exploratory.tex`; pass
+`--include-exploratory` (or `--min-seeds 1`) to include single-seed runs in
+primary tables. Pass `--datasets-root` to populate `breakeven_evaluations.tex`
+with reference per-case solve times and fallback test-split sizes from dataset
+HDF5 metadata. Pass `--no-sampled-tables` or `--no-search-space` to omit the
+dynamically introspected `data_generation/sampled/*.tex` or `search_space.tex`
+tables. Every exported table includes an explicit `Task` column (separating
+`rollout` and `operator_cartesian`, plus `data` and `physics` variants), reports
+tuning epochs (`E_tune`) separately from executed final epochs (`E_train`), and
+includes `preprocessing_seconds` (`T_prep`) in offline cost and break-even
+tables.
 
 ## Plotting
 
