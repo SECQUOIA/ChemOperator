@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import cantera as ct
 import numpy as np
 import pytest
 
@@ -204,7 +203,7 @@ def test_solve_tstop_clipping_max_steps_and_nonfinite_guards(monkeypatch):
     monkeypatch.setattr(pb, "dae", lambda *a, **kw: TStopSolver(*a, **kw))
     z, sol = model.solve()
     assert recorded_kwargs.get("tstop") == model.length
-    assert np.isclose(z[-1], model.length, atol=1.0e-12)
+    assert np.isclose(z[-1], model.length, rtol=0.0, atol=1.0e-12)
     assert sol.shape == (len(z), model.n_var)
 
     # Defensive linear interpolation if a solver overshoots self.length
@@ -219,9 +218,36 @@ def test_solve_tstop_clipping_max_steps_and_nonfinite_guards(monkeypatch):
 
     monkeypatch.setattr(pb, "dae", lambda *a, **kw: OvershootingSolver(*a, **kw))
     z_over, sol_over = model.solve()
-    assert np.isclose(z_over[-1], model.length, atol=1.0e-12)
+    assert np.isclose(z_over[-1], model.length, rtol=0.0, atol=1.0e-12)
     expected_T_end = sol_over[1, model.offset_T] + (0.05 - 0.03) / (0.055 - 0.03) * 25.0
     assert np.isclose(sol_over[-1, model.offset_T], expected_T_end, rtol=1.0e-12)
+
+    # Warning flag (99) emits RuntimeWarning without aborting
+    class WarningSolver(TStopSolver):
+        def step(self, t_end):
+            return FakeState(t_end, self._y0.copy(), flag=99, message="IDA_WARNING")
+
+    monkeypatch.setattr(pb, "dae", lambda *a, **kw: WarningSolver(*a, **kw))
+    with pytest.warns(RuntimeWarning, match="IDA solver warning"):
+        z_warn, _ = model.solve()
+    assert np.isclose(z_warn[-1], model.length, rtol=0.0, atol=1.0e-12)
+
+    # Missing state on nonnegative flag raises RuntimeError
+    class MissingStateSolver(TStopSolver):
+        def step(self, t_end):
+            return FakeState(None, None, flag=0, message="MISSING")
+
+    monkeypatch.setattr(pb, "dae", lambda *a, **kw: MissingStateSolver(*a, **kw))
+    with pytest.raises(RuntimeError, match="missing state"):
+        model.solve()
+
+    # Non-positive max_steps raises ValueError
+    bad_steps_case = _sample_case(membrane_present=False, max_steps=0)
+    bad_steps_model = pb._PackedBedModel(
+        bad_steps_case, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
+    )
+    with pytest.raises(ValueError, match="max_steps must be positive"):
+        bad_steps_model.solve()
 
     # Negative flag with values.t=None and errors.t set (real scikits.odes convention)
     class FailingSolver(TStopSolver):
@@ -286,7 +312,7 @@ def test_real_ida_integration_reaches_exact_length(membrane_present: bool):
     sim = pb.PackedBed1DSim()
     record = sim.run_case(case)
     z = record.coordinates["z"]
-    assert np.isclose(z[0], 0.0, atol=1.0e-15)
-    assert np.isclose(z[-1], case.geometry["length"], atol=1.0e-12)
+    assert np.isclose(z[0], 0.0, rtol=0.0, atol=1.0e-15)
+    assert np.isclose(z[-1], case.geometry["length"], rtol=0.0, atol=1.0e-12)
     assert np.isfinite(record.fields["T"]).all()
     assert np.allclose(np.sum(record.fields["Y"], axis=-1), 1.0, atol=1.0e-5)

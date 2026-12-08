@@ -103,14 +103,20 @@ class _PackedBedModel:
         self.h_coeff = case.controls["heat_transfer_coefficient"]
         self.radius = radius
 
-        self.membrane_present = case.controls["membrane_present"]
-        self.membrane_sp_name = case.controls["membrane_species"]
-        self.membrane_sp_ind = self.gas.species_index(self.membrane_sp_name)
-        self.p_sweep = case.controls["sweep_pressure"]
-        self.permeance = (
-            case.controls["membrane_permeability"]
-            / case.controls["membrane_thickness"]
-        )
+        self.membrane_present = bool(case.controls["membrane_present"])
+        if self.membrane_present:
+            self.membrane_sp_name = case.controls["membrane_species"]
+            self.membrane_sp_ind = self.gas.species_index(self.membrane_sp_name)
+            self.p_sweep = float(case.controls["sweep_pressure"])
+            self.permeance = (
+                float(case.controls["membrane_permeability"])
+                / float(case.controls["membrane_thickness"])
+            )
+        else:
+            self.membrane_sp_name = case.controls.get("membrane_species")
+            self.membrane_sp_ind = None
+            self.p_sweep = 0.0
+            self.permeance = 0.0
 
     def initial_state(self) -> tuple[np.ndarray, np.ndarray]:
         T0 = self.case.initial_conditions["gas/T"]
