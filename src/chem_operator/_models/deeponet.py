@@ -50,22 +50,92 @@ class CoordinateScaler:
 
 POD_AUTO_RANK_VARIANCE_THRESHOLD = 0.999
 
+_LATEX_SPECIALS = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+
+
+def _escape_latex_text(text: str) -> str:
+    return "".join(_LATEX_SPECIALS.get(ch, ch) for ch in str(text))
+
+
+def _is_zero_sentinel(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        return value.strip() in {"0", "0.0"}
+    return False
+
 
 def format_search_space_parameter(
     name: str,
     value: Any,
     *,
     pod_variance_threshold: float = POD_AUTO_RANK_VARIANCE_THRESHOLD,
+    latex: bool = False,
 ) -> str:
     """Format a search-space entry for tables and metadata.
 
-    When ``name == "latent_width"`` and ``value == 0``, labels the sentinel
-    explicitly as automatic POD rank selection at ``pod_variance_threshold``.
+    When ``name == "latent_width"`` and an entry equals the zero sentinel
+    (excluding booleans), labels it explicitly as automatic POD rank selection
+    at ``pod_variance_threshold`` (using LaTeX-safe math when ``latex=True``).
+    Supports scalars, strings, sequences, and Ray Tune categorical domains.
     """
-    if name == "latent_width" and value == 0:
-        pct = pod_variance_threshold * 100.0
-        return f"auto (POD rank at tau_POD={pct:.1f}%)"
-    return str(value)
+    pct = pod_variance_threshold * 100.0
+    auto_label = (
+        rf"auto (POD rank at $\tau_{{\mathrm{{POD}}}} = {pct:.1f}\%$)"
+        if latex
+        else f"auto (POD rank at tau_POD = {pct:.1f}%)"
+    )
+
+    if hasattr(value, "categories"):
+        items = list(value.categories)
+        formatted = [
+            format_search_space_parameter(
+                name, item, pod_variance_threshold=pod_variance_threshold, latex=latex
+            )
+            for item in items
+        ]
+        if len(formatted) == 1:
+            return formatted[0]
+        return r"$\{" + ", ".join(formatted) + r"\}$" if latex else "{" + ", ".join(formatted) + "}"
+
+    if isinstance(value, (list, tuple)):
+        formatted = [
+            format_search_space_parameter(
+                name, item, pod_variance_threshold=pod_variance_threshold, latex=latex
+            )
+            for item in value
+        ]
+        if len(formatted) == 1:
+            return formatted[0]
+        return ", ".join(formatted)
+
+    if (
+        not isinstance(value, (str, bytes))
+        and hasattr(value, "lower")
+        and hasattr(value, "upper")
+        and not callable(value.lower)
+        and not callable(value.upper)
+    ):
+        lo = f"{float(value.lower):.3g}"
+        hi = f"{float(value.upper):.3g}"
+        return f"[{lo}, {hi}]"
+
+    if name == "latent_width" and _is_zero_sentinel(value):
+        return auto_label
+    return _escape_latex_text(str(value)) if latex else str(value)
 
 
 @dataclass(frozen=True)

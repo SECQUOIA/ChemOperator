@@ -2,6 +2,8 @@
 
 from chem_operator._plotting.plots import (
     HistoryPanel,
+    export_search_space_table,
+    format_search_space_parameter,
     member_plot_dirs,
     plot_deeponet_artifacts,
     plot_deeponet_run_set,
@@ -27,6 +29,8 @@ __all__ = [
     "HistoryPanel",
     "add_plot_run_arguments",
     "comparison_groups",
+    "export_search_space_table",
+    "format_search_space_parameter",
     "member_plot_dirs",
     "plot_deeponet_artifacts",
     "plot_deeponet_run_set",

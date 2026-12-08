@@ -29,6 +29,11 @@ from chem_operator._experiments.comparison import (
     tuning_source_dir,
     validate_model_comparison,
 )
+from chem_operator._models.deeponet import (
+    POD_AUTO_RANK_VARIANCE_THRESHOLD,
+    _escape_latex_text,
+    format_search_space_parameter,
+)
 
 MODEL_LABELS = {
     "deeponet": "DeepONet",
@@ -361,7 +366,8 @@ def _plot_deeponet_run_reconstructions(
                     linewidth=1.3,
                     label=MODEL_LABELS[model_id],
                 )
-            axis.set_ylabel(label)
+            units = runs[0].manifest.get("units") or {}
+            axis.set_ylabel(_format_unit_label(str(label), units))
             axis.grid(alpha=0.2)
             if row == 0:
                 case_id = np.asarray(baseline["case_ids"])[column]
@@ -736,14 +742,28 @@ def _case_parameters_for_id(
     plot_index: int,
     case_id: int | str,
 ) -> dict[str, Any] | None:
+    eval_meta = member.manifest.get("evaluation_metadata") or {}
     prov = member.manifest.get("provenance") or {}
-    for key in ("selected_test_case_parameters", "case_parameters"):
-        mapping = prov.get(key)
+    # Sequence indexing by plot_index is permitted ONLY for selected_test_case_parameters
+    # (which is already aligned to the plotted subset), never for full-dataset case_parameters.
+    sources = (
+        (eval_meta.get("selected_test_case_parameters"), True),
+        (prov.get("selected_test_case_parameters"), True),
+        (prov.get("case_parameters"), False),
+    )
+    for mapping, allow_plot_index_seq in sources:
         if isinstance(mapping, Mapping):
-            for lookup in (str(case_id), case_id, f"case_{int(case_id):02d}" if str(case_id).isdigit() else None):
-                if lookup is not None and lookup in mapping and isinstance(mapping[lookup], Mapping):
+            lookups = [str(case_id), case_id]
+            if str(case_id).isdigit():
+                lookups.append(f"case_{int(case_id):02d}")
+            for lookup in lookups:
+                if lookup in mapping and isinstance(mapping[lookup], Mapping):
                     return dict(mapping[lookup])
-        elif isinstance(mapping, Sequence) and not isinstance(mapping, (str, bytes)):
+        elif (
+            allow_plot_index_seq
+            and isinstance(mapping, Sequence)
+            and not isinstance(mapping, (str, bytes))
+        ):
             if 0 <= plot_index < len(mapping) and isinstance(mapping[plot_index], Mapping):
                 return dict(mapping[plot_index])
     if "case_parameters" in data:
@@ -759,6 +779,67 @@ def _case_parameters_for_id(
         except (IndexError, TypeError, ValueError):
             pass
     return None
+
+
+def export_search_space_table(
+    search_spaces: Mapping[str, Mapping[str, Any]],
+    output_path: str | Path,
+    *,
+    pod_variance_threshold: float = POD_AUTO_RANK_VARIANCE_THRESHOLD,
+    metadata_path: str | Path | None = None,
+) -> Path:
+    """Export a ``booktabs`` LaTeX search-space table with explicit POD rank labeling.
+
+    Also writes a machine-readable JSON sidecar when ``metadata_path`` is
+    provided so backend-specific optimizer bounds are persisted alongside the
+    exported ``.tex`` table.
+    """
+    lines = [
+        r"\begin{tabular}{lll}",
+        r"\toprule",
+        r"Model & Hyperparameter & Search space / value \\",
+        r"\midrule",
+    ]
+    serialized_meta: dict[str, dict[str, str]] = {}
+    for model_name, space in search_spaces.items():
+        model_tex = _escape_latex_text(str(model_name))
+        serialized_meta[str(model_name)] = {}
+        for param_name, spec in space.items():
+            param_tex = _escape_latex_text(str(param_name))
+            val_tex = format_search_space_parameter(
+                str(param_name),
+                spec,
+                pod_variance_threshold=pod_variance_threshold,
+                latex=True,
+            )
+            val_plain = format_search_space_parameter(
+                str(param_name),
+                spec,
+                pod_variance_threshold=pod_variance_threshold,
+                latex=False,
+            )
+            serialized_meta[str(model_name)][str(param_name)] = val_plain
+            lines.append(f"{model_tex} & {param_tex} & {val_tex} \\\\")
+    lines.extend([r"\bottomrule", r"\end{tabular}", ""])
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines), encoding="utf-8")
+    if metadata_path is not None:
+        meta_out = Path(metadata_path)
+        meta_out.parent.mkdir(parents=True, exist_ok=True)
+        meta_out.write_text(
+            json.dumps(
+                {
+                    "pod_variance_threshold": float(pod_variance_threshold),
+                    "search_spaces": serialized_meta,
+                },
+                indent=2,
+                allow_nan=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    return out
 
 
 def plot_operator_fields(path, reference, prediction, labels, coordinates, coordinate_names,
@@ -983,10 +1064,15 @@ def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases:
             case_entry["parameters"] = params
         plotted_cases.append(case_entry)
 
+    run_id = (
+        member.path.parent.parent.name
+        if member.path.parent.name == "seeds"
+        else member.path.name
+    )
     metadata_payload = {
         "problem_id": member.manifest.get("problem_id"),
         "model_id": member.manifest.get("model_id"),
-        "run_id": member.path.name,
+        "run_id": run_id,
         "seed": member.seed,
         "units": dict(units),
         "coordinates": member.manifest.get("coordinates"),

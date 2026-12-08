@@ -135,7 +135,7 @@ def test_cstr_cli_plots_only_selected_channels_on_log_time(tmp_path, monkeypatch
                                      "--output-dir", str(tmp_path / "plots")])
     with plt.rc_context():
         plot.main()
-    expected = ["T", "P", *selected]
+    expected = ["T [K]", "P", *selected]
     case_plot = f"deeponet/{runs[0].name}/case_00.png"
     overlay = "comparisons/group_1/reconstruction_overlay.png"
     assert rows[case_plot] == expected

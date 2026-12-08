@@ -323,7 +323,7 @@ def _write_comparison_case_metadata(
         "problem_id": leader.manifest.get("problem_id"),
         "benchmark_protocol_id": leader.manifest.get("benchmark_protocol_id"),
         "models": [str(run.manifest["model_id"]) for run in group],
-        "run_ids": [run.path.name for run in group],
+        "run_ids": [str(_run_plot_name(run)) for run in group],
         "units": dict(leader.manifest.get("units") or {}),
         "selected_test_case_ids": [entry["case_id"] for entry in plotted_cases],
         "cases": plotted_cases,

@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib.figure
 import numpy as np
 import pytest
 
 from chem_operator._experiments.artifacts import ArtifactStore, build_manifest
+from chem_operator._experiments.comparison import load_run
 from chem_operator._experiments.metrics import MetricEvent
 from chem_operator._experiments.types import RunContext
-from chem_operator._models.deeponet import format_search_space_parameter
-from chem_operator.plotting import plot_operator_fields, plot_operator_runs, plot_selected_runs
-from chem_operator._experiments.comparison import load_run
+from chem_operator.plotting import (
+    export_search_space_table,
+    format_search_space_parameter,
+    plot_deeponet_runs,
+    plot_operator_fields,
+    plot_selected_runs,
+)
 
 
 def test_plot_operator_fields_2d_adds_physical_units_to_colorbars(
@@ -24,7 +30,6 @@ def test_plot_operator_fields_2d_adds_physical_units_to_colorbars(
     original = matplotlib.figure.Figure.savefig
 
     def _capture(self, path, *args, **kwargs):
-        # Colorbar axes are appended after the 3 main subplot axes.
         for ax in self.axes[3:]:
             captured_labels.append(ax.get_ylabel())
         return original(self, path, *args, **kwargs)
@@ -62,14 +67,14 @@ def test_plot_operator_fields_2d_adds_physical_units_to_colorbars(
     assert captured_labels == ["X_H2", "X_H2", "|Error|"]
 
 
-def test_plot_operator_fields_1d_adds_physical_units_to_ylabel(
+def test_plot_operator_fields_1d_and_overlays_add_physical_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    captured_ylabels: list[str] = []
+    captured_ylabels: dict[str, list[str]] = {}
     original = matplotlib.figure.Figure.savefig
 
     def _capture(self, path, *args, **kwargs):
-        captured_ylabels.extend(ax.get_ylabel() for ax in self.axes)
+        captured_ylabels[Path(path).name] = [ax.get_ylabel() for ax in self.axes]
         return original(self, path, *args, **kwargs)
 
     monkeypatch.setattr(matplotlib.figure.Figure, "savefig", _capture)
@@ -86,25 +91,111 @@ def test_plot_operator_fields_1d_adds_physical_units_to_ylabel(
         ["z"],
         units={"T": "K", "X_0": "-"},
     )
-    assert captured_ylabels == ["T [K]", "X_0"]
+    assert captured_ylabels["profile_1d.png"] == ["T [K]", "X_0"]
+
+    # Build two 1D runs to verify both _overlay and plot_deeponet_runs apply units
+    def _make_1d_run(model_id: str, run_id: str) -> Path:
+        ctx = RunContext.create(
+            tmp_path / "runs_1d", problem="pfr_chain", model=model_id, run_id=run_id, seed=1
+        )
+        store = ArtifactStore(ctx)
+        manifest = build_manifest(
+            ctx,
+            problem_id="pfr_chain",
+            model_id=model_id,
+            benchmark_protocol_id="deeponet-v1",
+            dataset_fingerprints={"train": "a", "validation": "b", "test": "c"},
+            fields=("T", "X_0"),
+            channels=("T", "X_0"),
+            units={"T": "K", "X_0": "-"},
+            coordinates=("z",),
+            selected_test_case_ids=(0,),
+            parameter_count=16,
+            tuning_budget={},
+            project_root=tmp_path,
+            status="completed",
+        )
+        manifest["completed_at"] = "2026-01-01T00:00:00+00:00"
+        store.write_manifest(manifest)
+        store.write_best_config({"width": 8})
+        store.write_history((MetricEvent(1, "val", "relative_l2", 0.05),))
+        store.write_metrics({"relative_l2": 0.04})
+        store.write_tuning_trials(())
+        store.write_reconstructions(
+            case_ids=np.array([0]),
+            labels=np.array(["T", "X_0"]),
+            coordinates=z[None, :],
+            reference=np.ones((1, 6, 2), dtype=np.float32),
+            prediction=np.ones((1, 6, 2), dtype=np.float32) * 1.01,
+        )
+        store.write_torch_checkpoint({"state_dict": {}})
+        return ctx.paths.run_dir
+
+    r_don = _make_1d_run("deeponet", "r1")
+    r_pod = _make_1d_run("pod_deeponet", "r2")
+    plot_selected_runs((load_run(r_don), load_run(r_pod)), tmp_path / "sel_1d", cases=1)
+    assert captured_ylabels["reconstruction_overlay.png"] == ["T [K]", "X_0"]
+
+    plot_deeponet_runs(
+        r_don,
+        r_pod,
+        selected_labels=("T", "X_0"),
+        coordinate_label="z [m]",
+        output_dir=tmp_path / "don_1d",
+        cases=1,
+    )
+    assert captured_ylabels["test_reconstructions.png"] == ["T [K]", "X_0"]
 
 
-def _make_2d_run(root: Path, model_id: str, run_id: str) -> Path:
+def _make_2d_run(
+    root: Path,
+    model_id: str,
+    run_id: str,
+    *,
+    case_ids: tuple[int, ...] = (0,),
+    eval_case_params: dict[str, dict[str, float]] | None = None,
+    prov_case_params: object | None = None,
+    seed: int = 42,
+    as_seed_child: bool = False,
+) -> Path:
     ctx = RunContext.create(
         root,
         problem="pipe_flow_transient",
         model=model_id,
         run_id=run_id,
-        seed=42,
-        provenance={
-            "case_parameters": {
-                "0": {"radius": 0.01, "length": 1.0, "pressure_drop": 50.0},
-            }
-        },
+        seed=seed,
+        provenance={"case_parameters": prov_case_params} if prov_case_params is not None else {},
     )
-    store = ArtifactStore(ctx)
+    if as_seed_child:
+        parent_store = ArtifactStore(ctx)
+        parent_manifest = build_manifest(
+            ctx,
+            problem_id="pipe_flow_transient",
+            model_id=model_id,
+            benchmark_protocol_id="operator-cartesian-v1",
+            dataset_fingerprints={"train": "a", "validation": "b", "test": "c"},
+            fields=("velocity",),
+            channels=("velocity",),
+            units={"velocity": "m/s"},
+            coordinates=("t", "r"),
+            selected_test_case_ids=case_ids,
+            parameter_count=16,
+            tuning_budget={},
+            project_root=root,
+            status="completed",
+        )
+        parent_manifest["seeds"] = [seed]
+        parent_manifest["completed_at"] = "2026-01-01T00:00:00+00:00"
+        parent_store.write_manifest(parent_manifest)
+        parent_store.write_best_config({"width": 8})
+        parent_store.write_tuning_trials(())
+        target_ctx = ctx.seed_child(seed)
+    else:
+        target_ctx = ctx
+
+    store = ArtifactStore(target_ctx)
     manifest = build_manifest(
-        ctx,
+        target_ctx,
         problem_id="pipe_flow_transient",
         model_id=model_id,
         benchmark_protocol_id="operator-cartesian-v1",
@@ -113,32 +204,37 @@ def _make_2d_run(root: Path, model_id: str, run_id: str) -> Path:
         channels=("velocity",),
         units={"velocity": "m/s"},
         coordinates=("t", "r"),
-        selected_test_case_ids=(0,),
+        selected_test_case_ids=case_ids,
         parameter_count=16,
         tuning_budget={},
         project_root=root,
         status="completed",
     )
     manifest["completed_at"] = "2026-01-01T00:00:00+00:00"
+    if eval_case_params is not None:
+        manifest["evaluation_metadata"] = {
+            "selected_test_case_parameters": eval_case_params
+        }
     store.write_manifest(manifest)
     store.write_best_config({"width": 8})
     store.write_history((MetricEvent(1, "val", "relative_l2", 0.05),))
     store.write_metrics({"relative_l2": 0.04})
     store.write_tuning_trials(())
+    n = len(case_ids)
     store.write_reconstructions(
-        case_ids=np.array([0]),
+        case_ids=np.array(case_ids),
         labels=np.array(["velocity"]),
         coordinate_names=np.array(["t", "r"]),
-        t=np.linspace(0.0, 2.0, 5)[None, :],
-        r=np.linspace(0.0, 0.01, 4)[None, :],
-        reference=np.ones((1, 1, 5, 4), dtype=np.float32),
-        prediction=np.ones((1, 1, 5, 4), dtype=np.float32) * 1.02,
+        t=np.repeat(np.linspace(0.0, 2.0, 5)[None, :], n, axis=0),
+        r=np.repeat(np.linspace(0.0, 0.01, 4)[None, :], n, axis=0),
+        reference=np.ones((n, 1, 5, 4), dtype=np.float32),
+        prediction=np.ones((n, 1, 5, 4), dtype=np.float32) * 1.02,
     )
     store.write_torch_checkpoint({"state_dict": {}})
     return ctx.paths.run_dir
 
 
-def test_plot_runs_propagates_units_and_writes_case_metadata(
+def test_plot_runs_propagates_units_parent_run_ids_and_nonsequential_case_params(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     colorbar_labels: list[str] = []
@@ -152,40 +248,101 @@ def test_plot_runs_propagates_units_and_writes_case_metadata(
     monkeypatch.setattr(matplotlib.figure.Figure, "savefig", _capture)
 
     runs_root = tmp_path / "runs"
-    run_a = _make_2d_run(runs_root, "fno", "r1")
-    run_b = _make_2d_run(runs_root, "pod_deeponet", "r2")
+    # Multi-seed run with evaluation_metadata["selected_test_case_parameters"]
+    run_a = _make_2d_run(
+        runs_root,
+        "fno",
+        "run_alpha",
+        case_ids=(5, 12),
+        eval_case_params={
+            "5": {"radius": 0.015, "length": 1.2, "pressure_drop": 55.0},
+            "12": {"radius": 0.02, "length": 1.5, "pressure_drop": 70.0},
+        },
+        seed=42,
+        as_seed_child=True,
+    )
+    # Run with a full-dataset sequence under provenance["case_parameters"] must NOT misindex!
+    run_b = _make_2d_run(
+        runs_root,
+        "pod_deeponet",
+        "run_beta",
+        case_ids=(5, 12),
+        prov_case_params=[{"radius": 999.0}, {"radius": 888.0}],
+    )
 
     out_dir = tmp_path / "plots"
-    saved = plot_selected_runs((load_run(run_a), load_run(run_b)), out_dir, cases=1)
+    saved = plot_selected_runs((load_run(run_a), load_run(run_b)), out_dir, cases=2)
     assert all(p.is_file() for p in saved)
 
-    # Colorbar labels propagated from manifest["units"]
     assert "velocity [m/s]" in colorbar_labels
     assert "|Error| [m/s]" in colorbar_labels
 
-    # Per-run case_metadata.json exists and records case_00 parameters & coordinate bounds
-    meta_a = json.loads((out_dir / "fno" / "r1" / "case_metadata.json").read_text(encoding="utf-8"))
-    assert meta_a["problem_id"] == "pipe_flow_transient"
-    assert meta_a["units"] == {"velocity": "m/s"}
-    assert meta_a["selected_test_case_ids"] == [0]
-    assert meta_a["cases"][0]["case_id"] == 0
-    assert meta_a["cases"][0]["figures"] == ["case_00.png"]
-    assert meta_a["cases"][0]["coordinate_bounds"]["t"]["max"] == pytest.approx(2.0)
-    assert meta_a["cases"][0]["coordinate_bounds"]["r"]["max"] == pytest.approx(0.01)
-    assert meta_a["cases"][0]["parameters"]["radius"] == pytest.approx(0.01)
+    # Multi-seed sidecar keeps parent run_id ("run_alpha"), NOT seed "42"
+    meta_a = json.loads(
+        (out_dir / "fno" / "run_alpha" / "case_metadata.json").read_text(encoding="utf-8")
+    )
+    assert meta_a["run_id"] == "run_alpha"
+    assert meta_a["seed"] == 42
+    assert meta_a["selected_test_case_ids"] == [5, 12]
+    assert meta_a["cases"][0]["case_id"] == 5
+    assert meta_a["cases"][0]["parameters"]["radius"] == pytest.approx(0.015)
+    assert meta_a["cases"][1]["case_id"] == 12
+    assert meta_a["cases"][1]["parameters"]["pressure_drop"] == pytest.approx(70.0)
 
-    # Comparison group also persists case_metadata.json
+    # Full-dataset sequence in provenance["case_parameters"] was NOT misindexed onto case_id 5
+    meta_b = json.loads(
+        (out_dir / "pod_deeponet" / "run_beta" / "case_metadata.json").read_text(encoding="utf-8")
+    )
+    assert "parameters" not in meta_b["cases"][0]
+
+    # Comparison group records parent-aware run_ids
     comp_meta = json.loads(
         (out_dir / "comparisons" / "group_1" / "case_metadata.json").read_text(encoding="utf-8")
     )
     assert comp_meta["models"] == ["fno", "pod_deeponet"]
-    assert comp_meta["selected_test_case_ids"] == [0]
-    assert comp_meta["cases"][0]["parameters"]["pressure_drop"] == pytest.approx(50.0)
+    assert comp_meta["run_ids"] == ["run_alpha", "run_beta"]
+    assert comp_meta["cases"][0]["parameters"]["radius"] == pytest.approx(0.015)
 
 
-def test_format_search_space_parameter_labels_pod_auto_rank() -> None:
-    label = format_search_space_parameter("latent_width", 0)
-    assert "POD rank" in label
-    assert "99.9%" in label
+def test_format_search_space_parameter_and_export_search_space_table(tmp_path: Path) -> None:
+    plain = format_search_space_parameter("latent_width", 0)
+    assert "POD rank" in plain and "99.9%" in plain
+    assert format_search_space_parameter("latent_width", "0") == plain
+    # Boolean False must NOT match integer 0 sentinel
+    assert format_search_space_parameter("latent_width", False) == "False"
     assert format_search_space_parameter("latent_width", 32) == "32"
     assert format_search_space_parameter("width", 0) == "0"
+
+    # LaTeX-safe output escapes % and _ properly
+    tex_val = format_search_space_parameter("latent_width", 0, latex=True)
+    assert r"$\tau_{\mathrm{POD}} = 99.9\%$" in tex_val
+
+    # Supports sequences and Ray-style .categories objects
+    domain = SimpleNamespace(categories=[0, 32])
+    domain_tex = format_search_space_parameter("latent_width", domain, latex=True)
+    assert r"\tau_{\mathrm{POD}} = 99.9\%" in domain_tex and "32" in domain_tex
+
+    # Export actual search_space.tex and verify booktabs LaTeX + JSON sidecar
+    tex_path = tmp_path / "search_space.tex"
+    meta_path = tmp_path / "search_space.json"
+    export_search_space_table(
+        {
+            "POD-DeepONet": {
+                "latent_width": 0,
+                "learning_rate": SimpleNamespace(lower=1e-4, upper=5e-3),
+            },
+            "FNO": {
+                "modes": [8, 16],
+            },
+        },
+        tex_path,
+        metadata_path=meta_path,
+    )
+    rendered = tex_path.read_text(encoding="utf-8")
+    assert r"\toprule" in rendered and r"\bottomrule" in rendered
+    assert r"latent\_width" in rendered
+    assert r"auto (POD rank at $\tau_{\mathrm{POD}} = 99.9\%$)" in rendered
+    assert " & 0 " not in rendered
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["pod_variance_threshold"] == pytest.approx(0.999)
+    assert "POD rank" in meta["search_spaces"]["POD-DeepONet"]["latent_width"]

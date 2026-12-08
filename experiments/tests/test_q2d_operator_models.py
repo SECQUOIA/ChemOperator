@@ -138,9 +138,13 @@ def test_q2d_fno_benchmarks_and_portable_plotting(train_cli, data_dir, tmp_path,
     lines = capsys.readouterr().out.splitlines()
     assert lines.count("Plots written to:") == 1
     reported = [Path(line) for line in lines[lines.index("Plots written to:") + 1:]]
+    reported_pngs = [path for path in reported if path.suffix == ".png"]
+    reported_sidecars = [path for path in reported if path.name == "case_metadata.json"]
     generated = set((tmp_path / "plots").rglob("*.png"))
-    assert len(reported) == len(generated)
-    assert set(reported) == generated
+    assert len(reported_pngs) == len(generated)
+    assert set(reported_pngs) == generated
+    assert len(reported_sidecars) == 1
+    assert reported_sidecars[0].is_file()
     run_plots = tmp_path / "plots" / fno.MODEL_ID / run_path.name
     assert (run_plots / "fine_superresolution.png").is_file()
     assert (run_plots / "break_even_speedup_map.png").is_file()
