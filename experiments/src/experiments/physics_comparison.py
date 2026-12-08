@@ -239,6 +239,7 @@ def verify_matched_runs(
     plot_run_dirs: Sequence[str | Path],
     *,
     comparison_json: str | Path | None = None,
+    allow_subset: bool = False,
 ) -> list[dict[str, Any]]:
     """Verify that plotted runs match the exact frozen summary-table runs.
 
@@ -248,8 +249,9 @@ def verify_matched_runs(
     saved ``run_fingerprints`` are filtered to the problem ID(s) represented in
     ``plot_run_dirs`` and verified against live plot runs across ``run_id``,
     ``git_commit``, ``seeds``, ``best_config_sha256``, ``tuning_trials_sha256``,
-    and ``metrics_sha256``. Raises ``ValueError`` with concrete mismatch details
-    if any run is missing, extra, or modified after table export.
+    and ``metrics_sha256``. By default requires exact set equality for the
+    problem(s); pass ``allow_subset=True`` to verify an explicit subset of
+    frozen runs while still rejecting any extra or post-export modified run.
     """
     if table_run_dirs is None and comparison_json is None:
         raise ValueError("Provide either table_run_dirs or comparison_json.")
@@ -299,7 +301,7 @@ def verify_matched_runs(
     mismatches: list[str] = []
     missing = sorted(set(table_by_key) - set(plot_by_key))
     extra = sorted(set(plot_by_key) - set(table_by_key))
-    if missing:
+    if missing and not allow_subset:
         mismatches.append(
             "Missing from plot runs: " + ", ".join(f"{p}/{m}" for p, m in missing)
         )
@@ -361,6 +363,8 @@ class PhysicsRunRecord:
     tuning_seconds: float | None
     final_training_seconds: MetricSummary | None
     inference_seconds: MetricSummary | None
+    incomplete_metrics: tuple[str, ...] = ()
+    diagnostics_complete: bool = False
 
     @property
     def tune_plus_train_seconds(self) -> float | None:
@@ -413,28 +417,46 @@ def _aggregate_member_metrics(
     members: Sequence[RunArtifacts],
     *,
     split: str = "test",
-) -> dict[str, MetricSummary]:
-    """Aggregate finite member metrics by name without crashing on NaN/Inf rows."""
-    columns: dict[str, list[float]] = {}
+) -> tuple[dict[str, MetricSummary], dict[str, int]]:
+    """Aggregate member metrics strictly when every seed has a finite value.
+
+    Returns ``(complete_summaries, incomplete_counts)`` where metrics with any
+    missing or non-finite seed value are withheld from ``complete_summaries``
+    and recorded with their finite observation count in ``incomplete_counts`` so
+    partial-seed failures are never silently averaged under the full seed count.
+    """
+    n_members = len(members)
+    finite_by_metric: dict[str, list[float]] = {}
+    seen_metrics: set[str] = set()
     for member in members:
+        member_finite: dict[str, float] = {}
         for row in member.metrics:
             if row.get("split") != split:
                 continue
             name = str(row.get("metric") or "")
             if not name:
                 continue
+            seen_metrics.add(name)
             try:
                 val = float(row["value"])
             except (KeyError, TypeError, ValueError):
                 continue
             if math.isfinite(val):
-                columns.setdefault(name, []).append(val)
-    summaries: dict[str, MetricSummary] = {}
-    for name, vals in columns.items():
-        summary = _summarize_values(vals)
-        if summary is not None:
-            summaries[name] = summary
-    return summaries
+                member_finite[name] = val
+        for name, val in member_finite.items():
+            finite_by_metric.setdefault(name, []).append(val)
+
+    complete_summaries: dict[str, MetricSummary] = {}
+    incomplete_counts: dict[str, int] = {}
+    for name in sorted(seen_metrics):
+        vals = finite_by_metric.get(name, [])
+        if len(vals) == n_members and n_members > 0:
+            summary = _summarize_values(vals)
+            if summary is not None:
+                complete_summaries[name] = summary
+        else:
+            incomplete_counts[name] = len(vals)
+    return complete_summaries, incomplete_counts
 
 
 def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
@@ -449,17 +471,12 @@ def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
         return None
     task, base_arch, variant = parsed
     members: tuple[RunArtifacts, ...] = run.seed_members
-    metrics = _aggregate_member_metrics(members, split="test")
+    n_members = len(members)
+    metrics, incomplete_counts = _aggregate_member_metrics(members, split="test")
 
     if task == "rollout":
-        shared_pde = _first_present(
-            metrics,
-            ("recursive_shared_pde_residual_mse", "shared_pde_residual_mse"),
-        )
-        shared_bc = _first_present(
-            metrics,
-            ("recursive_shared_bc_residual_mse", "shared_bc_residual_mse"),
-        )
+        shared_pde = metrics.get("recursive_shared_pde_residual_mse")
+        shared_bc = metrics.get("recursive_shared_bc_residual_mse")
         tf_pde = _first_present(
             metrics,
             ("teacher_forced_physics_loss", "physics_loss"),
@@ -468,22 +485,59 @@ def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
             metrics,
             ("teacher_forced_constraint_loss", "constraint_loss"),
         )
-        mode = "recursive_shared_stencil" if shared_pde is not None else "teacher_forced_only"
+        if shared_pde is not None and shared_bc is not None:
+            mode = "recursive_shared_stencil"
+        elif tf_pde is not None or tf_bc is not None:
+            mode = "teacher_forced_only"
+        else:
+            mode = "legacy_unverified"
     else:
-        shared_pde = _first_present(
-            metrics,
-            ("shared_pde_residual_mse", "pde_loss", "physics_loss"),
-        )
-        shared_bc = _first_present(
-            metrics,
-            ("shared_bc_residual_mse", "boundary_loss", "constraint_loss", "bc_loss"),
-        )
+        # Require explicit shared-stencil residual keys; never relabel unverified
+        # legacy training losses (e.g. physics_loss/pde_loss) as shared-stencil residuals.
+        shared_pde = metrics.get("shared_pde_residual_mse")
+        shared_bc = metrics.get("shared_bc_residual_mse")
         tf_pde = None
         tf_bc = None
-        mode = "field_shared_stencil"
+        mode = (
+            "field_shared_stencil"
+            if (shared_pde is not None and shared_bc is not None)
+            else "legacy_unverified"
+        )
 
     ref_pde = metrics.get("reference_shared_pde_residual_mse")
     ref_bc = metrics.get("reference_shared_bc_residual_mse")
+
+    incomplete_reasons: list[str] = [
+        f"{name} ({count}/{n_members} finite)"
+        for name, count in sorted(incomplete_counts.items())
+    ]
+    required_diagnostics: list[tuple[str, MetricSummary | None]] = [
+        ("relative_l2", metrics.get("relative_l2")),
+        ("shared_pde_residual_mse", shared_pde),
+        ("shared_bc_residual_mse", shared_bc),
+        ("reference_shared_pde_residual_mse", ref_pde),
+        ("reference_shared_bc_residual_mse", ref_bc),
+    ]
+    if task == "rollout":
+        required_diagnostics.extend(
+            [
+                ("teacher_forced_pde_residual_mse", tf_pde),
+                ("teacher_forced_bc_residual_mse", tf_bc),
+            ]
+        )
+    missing_required = [
+        label
+        for label, summary in required_diagnostics
+        if summary is None and not any(r.startswith(f"{label} ") for r in incomplete_reasons)
+    ]
+    diagnostics_complete = (
+        n_members > 0
+        and all(summary is not None for _, summary in required_diagnostics)
+        and not incomplete_counts
+    )
+    incomplete_metrics = tuple(
+        incomplete_reasons + [f"{label} (missing)" for label in missing_required]
+    )
 
     parent_timings = manifest.get("timings") or {}
     prep_s = _opt_non_negative_float(parent_timings.get("preprocessing_seconds"))
@@ -498,7 +552,7 @@ def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
             )
             is not None
         ]
-        if member_preps:
+        if len(member_preps) == n_members and n_members > 0:
             prep_s = statistics.fmean(member_preps)
     tune_s = _opt_non_negative_float(parent_timings.get("tuning_seconds"))
 
@@ -522,6 +576,8 @@ def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
         )
         is not None
     ]
+    train_summary = _summarize_values(train_vals) if len(train_vals) == n_members and n_members > 0 else None
+    inf_summary = _summarize_values(inf_vals) if len(inf_vals) == n_members and n_members > 0 else None
 
     return PhysicsRunRecord(
         problem_id=str(manifest.get("problem_id", "")),
@@ -532,7 +588,7 @@ def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
         run_id=run.path.name,
         run_dir=str(run.path),
         git_commit=str(manifest.get("git_commit") or ""),
-        seed_count=len(members),
+        seed_count=n_members,
         seeds=tuple(run.seeds),
         completed_at=str(manifest.get("completed_at") or manifest.get("created_at") or ""),
         relative_l2=metrics.get("relative_l2"),
@@ -545,8 +601,10 @@ def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
         residual_evaluation_mode=mode,
         preprocessing_seconds=prep_s,
         tuning_seconds=tune_s,
-        final_training_seconds=_summarize_values(train_vals),
-        inference_seconds=_summarize_values(inf_vals),
+        final_training_seconds=train_summary,
+        inference_seconds=inf_summary,
+        incomplete_metrics=incomplete_metrics,
+        diagnostics_complete=diagnostics_complete,
     )
 
 
@@ -606,13 +664,15 @@ def audit_physics_benchmark_coverage(
     target_seeds: int = 5,
     expected_entries: Sequence[tuple[str, str, str, str]] = EXPECTED_PHYSICS_BENCHMARK_ENTRIES,
 ) -> dict[str, Any]:
-    """Report missing, under-seeded, and commit-mismatched physics benchmark entries."""
+    """Report execution coverage, diagnostic completeness, and commit provenance."""
     by_key = {
         (r.problem_id, r.task, r.base_architecture, r.variant): r for r in records
     }
     missing: list[dict[str, str]] = []
     under_seeded: list[dict[str, Any]] = []
-    complete: list[dict[str, Any]] = []
+    execution_complete: list[dict[str, Any]] = []
+    diagnostically_incomplete: list[dict[str, Any]] = []
+    diagnostically_complete: list[dict[str, Any]] = []
     missing_commit_runs: list[dict[str, Any]] = []
     commits: set[str] = set()
     observed_count = 0
@@ -638,15 +698,22 @@ def audit_physics_benchmark_coverage(
             "seed_count": rec.seed_count,
             "git_commit": rec.git_commit,
             "run_id": rec.run_id,
+            "residual_evaluation_mode": rec.residual_evaluation_mode,
+            "diagnostics_complete": rec.diagnostics_complete,
+            "incomplete_metrics": list(rec.incomplete_metrics),
         }
         if rec.git_commit:
             commits.add(rec.git_commit)
         else:
             missing_commit_runs.append(entry)
+        if not rec.diagnostics_complete:
+            diagnostically_incomplete.append(entry)
         if rec.seed_count < target_seeds:
             under_seeded.append(entry)
         else:
-            complete.append(entry)
+            execution_complete.append(entry)
+            if rec.diagnostics_complete:
+                diagnostically_complete.append(entry)
 
     single_frozen = (
         observed_count > 0
@@ -657,14 +724,17 @@ def audit_physics_benchmark_coverage(
         "target_seeds": int(target_seeds),
         "expected_count": len(expected_entries),
         "observed_count": observed_count,
-        "complete_count": len(complete),
+        "execution_complete_count": len(execution_complete),
+        "diagnostically_complete_count": len(diagnostically_complete),
+        "complete_count": len(diagnostically_complete),
         "missing": missing,
         "under_seeded": under_seeded,
+        "diagnostically_incomplete": diagnostically_incomplete,
         "missing_commit_runs": missing_commit_runs,
         "observed_commits": sorted(commits),
         "single_frozen_commit": single_frozen,
         "all_required_complete_on_single_commit": (
-            single_frozen and len(complete) == len(expected_entries)
+            single_frozen and len(diagnostically_complete) == len(expected_entries)
         ),
     }
 

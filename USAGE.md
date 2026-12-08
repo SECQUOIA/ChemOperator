@@ -269,17 +269,24 @@ uv run python -m experiments.physics_comparison \
 
 To regenerate matched `pfr_heat` tuning-progress figures verified against the
 persisted frozen table snapshot (`data_vs_physics_comparison.json`, including
-`best_config.json`, `tuning_trials.csv`, and `metrics.csv` SHA-256 hashes):
+`best_config.json`, `tuning_trials.csv`, and `metrics.csv` SHA-256 hashes), pass
+every frozen `pfr_heat` run present in the snapshot:
 
 ```bash
 uv run python -m experiments.pfr_heat.plot \
   --run artifacts/runs/pfr_heat/fno_data/<run_id> \
   --run artifacts/runs/pfr_heat/fno_physics/<run_id> \
+  --run artifacts/runs/pfr_heat/deeponet_fno_data/<run_id> \
+  --run artifacts/runs/pfr_heat/deeponet_fno_physics/<run_id> \
+  --run artifacts/runs/pfr_heat/pod_deeponet_fno_data/<run_id> \
+  --run artifacts/runs/pfr_heat/pod_deeponet_fno_physics/<run_id> \
   --tuning-progress \
   --verify-comparison-json paper/tables/data_vs_physics_comparison.json
 ```
 
-Individual table run directories can also be passed via `--verify-table-run`.
+To plot a verified subset of runs against a complete comparison snapshot (for
+example only FNO data vs. physics), add `--allow-table-subset` (or pass the
+subset explicitly via `--verify-table-run`).
 
 Running the full 5-seed physics-informed benchmark matrix on a single frozen
 commit (including steady-pipe PhysicsNeMo DeepONet, transient-pipe

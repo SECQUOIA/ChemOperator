@@ -267,16 +267,19 @@ def plot_matched_tuning_progress(
     *,
     expected_table_runs: Sequence[str | Path] | None = None,
     comparison_json: str | Path | None = None,
+    allow_subset: bool = False,
     title: str = "PFR with Wall Heat Conduction: Matched Tuning Progress",
 ) -> tuple[Path, Path]:
     """Plot tuning-progress comparison strictly from verified frozen runs.
 
     When ``comparison_json`` (from :func:`export_physics_comparison`) or
     ``expected_table_runs`` is supplied, calls :func:`verify_matched_runs`
-    first so unmatched or post-export modified runs fail loudly. Every
-    requested run must supply a non-empty, finite ``tuning_trials.csv``
-    trajectory; otherwise ``ValueError`` is raised listing the missing runs so
-    the figure and ``<stem>_provenance.json`` sidecar always agree.
+    first so unmatched or post-export modified runs fail loudly. Pass
+    ``allow_subset=True`` to plot a verified subset of runs against a full
+    comparison snapshot. Every requested run must supply a non-empty, finite
+    ``tuning_trials.csv`` trajectory; otherwise ``ValueError`` is raised
+    listing the missing runs so the figure and ``<stem>_provenance.json``
+    sidecar always agree.
     """
     import matplotlib.pyplot as plt
 
@@ -288,6 +291,7 @@ def plot_matched_tuning_progress(
             expected_table_runs,
             run_dirs,
             comparison_json=comparison_json,
+            allow_subset=allow_subset,
         )
     else:
         fingerprints = [run_identity_fingerprint(path) for path in run_dirs]
@@ -380,6 +384,14 @@ def main():
             "persisted run_fingerprints must match the plotted runs."
         ),
     )
+    parser.add_argument(
+        "--allow-table-subset",
+        action="store_true",
+        help=(
+            "Allow plotting a verified subset of runs present in "
+            "--verify-comparison-json (still rejects unknown or modified runs)."
+        ),
+    )
     args = parser.parse_args()
     use_publication_style(use_tex=args.use_tex)
 
@@ -401,6 +413,7 @@ def main():
             args.output_dir / "comparisons" / "pfr_heat_tuning_progress.png",
             expected_table_runs=args.verify_table_runs,
             comparison_json=args.verify_comparison_json,
+            allow_subset=args.allow_table_subset,
         )
         paths.extend((fig_path, sidecar))
     print_plot_paths(paths)

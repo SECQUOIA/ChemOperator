@@ -1115,3 +1115,162 @@ def test_real_data_variant_trainers_log_nonzero_heldout_residuals(tmp_path: Path
     finally:
         raw_pfr.close()
 
+
+def test_legacy_losses_not_mislabeled_and_partial_nan_seeds_withheld(tmp_path: Path) -> None:
+    """Legacy training losses are not relabeled as shared residuals; partial-NaN seeds are withheld."""
+    runs_root = tmp_path / "runs"
+    # 1) Legacy pre-PR steady-pipe run with ONLY physics_loss (no shared_pde_residual_mse)
+    _write_canonical_physics_run(
+        runs_root,
+        problem_id="pipe_flow",
+        model_id="physics_deeponet_physics",
+        run_id="legacy_01",
+        protocol="operator-cartesian-v1",
+        seeds=(1, 2, 3, 4, 5),
+        git_commit="abc1234",
+        metrics={"relative_l2": 0.005, "physics_loss": 1.23e-4},
+    )
+    # 2) 5-seed run where 4 seeds have finite shared_pde_residual_mse and seed 5 has NaN
+    partial_dir = _write_canonical_physics_run(
+        runs_root,
+        problem_id="pfr_heat",
+        model_id="fno_physics",
+        run_id="partial_nan_01",
+        protocol="operator-cartesian-v1",
+        seeds=(1, 2, 3, 4, 5),
+        git_commit="abc1234",
+        metrics={
+            "relative_l2": 0.002,
+            "shared_pde_residual_mse": 5.0e-4,
+            "shared_bc_residual_mse": 1.0e-4,
+            "reference_shared_pde_residual_mse": 3.0e-4,
+            "reference_shared_bc_residual_mse": 1.0e-5,
+        },
+    )
+    seed5_metrics = partial_dir / "seeds" / "5" / "metrics.csv"
+    seed5_metrics.write_text(
+        seed5_metrics.read_text(encoding="utf-8").replace(
+            "test,shared_pde_residual_mse,0.0005", "test,shared_pde_residual_mse,nan"
+        ),
+        encoding="utf-8",
+    )
+    # 3) Fully complete canonical 5-seed run for contrast
+    _write_canonical_physics_run(
+        runs_root,
+        problem_id="pfr_heat",
+        model_id="fno_data",
+        run_id="complete_01",
+        protocol="operator-cartesian-v1",
+        seeds=(1, 2, 3, 4, 5),
+        git_commit="abc1234",
+        metrics={
+            "relative_l2": 0.003,
+            "shared_pde_residual_mse": 9.0e-3,
+            "shared_bc_residual_mse": 2.0e-3,
+            "reference_shared_pde_residual_mse": 3.0e-4,
+            "reference_shared_bc_residual_mse": 1.0e-5,
+        },
+    )
+
+    written = export_physics_comparison(runs_root, tmp_path / "tables", min_seeds=1, target_seeds=5)
+    payload = json.loads(written["json"].read_text(encoding="utf-8"))
+    by_model = {r["model_id"]: r for r in payload["records"]}
+
+    # Legacy physics_loss must NOT be exported as shared_pde_residual_mse
+    legacy_row = by_model["physics_deeponet_physics"]
+    assert legacy_row["shared_pde_residual_mse"] is None
+    assert legacy_row["shared_bc_residual_mse"] is None
+    assert legacy_row["residual_evaluation_mode"] == "legacy_unverified"
+    assert legacy_row["diagnostics_complete"] is False
+    assert "1.23" not in written["tex"].read_text(encoding="utf-8")
+
+    # Partial 4/5 finite seed metric must be withheld (None / "--") rather than silently averaged under Seeds=5
+    partial_row = by_model["fno_physics"]
+    assert partial_row["seed_count"] == 5
+    assert partial_row["shared_pde_residual_mse"] is None
+    assert partial_row["diagnostics_complete"] is False
+    assert any("shared_pde_residual_mse (4/5 finite)" in msg for msg in partial_row["incomplete_metrics"])
+
+    # Coverage audit separates execution completion (3 runs >= 5 seeds) from diagnostic completeness (only 1)
+    audit = payload["coverage_audit"]
+    assert audit["execution_complete_count"] == 3
+    assert audit["diagnostically_complete_count"] == 1
+    assert audit["complete_count"] == 1
+    assert {e["run_id"] for e in audit["diagnostically_incomplete"]} == {"legacy_01", "partial_nan_01"}
+
+
+def test_six_entry_pfr_heat_snapshot_full_and_subset_verification(tmp_path: Path) -> None:
+    """Complete 6-entry pfr_heat snapshot verifies all 6 runs by default and subsets via allow_subset=True."""
+    runs_root = tmp_path / "runs"
+    trials = (
+        {"trial_id": "t0", "status": "TERMINATED", "metric": "best_valid_relative_l2", "value": 0.05},
+        {"trial_id": "t1", "status": "TERMINATED", "metric": "best_valid_relative_l2", "value": 0.02},
+    )
+    models = (
+        "fno_data",
+        "fno_physics",
+        "deeponet_fno_data",
+        "deeponet_fno_physics",
+        "pod_deeponet_fno_data",
+        "pod_deeponet_fno_physics",
+    )
+    run_dirs = [
+        _write_canonical_physics_run(
+            runs_root,
+            problem_id="pfr_heat",
+            model_id=mid,
+            run_id=f"frozen_{mid}",
+            protocol="operator-cartesian-v1",
+            seeds=(1, 2),
+            git_commit="abc1234",
+            metrics={
+                "relative_l2": 0.005,
+                "shared_pde_residual_mse": 1.0e-3,
+                "shared_bc_residual_mse": 2.0e-4,
+                "reference_shared_pde_residual_mse": 3.0e-4,
+                "reference_shared_bc_residual_mse": 1.0e-5,
+            },
+            trials=trials,
+        )
+        for mid in models
+    ]
+    written = export_physics_comparison(runs_root, tmp_path / "tables", min_seeds=1, target_seeds=2)
+    comp_json = written["json"]
+
+    # All 6 runs pass default strict verification
+    fig_all, _ = pfr_plot.plot_matched_tuning_progress(
+        run_dirs, tmp_path / "plots" / "all_six.png", comparison_json=comp_json
+    )
+    assert fig_all.is_file()
+
+    # 2-run subset fails by default (missing 4 pfr_heat entries)
+    with pytest.raises(ValueError, match="Missing from plot runs"):
+        pfr_plot.plot_matched_tuning_progress(
+            run_dirs[:2], tmp_path / "plots" / "subset_fail.png", comparison_json=comp_json
+        )
+
+    # 2-run subset passes with explicit allow_subset=True
+    fig_sub, sidecar_sub = pfr_plot.plot_matched_tuning_progress(
+        run_dirs[:2],
+        tmp_path / "plots" / "subset_ok.png",
+        comparison_json=comp_json,
+        allow_subset=True,
+    )
+    assert fig_sub.is_file()
+    assert len(json.loads(sidecar_sub.read_text(encoding="utf-8"))["runs"]) == 2
+
+    # Post-export mutation STILL fails even with allow_subset=True
+    trials_file = run_dirs[0] / "tuning_trials.csv"
+    trials_file.write_text(
+        trials_file.read_text(encoding="utf-8") + "t2,TERMINATED,best_valid_relative_l2,0.001,\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="tuning_trials_sha256"):
+        pfr_plot.plot_matched_tuning_progress(
+            run_dirs[:2],
+            tmp_path / "plots" / "subset_mutated.png",
+            comparison_json=comp_json,
+            allow_subset=True,
+        )
+
+
