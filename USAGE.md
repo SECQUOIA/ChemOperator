@@ -244,6 +244,43 @@ rollouts. Trials are ranked on the next profile's error either way, and
 `best_config.json` records the chosen target. The POD-DeepONet fits a basis
 for each target before tuning.
 
+### Shared physics residual diagnostics and comparison export
+
+Every physics benchmark (`pipe_flow`, `pipe_flow_transient`, and `pfr_heat`)
+logs held-out PDE and boundary-condition residuals on a shared discrete stencil
+for both `data` and `physics` variants alongside the discrete residual of the
+held-out analytical or BVP reference solution (`reference_shared_*`). On
+transient pipe flow, rollout evaluations report teacher-forced backward-stencil
+residuals (`teacher_forced_physics_loss`, `teacher_forced_constraint_loss`)
+separately from recursive-trajectory centered-stencil residuals
+(`recursive_shared_*`).
+
+Export the unified data-only vs. physics-informed LaTeX table and coverage audit:
+
+```bash
+uv run python -m experiments.physics_comparison \
+  --runs-root artifacts/runs \
+  --output-dir paper/tables \
+  --target-seeds 5
+```
+
+To regenerate matched `pfr_heat` tuning-progress figures verified against the
+exact frozen table runs:
+
+```bash
+uv run python -m experiments.pfr_heat.plot \
+  --run artifacts/runs/pfr_heat/fno_data/<run_id> \
+  --run artifacts/runs/pfr_heat/fno_physics/<run_id> \
+  --tuning-progress \
+  --verify-table-run artifacts/runs/pfr_heat/fno_data/<run_id> \
+  --verify-table-run artifacts/runs/pfr_heat/fno_physics/<run_id>
+```
+
+Running the full 5-seed physics-informed benchmark matrix on a single frozen
+commit (including steady-pipe PhysicsNeMo DeepONet, transient-pipe
+data/physics variants, and PFR-with-wall `POD-DeepONet--FNO`) remains a
+compute-run gate tracked on Issue #49.
+
 ### Q2D
 
 New datasets require the external/Docker solver; see the

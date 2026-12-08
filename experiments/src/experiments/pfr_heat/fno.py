@@ -280,6 +280,46 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
+def evaluate_pfr_heat_reference_residuals(
+    data,
+    pfr_normalizer,
+    wall_normalizer,
+    device: torch.device,
+    *,
+    batch_size: int = 16,
+) -> dict[str, float]:
+    """Compute discrete PDE and BC residuals of held-out reference BVP fields on the shared stencil."""
+    cache = InformerCache(device)
+    totals = {"species": 0.0, "gas": 0.0, "solid": 0.0, "bc": 0.0}
+    total_cases = 0
+    with torch.no_grad():
+        for batch in DataLoader(data, batch_size=max(1, int(batch_size))):
+            moved = {
+                key: value.to(device=device) if isinstance(value, torch.Tensor) else value
+                for key, value in batch.items()
+            }
+            ref_prediction = {"pfr": moved["pfr_y"], "wall": moved["wall_y"]}
+            losses = physics_losses(ref_prediction, moved, pfr_normalizer, wall_normalizer, cache)
+            n = int(moved["pfr_y"].shape[0])
+            for key in totals:
+                totals[key] += float(losses[key].detach().cpu()) * n
+            total_cases += n
+    if total_cases == 0:
+        return {}
+    ref_species = totals["species"] / total_cases
+    ref_gas = totals["gas"] / total_cases
+    ref_solid = totals["solid"] / total_cases
+    ref_bc = totals["bc"] / total_cases
+    return {
+        "reference_species_loss": ref_species,
+        "reference_gas_loss": ref_gas,
+        "reference_solid_loss": ref_solid,
+        "reference_bc_loss": ref_bc,
+        "reference_shared_pde_residual_mse": (ref_species + ref_gas + ref_solid) / 3.0,
+        "reference_shared_bc_residual_mse": ref_bc,
+    }
+
+
 def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     metrics_acc = CoupledPFRHeatMetrics()
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
@@ -310,6 +350,19 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
+    if all(k in metrics for k in ("species_loss", "gas_loss", "solid_loss")):
+        metrics["shared_pde_residual_mse"] = (
+            float(metrics["species_loss"])
+            + float(metrics["gas_loss"])
+            + float(metrics["solid_loss"])
+        ) / 3.0
+    if "bc_loss" in metrics:
+        metrics["shared_bc_residual_mse"] = float(metrics["bc_loss"])
+    metrics.update(
+        evaluate_pfr_heat_reference_residuals(
+            data, pfr, wall, context.device, batch_size=int(trainer.config["batch_size"])
+        )
+    )
     return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
         "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, timer.seconds)
 

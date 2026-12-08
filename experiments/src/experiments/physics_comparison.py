@@ -1,0 +1,651 @@
+"""Unified data-only vs. physics-informed comparison tables and run-matching checks.
+
+Pairs completed ``*_data`` and ``*_physics`` canonical run directories across
+steady pipe flow, transient pipe flow (field and rollout tasks), and PFR with
+wall heat conduction. Reports held-out data relative L2 error, shared-stencil
+PDE/BC residuals (separating recursive-trajectory residuals from teacher-forced
+rollout residuals, alongside analytical/reference discrete residual baselines),
+offline training cost (``T_tune + T_train``, plus ``T_prep``), and ``T_inf``.
+
+Also provides :func:`verify_matched_runs` to guarantee that tuning-progress
+comparison figures are generated from the exact frozen runs reported in summary
+tables.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import statistics
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from chem_operator.experiments import (
+    MetricSummary,
+    RunArtifacts,
+    aggregate_metrics,
+    load_run,
+    read_best_config,
+)
+
+_LATEX_ESCAPES: dict[str, str] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+
+# Expected (problem_id, task, base_architecture, variant) matrix for the
+# complete physics-informed benchmark (Issue #49).
+EXPECTED_PHYSICS_BENCHMARK_ENTRIES: tuple[tuple[str, str, str, str], ...] = (
+    ("pipe_flow", "operator_cartesian", "fno", "data"),
+    ("pipe_flow", "operator_cartesian", "fno", "physics"),
+    ("pipe_flow", "operator_cartesian", "physics_deeponet", "data"),
+    ("pipe_flow", "operator_cartesian", "physics_deeponet", "physics"),
+    ("pipe_flow_transient", "operator_cartesian", "field_physics_fno", "data"),
+    ("pipe_flow_transient", "operator_cartesian", "field_physics_fno", "physics"),
+    ("pipe_flow_transient", "operator_cartesian", "field_physics_deeponet", "data"),
+    ("pipe_flow_transient", "operator_cartesian", "field_physics_deeponet", "physics"),
+    ("pipe_flow_transient", "operator_cartesian", "field_physics_pod_deeponet", "data"),
+    ("pipe_flow_transient", "operator_cartesian", "field_physics_pod_deeponet", "physics"),
+    ("pipe_flow_transient", "rollout", "rollout_physics_fno", "data"),
+    ("pipe_flow_transient", "rollout", "rollout_physics_fno", "physics"),
+    ("pipe_flow_transient", "rollout", "rollout_physics_deeponet", "data"),
+    ("pipe_flow_transient", "rollout", "rollout_physics_deeponet", "physics"),
+    ("pipe_flow_transient", "rollout", "rollout_physics_pod_deeponet", "data"),
+    ("pipe_flow_transient", "rollout", "rollout_physics_pod_deeponet", "physics"),
+    ("pfr_heat", "operator_cartesian", "fno", "data"),
+    ("pfr_heat", "operator_cartesian", "fno", "physics"),
+    ("pfr_heat", "operator_cartesian", "deeponet_fno", "data"),
+    ("pfr_heat", "operator_cartesian", "deeponet_fno", "physics"),
+    ("pfr_heat", "operator_cartesian", "pod_deeponet_fno", "data"),
+    ("pfr_heat", "operator_cartesian", "pod_deeponet_fno", "physics"),
+)
+
+
+def escape_latex(text: Any) -> str:
+    """Escape plain-text tokens for LaTeX table rendering in a single pass."""
+    return "".join(_LATEX_ESCAPES.get(ch, ch) for ch in str(text))
+
+
+def _opt_non_negative_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fval) or fval < 0.0:
+        return None
+    return fval
+
+
+def _summarize_values(values: Sequence[float]) -> MetricSummary | None:
+    vals = tuple(float(v) for v in values if math.isfinite(float(v)))
+    if not vals:
+        return None
+    std = statistics.stdev(vals) if len(vals) > 1 else 0.0
+    return MetricSummary(statistics.fmean(vals), std, len(vals), vals)
+
+
+def _fmt_sci(value: float) -> str:
+    if not math.isfinite(value):
+        return "--"
+    if value == 0.0:
+        return "0"
+    mantissa, exp = f"{value:.2e}".split("e")
+    exponent = int(exp)
+    if exponent == 0:
+        return mantissa
+    return rf"{mantissa} \times 10^{{{exponent}}}"
+
+
+def _fmt_metric_sci(summary: MetricSummary | None) -> str:
+    if summary is None or summary.count == 0:
+        return "--"
+    if not math.isfinite(summary.mean) or not math.isfinite(summary.std):
+        return "--"
+    if summary.count == 1:
+        return f"${_fmt_sci(summary.mean)}$"
+    return f"${_fmt_sci(summary.mean)} \\pm {_fmt_sci(summary.std)}$"
+
+
+def _fmt_seconds(value: float | None, *, in_math: bool = False) -> str:
+    if value is None or not math.isfinite(value):
+        return "--"
+    if value == 0.0:
+        return "0"
+    if abs(value) < 1.0e-3:
+        sci = _fmt_sci(value)
+        return sci if in_math else f"${sci}$"
+    if abs(value) < 1.0:
+        return f"{value:.3g}"
+    if abs(value) < 100.0:
+        return f"{value:.2f}"
+    return f"{value:,.1f}"
+
+
+def _fmt_seconds_summary(summary: MetricSummary | None) -> str:
+    if summary is None or summary.count == 0:
+        return "--"
+    if not math.isfinite(summary.mean) or not math.isfinite(summary.std):
+        return "--"
+    if summary.count == 1:
+        return _fmt_seconds(summary.mean)
+    return f"${_fmt_seconds(summary.mean, in_math=True)} \\pm {_fmt_seconds(summary.std, in_math=True)}$"
+
+
+def parse_physics_model_id(
+    model_id: str,
+    protocol: str = "",
+) -> tuple[str, str, str] | None:
+    """Split a ``*_data`` or ``*_physics`` model ID into ``(task, base_arch, variant)``."""
+    raw_model = str(model_id or "").strip()
+    lowered = raw_model.lower()
+    if lowered.endswith("_data"):
+        variant = "data"
+        base_arch = raw_model[:-5]
+    elif lowered.endswith("_physics"):
+        variant = "physics"
+        base_arch = raw_model[:-8]
+    else:
+        return None
+    if not base_arch:
+        return None
+
+    proto = str(protocol or "").strip().lower()
+    if "rollout" in proto:
+        task = "rollout"
+    elif "field" in proto or "cartesian" in proto or "operator" in proto:
+        task = "operator_cartesian"
+    elif "rollout" in lowered:
+        task = "rollout"
+    else:
+        task = "operator_cartesian"
+    return task, base_arch, variant
+
+
+def _best_config_sha256(run_dir: Path) -> str:
+    cfg_path = run_dir / "best_config.json"
+    if not cfg_path.is_file():
+        return ""
+    try:
+        parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+        canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    except (OSError, ValueError):
+        canonical = cfg_path.read_text(encoding="utf-8", errors="replace")
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def run_identity_fingerprint(run_dir: str | Path) -> dict[str, Any]:
+    """Return the canonical identity fingerprint for a completed run directory."""
+    run = load_run(run_dir, require_complete=True)
+    manifest = run.manifest
+    return {
+        "problem_id": str(manifest.get("problem_id", "")),
+        "model_id": str(manifest.get("model_id", "")),
+        "run_id": run.path.name,
+        "run_path": str(run.path.resolve()),
+        "git_commit": str(manifest.get("git_commit") or ""),
+        "seeds": list(run.seeds),
+        "best_config_sha256": _best_config_sha256(run.path),
+    }
+
+
+def verify_matched_runs(
+    table_run_dirs: Sequence[str | Path],
+    plot_run_dirs: Sequence[str | Path],
+) -> list[dict[str, Any]]:
+    """Verify that plotted runs match the exact frozen summary-table runs.
+
+    Compares ``(problem_id, model_id)`` sets and checks that every matched pair
+    shares the identical ``run_id``, ``git_commit``, completed ``seeds``, and
+    ``best_config_sha256``. Raises ``ValueError`` with concrete mismatch details
+    if any run is missing, extra, or drifted.
+    """
+    table_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for path in table_run_dirs:
+        fp = run_identity_fingerprint(path)
+        key = (fp["problem_id"], fp["model_id"])
+        if key in table_by_key:
+            raise ValueError(f"Duplicate table run entry for {key[0]}/{key[1]}.")
+        table_by_key[key] = fp
+
+    plot_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for path in plot_run_dirs:
+        fp = run_identity_fingerprint(path)
+        key = (fp["problem_id"], fp["model_id"])
+        if key in plot_by_key:
+            raise ValueError(f"Duplicate plot run entry for {key[0]}/{key[1]}.")
+        plot_by_key[key] = fp
+
+    mismatches: list[str] = []
+    missing = sorted(set(table_by_key) - set(plot_by_key))
+    extra = sorted(set(plot_by_key) - set(table_by_key))
+    if missing:
+        mismatches.append(
+            "Missing from plot runs: " + ", ".join(f"{p}/{m}" for p, m in missing)
+        )
+    if extra:
+        mismatches.append(
+            "Unexpected in plot runs: " + ", ".join(f"{p}/{m}" for p, m in extra)
+        )
+
+    matched: list[dict[str, Any]] = []
+    for key in sorted(set(table_by_key) & set(plot_by_key)):
+        t_fp = table_by_key[key]
+        p_fp = plot_by_key[key]
+        diffs: list[str] = []
+        for field in ("run_id", "git_commit", "seeds", "best_config_sha256"):
+            if t_fp[field] != p_fp[field]:
+                diffs.append(f"{field}: table={t_fp[field]!r} vs plot={p_fp[field]!r}")
+        if diffs:
+            mismatches.append(f"{key[0]}/{key[1]} mismatch ({'; '.join(diffs)})")
+        else:
+            matched.append(t_fp)
+
+    if mismatches:
+        raise ValueError("Frozen table/plot run mismatch:\n- " + "\n- ".join(mismatches))
+    return matched
+
+
+@dataclass(frozen=True)
+class PhysicsRunRecord:
+    """Aggregated accuracy, residual, and cost metrics for one data or physics run."""
+
+    problem_id: str
+    task: str
+    base_architecture: str
+    variant: str
+    model_id: str
+    run_id: str
+    run_dir: str
+    git_commit: str
+    seed_count: int
+    seeds: tuple[int, ...]
+    completed_at: str
+    relative_l2: MetricSummary | None
+    shared_pde_residual_mse: MetricSummary | None
+    shared_bc_residual_mse: MetricSummary | None
+    teacher_forced_pde_residual_mse: MetricSummary | None
+    teacher_forced_bc_residual_mse: MetricSummary | None
+    reference_shared_pde_residual_mse: MetricSummary | None
+    reference_shared_bc_residual_mse: MetricSummary | None
+    residual_evaluation_mode: str
+    preprocessing_seconds: float | None
+    tuning_seconds: float | None
+    final_training_seconds: MetricSummary | None
+    inference_seconds: MetricSummary | None
+
+    @property
+    def tune_plus_train_seconds(self) -> float | None:
+        if self.tuning_seconds is None or self.final_training_seconds is None:
+            return None
+        return self.tuning_seconds + self.final_training_seconds.mean
+
+
+def _is_smoke_run(run_dir: Path) -> bool:
+    manifest_path = run_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (manifest.get("provenance") or {}).get("max_cases") is not None
+
+
+def _first_present(
+    metrics: Mapping[str, MetricSummary],
+    keys: Sequence[str],
+) -> MetricSummary | None:
+    for key in keys:
+        if key in metrics:
+            return metrics[key]
+    return None
+
+
+def summarize_physics_run(run_dir: str | Path) -> PhysicsRunRecord | None:
+    """Summarize one completed ``*_data`` or ``*_physics`` run directory."""
+    run = load_run(run_dir, require_complete=True)
+    manifest = run.manifest
+    parsed = parse_physics_model_id(
+        str(manifest.get("model_id") or ""),
+        str(manifest.get("benchmark_protocol_id") or ""),
+    )
+    if parsed is None:
+        return None
+    task, base_arch, variant = parsed
+    members: tuple[RunArtifacts, ...] = run.seed_members
+    metrics = aggregate_metrics(members, split="test")
+
+    if task == "rollout":
+        shared_pde = _first_present(
+            metrics,
+            ("recursive_shared_pde_residual_mse", "shared_pde_residual_mse"),
+        )
+        shared_bc = _first_present(
+            metrics,
+            ("recursive_shared_bc_residual_mse", "shared_bc_residual_mse"),
+        )
+        tf_pde = _first_present(
+            metrics,
+            ("teacher_forced_physics_loss", "physics_loss"),
+        )
+        tf_bc = _first_present(
+            metrics,
+            ("teacher_forced_constraint_loss", "constraint_loss"),
+        )
+        mode = "recursive_shared_stencil" if shared_pde is not None else "teacher_forced_only"
+    else:
+        shared_pde = _first_present(
+            metrics,
+            ("shared_pde_residual_mse", "pde_loss", "physics_loss"),
+        )
+        shared_bc = _first_present(
+            metrics,
+            ("shared_bc_residual_mse", "boundary_loss", "constraint_loss", "bc_loss"),
+        )
+        tf_pde = None
+        tf_bc = None
+        mode = "field_shared_stencil"
+
+    ref_pde = metrics.get("reference_shared_pde_residual_mse")
+    ref_bc = metrics.get("reference_shared_bc_residual_mse")
+
+    parent_timings = manifest.get("timings") or {}
+    prep_s = _opt_non_negative_float(parent_timings.get("preprocessing_seconds"))
+    if prep_s is None:
+        member_preps = [
+            val
+            for m in members
+            if (
+                val := _opt_non_negative_float(
+                    (m.manifest.get("timings") or {}).get("preprocessing_seconds")
+                )
+            )
+            is not None
+        ]
+        if member_preps:
+            prep_s = statistics.fmean(member_preps)
+    tune_s = _opt_non_negative_float(parent_timings.get("tuning_seconds"))
+
+    train_vals = [
+        val
+        for m in members
+        if (
+            val := _opt_non_negative_float(
+                (m.manifest.get("timings") or {}).get("final_training_seconds")
+            )
+        )
+        is not None
+    ]
+    inf_vals = [
+        val
+        for m in members
+        if (
+            val := _opt_non_negative_float(
+                (m.manifest.get("timings") or {}).get("inference_seconds")
+            )
+        )
+        is not None
+    ]
+
+    return PhysicsRunRecord(
+        problem_id=str(manifest.get("problem_id", "")),
+        task=task,
+        base_architecture=base_arch,
+        variant=variant,
+        model_id=str(manifest.get("model_id", "")),
+        run_id=run.path.name,
+        run_dir=str(run.path),
+        git_commit=str(manifest.get("git_commit") or ""),
+        seed_count=len(members),
+        seeds=tuple(run.seeds),
+        completed_at=str(manifest.get("completed_at") or manifest.get("created_at") or ""),
+        relative_l2=metrics.get("relative_l2"),
+        shared_pde_residual_mse=shared_pde,
+        shared_bc_residual_mse=shared_bc,
+        teacher_forced_pde_residual_mse=tf_pde,
+        teacher_forced_bc_residual_mse=tf_bc,
+        reference_shared_pde_residual_mse=ref_pde,
+        reference_shared_bc_residual_mse=ref_bc,
+        residual_evaluation_mode=mode,
+        preprocessing_seconds=prep_s,
+        tuning_seconds=tune_s,
+        final_training_seconds=_summarize_values(train_vals),
+        inference_seconds=_summarize_values(inf_vals),
+    )
+
+
+def discover_physics_runs(
+    runs_root: str | Path,
+    *,
+    min_seeds: int = 1,
+    exclude_smoke: bool = True,
+) -> list[PhysicsRunRecord]:
+    """Discover latest completed ``*_data`` and ``*_physics`` runs meeting ``min_seeds``."""
+    root = Path(runs_root)
+    if not root.is_dir():
+        return []
+    grouped: dict[tuple[str, str, str, str], list[PhysicsRunRecord]] = {}
+    for problem_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        for model_dir in sorted(m for m in problem_dir.iterdir() if m.is_dir()):
+            for run_dir in sorted(r for r in model_dir.iterdir() if r.is_dir()):
+                if not (run_dir / "manifest.json").is_file():
+                    continue
+                if exclude_smoke and _is_smoke_run(run_dir):
+                    continue
+                try:
+                    rec = summarize_physics_run(run_dir)
+                except (OSError, ValueError, KeyError):
+                    continue
+                if rec is None or rec.seed_count < min_seeds:
+                    continue
+                key = (rec.problem_id, rec.task, rec.base_architecture, rec.variant)
+                grouped.setdefault(key, []).append(rec)
+
+    selected = [
+        max(items, key=lambda r: (r.completed_at, r.run_id))
+        for items in grouped.values()
+    ]
+    return sorted(
+        selected,
+        key=lambda r: (r.problem_id, r.task, r.base_architecture, r.variant),
+    )
+
+
+def audit_physics_benchmark_coverage(
+    records: Sequence[PhysicsRunRecord],
+    *,
+    target_seeds: int = 5,
+    expected_entries: Sequence[tuple[str, str, str, str]] = EXPECTED_PHYSICS_BENCHMARK_ENTRIES,
+) -> dict[str, Any]:
+    """Report missing, under-seeded, and commit-mismatched physics benchmark entries."""
+    by_key = {
+        (r.problem_id, r.task, r.base_architecture, r.variant): r for r in records
+    }
+    missing: list[dict[str, str]] = []
+    under_seeded: list[dict[str, Any]] = []
+    complete: list[dict[str, Any]] = []
+    commits: set[str] = set()
+
+    for prob, task, arch, variant in expected_entries:
+        rec = by_key.get((prob, task, arch, variant))
+        if rec is None:
+            missing.append(
+                {
+                    "problem_id": prob,
+                    "task": task,
+                    "base_architecture": arch,
+                    "variant": variant,
+                }
+            )
+            continue
+        if rec.git_commit:
+            commits.add(rec.git_commit)
+        entry = {
+            "problem_id": prob,
+            "task": task,
+            "base_architecture": arch,
+            "variant": variant,
+            "seed_count": rec.seed_count,
+            "git_commit": rec.git_commit,
+            "run_id": rec.run_id,
+        }
+        if rec.seed_count < target_seeds:
+            under_seeded.append(entry)
+        else:
+            complete.append(entry)
+
+    return {
+        "target_seeds": int(target_seeds),
+        "expected_count": len(expected_entries),
+        "complete_count": len(complete),
+        "missing": missing,
+        "under_seeded": under_seeded,
+        "observed_commits": sorted(commits),
+        "single_frozen_commit": len(commits) <= 1,
+    }
+
+
+def render_data_vs_physics_table(records: Sequence[PhysicsRunRecord]) -> str:
+    """Render a publication-ready ``booktabs`` data-only vs. physics-informed LaTeX table."""
+    headers = (
+        "Problem",
+        "Task",
+        "Architecture",
+        "Variant",
+        "Seeds",
+        r"Rel.\ $L_2$",
+        r"Shared PDE MSE",
+        r"Shared BC MSE",
+        r"TF PDE MSE",
+        r"Ref.\ PDE MSE",
+        r"$T_{\mathrm{prep}}$ (s)",
+        r"$T_{\mathrm{tune}} + T_{\mathrm{train}}$ (s)",
+        r"$T_{\mathrm{inf}}$ (s)",
+    )
+    lines = [
+        r"\begin{tabular}{llllrrrrrrrrr}",
+        r"\toprule",
+        " & ".join(headers) + r" \\",
+        r"\midrule",
+    ]
+    for r in records:
+        row = (
+            escape_latex(r.problem_id),
+            escape_latex(r.task),
+            escape_latex(r.base_architecture),
+            escape_latex(r.variant),
+            str(r.seed_count),
+            _fmt_metric_sci(r.relative_l2),
+            _fmt_metric_sci(r.shared_pde_residual_mse),
+            _fmt_metric_sci(r.shared_bc_residual_mse),
+            _fmt_metric_sci(r.teacher_forced_pde_residual_mse),
+            _fmt_metric_sci(r.reference_shared_pde_residual_mse),
+            _fmt_seconds(r.preprocessing_seconds),
+            _fmt_seconds(r.tune_plus_train_seconds),
+            _fmt_seconds_summary(r.inference_seconds),
+        )
+        lines.append(" & ".join(row) + r" \\")
+    lines.extend([r"\bottomrule", r"\end{tabular}", ""])
+    return "\n".join(lines)
+
+
+def _metric_to_dict(summary: MetricSummary | None) -> dict[str, Any] | None:
+    if summary is None:
+        return None
+    return {
+        "mean": summary.mean,
+        "std": summary.std,
+        "count": summary.count,
+        "values": list(summary.values),
+    }
+
+
+def export_physics_comparison(
+    runs_root: str | Path,
+    output_dir: str | Path,
+    *,
+    min_seeds: int = 1,
+    target_seeds: int = 5,
+    exclude_smoke: bool = True,
+) -> dict[str, Path]:
+    """Export ``data_vs_physics_comparison.tex`` and ``data_vs_physics_comparison.json``."""
+    records = discover_physics_runs(
+        runs_root, min_seeds=min_seeds, exclude_smoke=exclude_smoke
+    )
+    coverage = audit_physics_benchmark_coverage(records, target_seeds=target_seeds)
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    tex_path = out / "data_vs_physics_comparison.tex"
+    tex_path.write_text(render_data_vs_physics_table(records), encoding="utf-8")
+
+    json_rows = []
+    for r in records:
+        raw = asdict(r)
+        for key in (
+            "relative_l2",
+            "shared_pde_residual_mse",
+            "shared_bc_residual_mse",
+            "teacher_forced_pde_residual_mse",
+            "teacher_forced_bc_residual_mse",
+            "reference_shared_pde_residual_mse",
+            "reference_shared_bc_residual_mse",
+            "final_training_seconds",
+            "inference_seconds",
+        ):
+            raw[key] = _metric_to_dict(getattr(r, key))
+        raw["tune_plus_train_seconds"] = r.tune_plus_train_seconds
+        json_rows.append(raw)
+
+    json_path = out / "data_vs_physics_comparison.json"
+    json_path.write_text(
+        json.dumps(
+            {
+                "records": json_rows,
+                "coverage_audit": coverage,
+            },
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return {"tex": tex_path, "json": json_path}
+
+
+def main(argv: Sequence[str] | None = None) -> dict[str, Path]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runs-root", type=Path, default=Path("artifacts/runs"))
+    parser.add_argument("--output-dir", type=Path, default=Path("paper/tables"))
+    parser.add_argument("--min-seeds", type=int, default=1)
+    parser.add_argument("--target-seeds", type=int, default=5)
+    parser.add_argument("--include-smoke", action="store_true")
+    args = parser.parse_args(argv)
+    written = export_physics_comparison(
+        args.runs_root,
+        args.output_dir,
+        min_seeds=args.min_seeds,
+        target_seeds=args.target_seeds,
+        exclude_smoke=not args.include_smoke,
+    )
+    for label, path in written.items():
+        print(f"Wrote {label} -> {path}")
+    return written
+
+
+if __name__ == "__main__":
+    main()
