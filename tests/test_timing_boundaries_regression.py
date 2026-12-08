@@ -82,6 +82,7 @@ def test_evaluate_fields_excludes_dataloader_and_denorm_from_inference_seconds(
         labels=("A", "B"),
         coordinate_names=("z",),
         cases=2,
+        batch_size=2,
         extra_metrics=lambda *_args: (time.sleep(0.04) or {"diag": 1.0}),
     )
 
@@ -91,6 +92,17 @@ def test_evaluate_fields_excludes_dataloader_and_denorm_from_inference_seconds(
     assert outcome.metadata["inference_batch_size"] == 2
     assert outcome.inference_seconds < 0.05
     assert outcome.inference_seconds < outcome.metadata["evaluation_seconds"]
+
+    # When batch_size is omitted, evaluate_fields uses fixed DEFAULT_EVALUATION_BATCH_SIZE (16)
+    default_outcome = evaluate_fields(
+        trainer,
+        _SlowDenormFieldDataset(n_cases=4, sleep_denorm=0.0, sleep_item=0.0),
+        context,
+        labels=("A", "B"),
+        coordinate_names=("z",),
+        cases=1,
+    )
+    assert default_outcome.metadata["inference_batch_size"] == 16
 
 
 def test_evaluate_deeponet_uses_forward_only_timer_and_records_evaluation_seconds(
@@ -328,6 +340,13 @@ def test_run_operator_persists_preprocessing_timings_flat_and_multiseed(
 
 
 def test_offline_cost_seconds_validation() -> None:
+    from chem_operator.experiments import (
+        DeepONetTrainer,
+        build_manifest,
+        validate_manifest,
+    )
+    from chem_operator.models import DeepONetTrainingConfig
+
     assert offline_cost_seconds(
         {
             "data_generation_seconds": 10.0,
@@ -341,3 +360,182 @@ def test_offline_cost_seconds_validation() -> None:
         offline_cost_seconds({"preprocessing_seconds": -1.0})
     with pytest.raises(ArtifactValidationError):
         offline_cost_seconds({"preprocessing_seconds": float("nan")})
+    with pytest.raises(ArtifactValidationError):
+        offline_cost_seconds({"preprocessing_seconds": True})  # type: ignore[dict-item]
+
+    # validate_manifest validates OPTIONAL_TIMINGS when present
+    ctx = RunContext(
+        paths=RunPaths(Path("/tmp/unused-timing-manifest")),
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    manifest = build_manifest(
+        ctx,
+        problem_id="toy",
+        model_id="fno",
+        benchmark_protocol_id="toy-v1",
+        dataset_fingerprints={"train": "a", "validation": "b", "test": "c"},
+        fields=("u",),
+        channels=("u",),
+        units={"u": "-"},
+        coordinates=("x",),
+        selected_test_case_ids=(0,),
+        parameter_count=10,
+        tuning_budget={"samples": 1, "epochs": 1},
+        timings={
+            "data_generation_seconds": 1.0,
+            "preprocessing_seconds": 0.5,
+            "tuning_seconds": 2.0,
+            "final_training_seconds": 3.0,
+            "inference_seconds": 0.1,
+            "evaluation_seconds": 0.4,
+        },
+    )
+    validate_manifest(manifest)
+    for bad in (-0.1, float("nan"), float("inf"), True):
+        bad_manifest = {**manifest, "timings": {**manifest["timings"], "evaluation_seconds": bad}}
+        with pytest.raises(ArtifactValidationError):
+            validate_manifest(bad_manifest)
+        bad_prep = {**manifest, "timings": {**manifest["timings"], "preprocessing_seconds": bad}}
+        with pytest.raises(ArtifactValidationError):
+            validate_manifest(bad_prep)
+
+    # Confirm DeepONetTrainer / DeepONetTrainingConfig import cleanly
+    assert DeepONetTrainer is not None and DeepONetTrainingConfig is not None
+
+
+def test_uninstrumented_predict_fallback_reports_predict_wall_scope(tmp_path: Path) -> None:
+    """When a predict callback does not expose forward-only timing, scope must be predict_wall."""
+    dataset = _SlowDenormFieldDataset(n_cases=4, sleep_denorm=0.0, sleep_item=0.0)
+    trainer = SimpleNamespace(model=_IdentityModel(), config={"batch_size": 2})
+    context = RunContext(
+        paths=RunPaths(tmp_path / "fallback_fields"),
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+
+    def _slow_uninstrumented_predict(tr: Any, ds: Any, ctx: RunContext) -> torch.Tensor:
+        del tr, ctx
+        time.sleep(0.05)
+        return torch.ones(len(ds), 2, 8, dtype=torch.float32)
+
+    outcome = evaluate_fields(
+        trainer,
+        dataset,
+        context,
+        labels=("A", "B"),
+        coordinate_names=("z",),
+        cases=2,
+        predict=_slow_uninstrumented_predict,
+        batch_size=4,
+    )
+    assert outcome.metadata["inference_scope"] == "predict_wall"
+    assert outcome.metadata["inference_batch_size"] == 4
+    assert outcome.inference_seconds >= 0.045
+    assert outcome.metadata["predict_wall_seconds"] == pytest.approx(outcome.inference_seconds)
+
+    # Bool _last_predict_forward_seconds must also be rejected and fall back to predict_wall.
+    class _BoolTrainer:
+        _last_predict_forward_seconds = True
+
+        def predict(self, ds: Any, ctx: RunContext) -> torch.Tensor:
+            del ctx
+            time.sleep(0.03)
+            self._last_predict_forward_seconds = True
+            return torch.ones(len(ds), 4, 2, dtype=torch.float32)
+
+    class _FastDeepONetData(Dataset):
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, index: int) -> dict[str, Any]:
+            del index
+            return {
+                "target": torch.ones(4, 2, dtype=torch.float32),
+                "coordinate": np.linspace(0.0, 1.0, 4, dtype=np.float32),
+                "labels": ("T", "X_0"),
+            }
+
+    norm = ZScoreNormalizer(
+        stats={
+            "mean": {"T": 0.0, "X_0": 0.0},
+            "std": {"T": 1.0, "X_0": 1.0},
+            "mean_delta": {"T": 0.0, "X_0": 0.0},
+            "std_delta": {"T": 1.0, "X_0": 1.0},
+        },
+        variable_field_order=("T", "X_0"),
+    )
+    don_outcome = evaluate_deeponet(
+        _BoolTrainer(),
+        _FastDeepONetData(),
+        context,
+        normalizer=norm,
+        reconstruction_cases=1,
+        batch_size=8,
+    )
+    assert don_outcome.metadata["inference_scope"] == "predict_wall"
+    assert don_outcome.metadata["inference_batch_size"] == 8
+    assert don_outcome.inference_seconds >= 0.025
+
+
+def test_deeponet_trainer_predict_isolates_forward_seconds_and_honors_batch_size(
+    tmp_path: Path,
+) -> None:
+    """Real DeepONetTrainer.predict isolates forward timing from slow DataLoader reads."""
+    from chem_operator.experiments import DeepONetTrainer
+    from chem_operator.models import DeepONetTrainingConfig
+
+    class _SlowDeepONetDataset(Dataset):
+        format = "cartesian_product"
+
+        def __init__(self, n_cases: int = 6, sleep_s: float = 0.02) -> None:
+            self.n_cases = n_cases
+            self.sleep_s = sleep_s
+
+        def __len__(self) -> int:
+            return self.n_cases
+
+        def __getitem__(self, index: int) -> dict[str, Any]:
+            if self.sleep_s > 0.0:
+                time.sleep(self.sleep_s)
+            return {
+                "branch": torch.tensor([float(index + 1), 0.5], dtype=torch.float32),
+                "trunk": torch.linspace(0.0, 1.0, 4, dtype=torch.float32).unsqueeze(-1),
+                "target": torch.ones(4, 2, dtype=torch.float32),
+                "coordinate": np.linspace(0.0, 1.0, 4, dtype=np.float32),
+                "labels": ("T", "X_0"),
+            }
+
+    cfg = DeepONetTrainingConfig(
+        epochs=1,
+        batch_size=2,
+        learning_rate=1e-3,
+        weight_decay=0.0,
+        loss="relative_l2",
+        width=8,
+        latent_width=4,
+        branch_hidden_layers=1,
+        trunk_hidden_layers=1,
+        activation="gelu",
+        seed=0,
+    )
+    trainer = DeepONetTrainer(cfg)
+    ctx = RunContext(
+        paths=RunPaths(tmp_path / "real_don"),
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    fast_ds = _SlowDeepONetDataset(n_cases=6, sleep_s=0.0)
+    trainer.fit(fast_ds, fast_ds, ctx)
+
+    slow_ds = _SlowDeepONetDataset(n_cases=6, sleep_s=0.025)
+    t0 = time.perf_counter()
+    preds = trainer.predict(slow_ds, ctx, batch_size=3)
+    wall = time.perf_counter() - t0
+    assert preds.shape == (6, 4, 2)
+    assert wall >= 0.12
+    assert trainer._last_predict_forward_seconds is not None
+    assert trainer._last_predict_forward_seconds < 0.05

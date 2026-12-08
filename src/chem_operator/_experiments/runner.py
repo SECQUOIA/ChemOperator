@@ -246,7 +246,17 @@ class ExperimentRunner:
             if resolved_prep is not None:
                 final_timings["preprocessing_seconds"] = resolved_prep
             if "evaluation_seconds" in evaluation.metadata:
-                final_timings["evaluation_seconds"] = float(evaluation.metadata["evaluation_seconds"])
+                raw_eval_s = evaluation.metadata["evaluation_seconds"]
+                if (
+                    isinstance(raw_eval_s, bool)
+                    or not isinstance(raw_eval_s, (int, float))
+                    or not math.isfinite(float(raw_eval_s))
+                    or float(raw_eval_s) < 0.0
+                ):
+                    raise ValueError(
+                        "evaluation_seconds must be a finite non-negative number."
+                    )
+                final_timings["evaluation_seconds"] = float(raw_eval_s)
             result = ExperimentResult(
                 self.context,
                 training,

@@ -1,6 +1,7 @@
 """Tune and train a NeuralOperator FNO for transient pipe-flow velocity fields."""
 
 from __future__ import annotations
+import time
 from typing import Any, Mapping
 from neuralop.losses import LpLoss
 from neuralop.models import FNO
@@ -54,7 +55,9 @@ def make_trainer(config, context, normalizer):
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__)
+    prep_started = time.perf_counter()
     normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
+    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=field_split_factory(args, normalizer),
@@ -62,7 +65,7 @@ def main():
         search_space=search_space(),
         evaluate=lambda trainer, data, context: evaluate_fields(trainer, data, context,
             labels=FIELD_NAMES, coordinate_names=("t", "r"), cases=args.plot_cases),
-        tune_metric="best_valid_data_loss"))
+        tune_metric="best_valid_data_loss"), prep_timings=prep_timings)
 
 if __name__ == "__main__":
     main()

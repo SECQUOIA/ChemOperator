@@ -19,6 +19,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 
 from .device import synchronize_device
+from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE, measure_prediction_forward
 from .runner import ExperimentRunner, ExperimentSpec
 from .seeds import resolve_train_config, train_final
 from .types import EvaluationOutcome
@@ -366,7 +367,7 @@ def unwrap_dataset(data):
 
 
 def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2, extra_metrics=None,
-                    predict=None, batch_size=None, normalized_relative_l2=False):
+                    predict=None, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, normalized_relative_l2=False):
     """Stream physical-unit scores and save only bounded case reconstructions.
 
     ``predict(trainer, data, context)`` may supply the complete normalized
@@ -382,26 +383,26 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
     per_case, per_case_fields = [], []
     if batch_size is None:
         batch_size = int(trainer.config["batch_size"])
+    else:
+        batch_size = int(batch_size)
     eval_started = time.perf_counter()
     inference_seconds = 0.0
+    predict_wall_seconds: float | None = None
+    inference_scope = "model_forward"
     # DeepXDE can change PyTorch's default device; keep freshly read references on CPU.
     with torch.no_grad(), torch.device("cpu"):
         if predict is None:
             model = trainer.model.to(context.device).eval()
             predicted, offset = None, 0
         else:
-            if hasattr(trainer, "_last_predict_forward_seconds"):
-                trainer._last_predict_forward_seconds = None
-            synchronize_device(context.device)
-            forward_started = time.perf_counter()
-            raw_predicted = predict(trainer, data, context)
-            synchronize_device(context.device)
-            predict_elapsed = time.perf_counter() - forward_started
-            measured_forward = getattr(trainer, "_last_predict_forward_seconds", None)
-            inference_seconds = (
-                float(measured_forward)
-                if isinstance(measured_forward, (int, float))
-                else predict_elapsed
+            raw_predicted, inference_seconds, predict_wall_seconds, inference_scope = (
+                measure_prediction_forward(
+                    trainer,
+                    predict,
+                    data,
+                    context,
+                    batch_size=batch_size,
+                )
             )
             predicted, offset = raw_predicted.detach().cpu(), 0
             if len(predicted) != len(data):
@@ -447,14 +448,17 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
     if extra_metrics:
         scores.update(extra_metrics(trainer, data, context))
     evaluation_seconds = time.perf_counter() - eval_started
+    eval_meta: dict[str, Any] = {
+        "evaluation_seconds": evaluation_seconds,
+        "inference_scope": inference_scope,
+        "inference_batch_size": int(batch_size),
+    }
+    if predict_wall_seconds is not None:
+        eval_meta["predict_wall_seconds"] = predict_wall_seconds
     return EvaluationOutcome(
         scores,
         {**{key: np.asarray(value) for key, value in arrays.items()},
          "labels": np.asarray(labels), "coordinate_names": np.asarray(coordinate_names)},
         inference_seconds,
-        metadata={
-            "evaluation_seconds": evaluation_seconds,
-            "inference_scope": "model_forward",
-            "inference_batch_size": int(batch_size),
-        },
+        metadata=eval_meta,
     )

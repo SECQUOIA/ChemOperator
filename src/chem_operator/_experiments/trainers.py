@@ -255,14 +255,25 @@ class DeepONetTrainer:
             metrics={"validation_relative_l2": validation_relative_l2},
         )
 
-    def predict(self, data: Any, context: RunContext) -> torch.Tensor:
+    def predict(
+        self,
+        data: Any,
+        context: RunContext,
+        *,
+        batch_size: int | None = None,
+    ) -> torch.Tensor:
         if self.model is None or self.coordinate_scaler is None:
             raise RuntimeError("Fit or load a DeepONet checkpoint before prediction.")
+        effective_batch_size = (
+            self.config.batch_size if batch_size is None else int(batch_size)
+        )
+        if effective_batch_size < 1:
+            raise ValueError("batch_size must be positive.")
         device = resolve_device(context.device)
         self.model.to(device=device, dtype=context.dtype).eval()
         loader = make_deeponet_dataloader(
             data,
-            batch_size=self.config.batch_size,
+            batch_size=effective_batch_size,
             shuffle=False,
             coordinate_scaler=self.coordinate_scaler,
             target_transform=self.target_transform,
@@ -869,14 +880,25 @@ class OperatorTrainer:
             generator=torch.Generator(device="cpu").manual_seed(seed),
         )
 
-    def predict(self, data: Any, context: RunContext) -> Any:
+    def predict(
+        self,
+        data: Any,
+        context: RunContext,
+        *,
+        batch_size: int | None = None,
+    ) -> Any:
         if self.model is None:
             raise RuntimeError("Fit or load an FNO checkpoint before prediction.")
+        effective_batch_size = (
+            int(self.config["batch_size"]) if batch_size is None else int(batch_size)
+        )
+        if effective_batch_size < 1:
+            raise ValueError("batch_size must be positive.")
         device = resolve_device(context.device)
         _move_operator_model(self.model, device, context.dtype).eval()
         loader = self._loader(
             data,
-            batch_size=int(self.config["batch_size"]),
+            batch_size=effective_batch_size,
             shuffle=False,
             seed=context.seed,
             context=context,

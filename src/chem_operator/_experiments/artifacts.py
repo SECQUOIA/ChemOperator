@@ -70,6 +70,19 @@ OPTIONAL_TIMINGS = frozenset(
 )
 
 
+def _validate_timing_value(key: str, raw: Any) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, np.number)):
+        raise ArtifactValidationError(
+            f"Timing {key!r} must be a finite non-negative number."
+        )
+    value = float(raw)
+    if not np.isfinite(value) or value < 0.0:
+        raise ArtifactValidationError(
+            f"Timing {key!r} must be a finite non-negative number."
+        )
+    return value
+
+
 def offline_cost_seconds(timings: Mapping[str, float | None]) -> float:
     """Return total offline cost: data generation + preprocessing + tuning + training."""
     total = 0.0
@@ -82,10 +95,7 @@ def offline_cost_seconds(timings: Mapping[str, float | None]) -> float:
         raw = timings.get(key)
         if raw is None:
             continue
-        value = float(raw)
-        if not np.isfinite(value) or value < 0.0:
-            raise ArtifactValidationError(f"Timing {key!r} must be a finite non-negative number.")
-        total += value
+        total += _validate_timing_value(key, raw)
     return total
 
 
@@ -280,6 +290,9 @@ def validate_manifest(manifest: Mapping[str, Any]) -> None:
             "timings must contain data-generation, tuning, final-training, and "
             "inference durations."
         )
+    for key in REQUIRED_TIMINGS | OPTIONAL_TIMINGS:
+        if key in timings and timings[key] is not None:
+            _validate_timing_value(key, timings[key])
     if int(manifest["parameter_count"]) < 0:
         raise ArtifactValidationError("parameter_count cannot be negative.")
     _validate_json(manifest)

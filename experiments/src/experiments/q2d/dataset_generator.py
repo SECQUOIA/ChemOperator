@@ -389,6 +389,9 @@ class CMRSim(CaseSimulator):
                 metadata_extra={
                     "mechanism": case.mechanism_parameters.get("GASCTIFILE_LUMEN"),
                     "solver_mode": "tutorial_reference",
+                    "wall_time_scope": "tutorial_reference",
+                    "solver_wall_time": None,
+                    "solver_wall_time_scope": "unavailable",
                     "solver_parameters": deepcopy(case.solver_parameters),
                 },
             )

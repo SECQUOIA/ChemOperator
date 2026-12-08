@@ -15,6 +15,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from chem_operator.experiments import (
+    DEFAULT_EVALUATION_BATCH_SIZE,
     EvaluationOutcome,
     LossTerm,
     OperatorTrainer,
@@ -24,6 +25,7 @@ from chem_operator.experiments import (
     reader_split,
     run_operator,
     split_max_cases,
+    synchronize_device,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
 from experiments.pipe_flow.common import PROBLEM
@@ -218,32 +220,59 @@ def make_trainer(config, context, statistics):
                              "pde_name": "HagenPoiseuille", "branch_names": list(BRANCH_NAMES)})
 
 
-def evaluate_run(trainer,data,context,statistics,cases=3):
+def evaluate_run(
+    trainer,
+    data,
+    context,
+    statistics,
+    cases=3,
+    *,
+    batch_size: int = DEFAULT_EVALUATION_BATCH_SIZE,
+):
+    model = trainer.model.to(context.device).eval()
     scores = StreamingRegressionMetrics()
     stored = {k: [] for k in ("reference","prediction","coordinates")}
-    started = time.perf_counter()
+    eval_started = time.perf_counter()
+    inference_seconds = 0.0
     with torch.no_grad():
-        for batch in DataLoader(data,batch_size=int(trainer.config["batch_size"])):
-            prediction = trainer.model(batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
-            prediction = prediction * statistics.velocity_std + statistics.velocity_mean
+        for batch in DataLoader(data, batch_size=int(batch_size)):
+            branch = batch["branch"].to(context.device)
+            coords = batch["coordinates"].to(context.device)
+            radius = batch["radius"].to(context.device)
+            synchronize_device(context.device)
+            fwd_started = time.perf_counter()
+            prediction = model(branch, coords, radius)
+            synchronize_device(context.device)
+            inference_seconds += time.perf_counter() - fwd_started
+            prediction = prediction.cpu() * statistics.velocity_std + statistics.velocity_mean
             scores.update(prediction,batch["reference"])
             take = max(0,min(cases-len(stored["reference"]),len(prediction)))
             for i in range(take):
                 stored["prediction"].append(prediction[i].numpy())
                 stored["reference"].append(batch["reference"][i].numpy())
                 stored["coordinates"].append(batch["coordinates"][i].numpy())
-    elapsed = time.perf_counter()-started
     diagnostics = trainer.evaluate_losses(data, context)
-    return EvaluationOutcome({**scores.compute(), "physics_loss": diagnostics["physics_loss"]},
-        {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},elapsed)
+    evaluation_seconds = time.perf_counter() - eval_started
+    return EvaluationOutcome(
+        {**scores.compute(), "physics_loss": diagnostics["physics_loss"]},
+        {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},
+        inference_seconds,
+        metadata={
+            "evaluation_seconds": evaluation_seconds,
+            "inference_scope": "model_forward",
+            "inference_batch_size": int(batch_size),
+        },
+    )
 
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
     verify_exact_residual()
+    prep_started = time.perf_counter()
     statistics = fit_physics_normalization(
         load_physics_split(args.data_dir, "train", split_max_cases(args, "train")))
+    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
@@ -265,7 +294,7 @@ def main() -> None:
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

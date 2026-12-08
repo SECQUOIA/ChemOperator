@@ -13,12 +13,14 @@ from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.datasets import TrajectoryResamplingDataset
 from chem_operator.experiments import (
+    DEFAULT_EVALUATION_BATCH_SIZE,
     EvaluationOutcome,
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
     StreamingRegressionMetrics,
     parse_operator_args,
+    measure_prediction_forward,
     reader_split,
     run_operator,
     split_max_cases,
@@ -197,12 +199,16 @@ def evaluate(
     context: Any,
     *,
     reconstruction_cases: int = 2,
+    batch_size: int | None = DEFAULT_EVALUATION_BATCH_SIZE,
 ) -> EvaluationOutcome:
     """Score the full test set and save bounded plot arrays."""
     if reconstruction_cases < 1:
         raise ValueError("reconstruction_cases must be positive.")
     if trainer.model is None:
         raise RuntimeError("Train or load an FNO before evaluation.")
+    resolved_batch_size = (
+        int(trainer.config["batch_size"]) if batch_size is None else int(batch_size)
+    )
     metrics = StreamingRegressionMetrics()
     arrays: dict[str, list[Any]] = {
         "case_ids": [],
@@ -211,18 +217,21 @@ def evaluate(
         "prediction": [],
     }
     eval_started = time.perf_counter()
-    if hasattr(trainer, "_last_predict_forward_seconds"):
-        trainer._last_predict_forward_seconds = None
-    started = time.perf_counter()
-    predicted = trainer.predict(data, context)
-    predict_seconds = time.perf_counter() - started
-    measured_forward = getattr(trainer, "_last_predict_forward_seconds", None)
-    inference_seconds = (
-        float(measured_forward)
-        if isinstance(measured_forward, (int, float))
-        else predict_seconds
+    predicted, inference_seconds, predict_seconds, inference_scope = (
+        measure_prediction_forward(
+            trainer,
+            lambda tr, ds, ctx, *, batch_size=None: (
+                tr.predict(ds, ctx, batch_size=batch_size)
+                if batch_size is not None
+                and "batch_size" in getattr(tr.predict, "__code__", type("", (), {"co_varnames": ()})()).co_varnames
+                else tr.predict(ds, ctx)
+            ),
+            data,
+            context,
+            batch_size=resolved_batch_size,
+        )
     )
-    loader = DataLoader(data, batch_size=int(trainer.config["batch_size"]))
+    loader = DataLoader(data, batch_size=resolved_batch_size)
     offset = 0
     for batch in loader:
         count = len(batch["y"])
@@ -247,7 +256,8 @@ def evaluate(
         metadata={
             "evaluation_seconds": evaluation_seconds,
             "predict_wall_seconds": predict_seconds,
-            "inference_scope": "model_forward",
+            "inference_scope": inference_scope,
+            "inference_batch_size": resolved_batch_size,
         },
     )
 

@@ -227,3 +227,47 @@ For a preprocessing diagnostic on configured reactor datasets, run
 `uv run python experiments/src/experiments/diagnostics/processing.py`. It takes
 no options, checks a processed batch and reconstruction round trip, and writes
 `experiments/src/experiments/diagnostics/processing.png`.
+
+## Timing boundaries and cost reconciliation
+
+Canonical runs separate wall-clock durations into explicit manifest stages:
+
+- `timings.preprocessing_seconds` (`T_prep`): one-time training-split normalizer
+  fitting plus optional incremental POD basis construction (recorded once on
+  multi-seed parents, with component breakdown in
+  `provenance.preprocessing_timings`). Included in `offline_cost_seconds()` and
+  Q2D break-even calculations (`T_data + T_prep + T_tune + T_final_train`).
+- `timings.inference_seconds` (`T_inf`): synchronized pure model forward or
+  batched recursive rollout execution (`evaluation_metadata.inference_scope` is
+  `"model_forward"` or `"recursive_rollout_forward"`, or `"predict_wall"` when
+  an external prediction callback omits forward-only instrumentation), using a
+  fixed evaluation batch size (`evaluation_metadata.inference_batch_size`) so
+  tuned training batch sizes do not confound latency comparisons.
+- `timings.evaluation_seconds`: full held-out evaluation wall time including
+  DataLoader I/O, host-device transfers, denormalization, streaming metrics, and
+  optional physics-residual diagnostics.
+
+### Controlled `pfr_heat` data vs. physics inference timing
+
+`CoupledFNO`, `CoupledDeepONetFNO`, and `CoupledPODDeepONetFNO` execute the
+same `forward()` graph for `data` and `physics` variants (physics loss weights
+`lambda_*` are unused at inference). Controlled CPU and CUDA benchmarks with
+identical inputs, batch size, device, dtype, `model.eval()`, and device
+synchronization confirm that `data` and `physics` variants have comparable
+forward-only `T_inf` (0.91-1.07x on CPU; 0.57-0.84x on CUDA). In prior runs
+whose timer wrapped the full `DataLoader` loop, uncached lazy HDF5 reads
+(`preload=False`) injected approximately 3-4 ms/case of I/O overhead on top of
+the ~1-2 ms/case forward pass, accounting for the archived 3.4-4.1x gap.
+Isolating synchronized forward execution eliminates this caching confounder.
+
+### Reference solver timing (`T_ref` vs. `T_data / N_retained`)
+
+All benchmark simulators record both end-to-end case wall time (`wall_time`,
+`wall_time_scope`) and isolated solver/analytical time (`solver_wall_time`,
+`solver_wall_time_scope`). Primary Q2D break-even calculations match end-to-end
+`case_wall_time_s` against end-to-end `data_generation_seconds` (`T_data`),
+while emitting parallel `solver_only_*` metrics only when `solver_wall_time` is
+present across all records (never falling back silently to end-to-end times).
+Differences between historical `T_data / N_retained` and split-level `T_ref`
+reflect end-to-end wrapper overhead (input preparation, subprocess launch, CSV
+parsing), split composition, and mean-versus-median skew on stiff cases.

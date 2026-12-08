@@ -7,7 +7,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -19,7 +18,9 @@ from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.experiments import RunContext, RunPaths
 from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.sampling import Constant
+from experiments.cstr.dataset_generator import CSTRSim
 from experiments.pfr.dataset_generator import PFRChainOfReactorsSim, PFRLagrangianParticleSim
+from experiments.pfr_heat import common as pfr_heat_common
 from experiments.pfr_heat import deeponet_fno as pfr_heat_deeponet_fno
 from experiments.pfr_heat import fno as pfr_heat_fno
 from experiments.pfr_heat.common import EVALUATION_BATCH_SIZE, PFR_OUTPUTS, WALL_OUTPUTS
@@ -245,6 +246,196 @@ def test_evaluate_rollout_run_batches_trajectories_and_isolates_rollout_timer(
     assert outcome.metadata["teacher_forced_inference_seconds"] >= 0.0
 
 
+def test_evaluate_rollout_run_matches_serial_with_mixed_lengths_and_distinct_params(
+    tmp_path: Path,
+) -> None:
+    """Batched rollout equals serial rollout across distinct parameters, incomplete batches, and mixed lengths."""
+    sim = TransientHagenPoiseuillePipeFlowSim(series_terms=15)
+    records = []
+    # 5 cases with distinct radii, pressure drops, and mixed step counts (4 and 6)
+    configs = [
+        (1.0e-3, 40.0, 4),
+        (1.2e-3, 60.0, 6),
+        (0.9e-3, 55.0, 4),
+        (1.4e-3, 35.0, 6),
+        (1.1e-3, 70.0, 4),
+    ]
+    for radius, dp, nt in configs:
+        records.append(
+            sim.run_case(
+                sim.make_case(
+                    {
+                        "radius": radius,
+                        "length": 0.2,
+                        "pressure_drop": dp,
+                        "dynamic_viscosity": 1.0e-3,
+                        "density": 1000.0,
+                        "n_time_points": nt,
+                        "n_radial_points": 6,
+                        "max_fourier_number": 0.5,
+                    }
+                )
+            )
+        )
+    gen = SimulationDatasetGenerator(sim, tmp_path, seed=0)
+    gen.save_split("test", records, overwrite=True)
+
+    # Non-identity normalization to catch normalization/denormalization broadcasting bugs
+    normalizer = ZScoreNormalizer(
+        stats={
+            "mean": {
+                "velocity": 0.15,
+                "radius": 1.1e-3,
+                "length": 0.2,
+                "dynamic_viscosity": 1.0e-3,
+                "pressure_drop": 50.0,
+                "density": 1000.0,
+            },
+            "std": {
+                "velocity": 0.25,
+                "radius": 2.0e-4,
+                "length": 0.05,
+                "dynamic_viscosity": 2.0e-4,
+                "pressure_drop": 15.0,
+                "density": 100.0,
+            },
+            "mean_delta": {"velocity": 0.0},
+            "std_delta": {"velocity": 1.0},
+        },
+        variable_field_order=("velocity",),
+        constant_field_order=("radius", "length", "dynamic_viscosity", "pressure_drop", "density"),
+    )
+
+    class _EvolvingRolloutModel(nn.Module):
+        """Non-identity model depending on velocity, case constants, time delta, and x."""
+
+        def forward(self, branch: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+            nr = x.shape[-1]
+            vel = branch[:, :nr]
+            radius_feat = branch[:, nr : nr + 1]
+            dp_feat = branch[:, nr + 3 : nr + 4]
+            dtau = branch[:, -1:]
+            return 0.85 * vel + 0.05 * radius_feat + 0.02 * dp_feat + 0.1 * dtau * (1.0 - x * x)
+
+    class _OneStepData(Dataset):
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+            del idx
+            return {
+                "branch": torch.linspace(-0.5, 0.5, 6 + 5 + 2, dtype=torch.float32),
+                "x": torch.linspace(0.0, 1.0, 6, dtype=torch.float32),
+                "y": torch.linspace(0.1, 0.6, 6, dtype=torch.float32),
+            }
+
+    model = _EvolvingRolloutModel()
+    trainer = SimpleNamespace(
+        model=model,
+        config={"batch_size": 4},
+        evaluate_losses=lambda *_a: {"data_loss": 0.0},
+    )
+    ctx = RunContext(
+        paths=RunPaths(tmp_path / "equiv_run"),
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+
+    # Compare serial (eval_batch_size=1) vs. batched with incomplete chunks (eval_batch_size=2)
+    serial_out = evaluate_rollout_run(
+        trainer, _OneStepData(), ctx, normalizer, tmp_path, n_radial=6, cases=2, eval_batch_size=1
+    )
+    batched_out = evaluate_rollout_run(
+        trainer, _OneStepData(), ctx, normalizer, tmp_path, n_radial=6, cases=2, eval_batch_size=2
+    )
+    assert batched_out.metrics["relative_l2"] == pytest.approx(serial_out.metrics["relative_l2"], rel=1e-6, abs=1e-7)
+    assert batched_out.metrics["rmse"] == pytest.approx(serial_out.metrics["rmse"], rel=1e-6, abs=1e-7)
+    assert batched_out.metrics["max_absolute_error"] == pytest.approx(
+        serial_out.metrics["max_absolute_error"], rel=1e-6, abs=1e-7
+    )
+    assert np.array_equal(batched_out.reconstructions["case_ids"], serial_out.reconstructions["case_ids"])
+    assert np.allclose(
+        batched_out.reconstructions["prediction"],
+        serial_out.reconstructions["prediction"],
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+
+def test_pfr_heat_controlled_data_vs_physics_inference_and_preload_invariance(
+    tmp_path: Path,
+) -> None:
+    """Real CoupledFNO and CoupledDeepONetFNO forward timings match across data/physics and preload modes."""
+    sim = PFRHeatSim()
+    base = {
+        "inlet_flow_a": 80.0,
+        "inlet_concentration_a": 0.075,
+        "inlet_temperature": 390.0,
+        "outer_temperature": 320.0,
+        "volumetric_heat_transfer": 4000.0,
+        "wall_aspect_ratio_sq": 0.2,
+        "interface_biot": 1.5,
+        "inner_radius": 1.0,
+        "outer_radius": 2.0,
+        "n_axial_points": 17,
+        "n_radial_points": 9,
+        "tolerance": 1.0e-4,
+        "max_nodes": 5000,
+    }
+    records = [sim.run_case(sim.make_case(dict(base, inlet_flow_a=78.0 + 0.5 * i))) for i in range(4)]
+    gen = SimulationDatasetGenerator(sim, tmp_path, seed=0)
+    gen.save_split("train", records, overwrite=True)
+    gen.save_split("test", records, overwrite=True)
+    pfr_norm, wall_norm, shape = pfr_heat_common.fit_training_normalizers(tmp_path)
+
+    fno_data_cfg = {
+        "pfr_modes": 6, "wall_modes_z": 6, "wall_modes_r": 4,
+        "latent_channels": 8, "n_layers": 2, "padding": 2,
+        "decoder_layers": 1, "decoder_layer_size": 16,
+        "learning_rate": 1e-3, "weight_decay": 0.0, "batch_size": 2,
+        "lambda_f": 0.0, "lambda_g": 0.0, "lambda_s": 0.0, "lambda_bc": 0.0,
+    }
+    fno_phys_cfg = {**fno_data_cfg, "lambda_f": 1e-2, "lambda_g": 1e-2, "lambda_s": 1e-2, "lambda_bc": 1e-2}
+    don_data_cfg = {
+        "branch_width": 16, "trunk_width": 16, "depth": 2, "latent_width": 8,
+        "activation": "gelu", "wall_modes_z": 6, "wall_modes_r": 4,
+        "wall_latent_channels": 8, "wall_n_layers": 2, "wall_padding": 2,
+        "wall_decoder_layers": 1, "wall_decoder_layer_size": 16,
+        "learning_rate": 1e-3, "weight_decay": 0.0, "batch_size": 2,
+        "lambda_f": 0.0, "lambda_g": 0.0, "lambda_s": 0.0, "lambda_bc": 0.0,
+    }
+    don_phys_cfg = {**don_data_cfg, "lambda_f": 1e-2, "lambda_g": 1e-2, "lambda_s": 1e-2, "lambda_bc": 1e-2}
+
+    ctx = RunContext(paths=RunPaths(tmp_path / "pfr_ctrl"), seed=0, dtype=torch.float32, device=torch.device("cpu"))
+    raw_cached = pfr_heat_common.raw_dataset(tmp_path, "test", preload=True)
+    raw_lazy = pfr_heat_common.raw_dataset(tmp_path, "test", preload=False)
+    try:
+        ds_cached = pfr_heat_common.CoupledPFRHeatDataset(raw_cached, pfr_norm, wall_norm, shape)
+        ds_lazy = pfr_heat_common.CoupledPFRHeatDataset(raw_lazy, pfr_norm, wall_norm, shape)
+        for mod, cfg_d, cfg_p in (
+            (pfr_heat_fno, fno_data_cfg, fno_phys_cfg),
+            (pfr_heat_deeponet_fno, don_data_cfg, don_phys_cfg),
+        ):
+            tr_d = mod.make_trainer(cfg_d, ctx, pfr_norm, wall_norm, shape, variant="data")
+            tr_p = mod.make_trainer(cfg_p, ctx, pfr_norm, wall_norm, shape, variant="physics")
+            tr_d.model = mod.model_from_config(cfg_d, pfr_norm, wall_norm, ctx.device)
+            tr_p.model = mod.model_from_config(cfg_p, pfr_norm, wall_norm, ctx.device)
+            # Identical weights confirm zero architectural or forward-path difference between variants
+            tr_p.model.load_state_dict(tr_d.model.state_dict())
+            tr_d.evaluate_losses = lambda *_a: {"data_loss": 0.0}
+            tr_p.evaluate_losses = lambda *_a: {"data_loss": 0.0}
+            out_d = mod.evaluate_run(tr_d, ds_cached, ctx, pfr_norm, wall_norm, cases=2, batch_size=2)
+            out_p = mod.evaluate_run(tr_p, ds_lazy, ctx, pfr_norm, wall_norm, cases=2, batch_size=2)
+            assert out_d.metadata["inference_scope"] == "model_forward"
+            assert out_p.metadata["inference_scope"] == "model_forward"
+            assert out_d.metrics["relative_l2"] == pytest.approx(out_p.metrics["relative_l2"], rel=1e-6)
+            assert out_p.inference_seconds < out_p.metadata["evaluation_seconds"]
+    finally:
+        raw_cached.close()
+        raw_lazy.close()
+
+
 def test_q2d_cost_model_includes_preprocessing_seconds(tmp_path: Path) -> None:
     sim = CMRSim()
     gen = SimulationDatasetGenerator(sim, tmp_path, seed=0)
@@ -268,7 +459,8 @@ def test_q2d_cost_model_includes_preprocessing_seconds(tmp_path: Path) -> None:
                 "n_r": 5,
                 "mesh_points": 50,
                 "case_index": 0,
-                "solver_wall_time_s": 20.0,
+                "case_wall_time_s": 20.0,
+                "solver_wall_time_s": float("nan"),
                 "fno_wall_time_s": 0.1,
                 "normalized_relative_l2": 0.01,
             }
@@ -285,8 +477,48 @@ def test_q2d_cost_model_includes_preprocessing_seconds(tmp_path: Path) -> None:
     # data_generation_seconds = 30.0 + prep 10.0 + tune 50.0 + train 20.0 = 110.0
     assert costs["preprocessing_seconds"] == pytest.approx(10.0)
     assert costs["offline_seconds"] == pytest.approx(110.0)
+    assert costs["definitions"]["reference_timing_scope"] == "end_to_end_wrapper"
+    assert "t_ref_reconciliation" in costs["definitions"]
+    assert costs["mean_case_wall_time_s"] == pytest.approx(10.0)
+    assert costs["median_case_wall_time_s"] == pytest.approx(10.0)
+    assert costs["solver_data_generation_seconds"] is None
+    assert costs["solver_only_offline_seconds"] is None
+    assert costs["resolutions"][0]["numerical_case_seconds"] == pytest.approx(20.0)
+    assert costs["resolutions"][0]["solver_only_numerical_seconds"] is None
+    assert costs["resolutions"][0]["solver_only_break_even_evaluations"] is None
     assert costs["resolutions"][0]["break_even_evaluations"] == pytest.approx(110.0 / (20.0 - 0.1))
     assert "T_prep" in costs["definitions"]["fno_total"]
+
+    # When solver_wall_time IS recorded on every train/valid and benchmark record,
+    # parallel solver-only break-even metrics are emitted on a consistent solver-only boundary.
+    solver_dir = tmp_path / "solver_timed"
+    gen_s = SimulationDatasetGenerator(sim, solver_dir, seed=0)
+    for split, pairs in (("train", ((10.0, 7.0), (12.0, 8.0))), ("valid", ((8.0, 5.0),))):
+        recs = []
+        for wt, swt in pairs:
+            from copy import deepcopy
+
+            rec = deepcopy(base_rec)
+            rec.metadata["wall_time"] = wt
+            rec.metadata["solver_wall_time"] = swt
+            recs.append(rec)
+        gen_s.save_split(split, recs, overwrite=True)
+    frame_solver = frame.copy()
+    frame_solver["solver_wall_time_s"] = 15.0
+    costs_solver = build_cost_model(
+        frame_solver,
+        (10, 5),
+        ray_tuning_seconds=50.0,
+        final_training_seconds=20.0,
+        preprocessing_seconds=10.0,
+        data_dir=solver_dir,
+    )
+    assert costs_solver["solver_data_generation_seconds"] == pytest.approx(20.0)
+    assert costs_solver["solver_only_offline_seconds"] == pytest.approx(100.0)
+    assert costs_solver["resolutions"][0]["solver_only_numerical_seconds"] == pytest.approx(15.0)
+    assert costs_solver["resolutions"][0]["solver_only_break_even_evaluations"] == pytest.approx(
+        100.0 / (15.0 - 0.1)
+    )
 
 
 def test_simulators_record_harmonized_solver_and_case_wall_times(
@@ -388,6 +620,38 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
         )
     )
     assert 0.0 <= rec_heat.metadata["solver_wall_time"] <= rec_heat.metadata["wall_time"]
+
+    # CSTR non-isothermal simulator
+    cstr_sim = CSTRSim()
+    rec_cstr = cstr_sim.run_case(
+        cstr_sim.make_case(
+            {
+                "phi": 1.0,
+                "reactive_fraction": 0.05,
+                "T0": 925.0,
+                "P0": 101325.0,
+                "reactor_volume": 1.0e-3,
+                "residence_time": 1.0,
+                "pressure_controller_K": 1.0e-6,
+                "solve_energy": True,
+                "ambient_temperature": 300.0,
+                "wall_area": 1.0e-2,
+                "heat_transfer_coefficient": 10.0,
+                "t_final": 0.1,
+                "dt": 0.05,
+                "adaptive": False,
+            }
+        )
+    )
+    assert 0.0 <= rec_cstr.metadata["solver_wall_time"] <= rec_cstr.metadata["wall_time"]
+    assert rec_cstr.metadata["wall_time_scope"] == "end_to_end_case"
+    assert rec_cstr.metadata["solver_wall_time_scope"] == "solver_integration"
+
+    # Q2D non-subprocess tutorial reference fallback emits harmonized scope metadata
+    q2d_ref = CMRSim().run_case(CMRSim().make_case({}))
+    assert q2d_ref.metadata["wall_time_scope"] == "tutorial_reference"
+    assert q2d_ref.metadata["solver_wall_time"] is None
+    assert q2d_ref.metadata["solver_wall_time_scope"] == "unavailable"
 
     # Q2D wrapper with mocked subprocess
     import subprocess

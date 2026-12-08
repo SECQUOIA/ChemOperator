@@ -165,7 +165,11 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
                     "T0_K": t0,
                     "SCCM": sccm,
                     "normalized_relative_l2": float(global_l2.cpu()[0]),
-                    "solver_wall_time_s": float(metadata.get("solver_wall_time", metadata["wall_time"])),
+                    "solver_wall_time_s": (
+                        float(metadata["solver_wall_time"])
+                        if metadata.get("solver_wall_time") is not None
+                        else float("nan")
+                    ),
                     "case_wall_time_s": float(metadata["wall_time"]),
                     "fno_wall_time_s": inference_latency(
                         model,
@@ -191,18 +195,29 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
     )
 
 
-def dataset_generation_costs(data_dir) -> dict[str, float | int]:
-    """Return numerical-simulation costs for training and validation data."""
-    result: dict[str, float | int] = {}
-    total_seconds = 0.0
-    total_cases = 0
+def dataset_generation_costs(data_dir) -> dict[str, Any]:
+    """Return end-to-end and optional solver-only simulation costs for train+valid."""
+    result: dict[str, Any] = {}
+    all_case_times: list[float] = []
+    all_solver_times: list[float] = []
+    has_all_solver_times = True
     for split in ("train", "valid"):
         dataset = raw_dataset(data_dir / f"{PROBLEM_ID}_{split}.h5")
         try:
-            wall_times = [
-                float(dataset[index]["metadata"]["wall_time"])
-                for index in range(len(dataset))
-            ]
+            wall_times: list[float] = []
+            solver_times: list[float] = []
+            for index in range(len(dataset)):
+                meta = dataset[index]["metadata"]
+                wall_times.append(float(meta["wall_time"]))
+                raw_solver = meta.get("solver_wall_time")
+                if raw_solver is None:
+                    has_all_solver_times = False
+                else:
+                    sval = float(raw_solver)
+                    if not math.isfinite(sval) or sval < 0.0:
+                        has_all_solver_times = False
+                    else:
+                        solver_times.append(sval)
         finally:
             dataset.close()
         if not wall_times or any(
@@ -214,42 +229,59 @@ def dataset_generation_costs(data_dir) -> dict[str, float | int]:
         split_seconds = sum(wall_times)
         result[f"{split}_data_generation_seconds"] = split_seconds
         result[f"{split}_data_cases"] = len(wall_times)
-        total_seconds += split_seconds
-        total_cases += len(wall_times)
+        all_case_times.extend(wall_times)
+        if has_all_solver_times:
+            all_solver_times.extend(solver_times)
+    total_seconds = float(sum(all_case_times))
+    total_cases = len(all_case_times)
     result["data_generation_seconds"] = total_seconds
     result["data_generation_cases"] = total_cases
+    result["mean_case_wall_time_s"] = total_seconds / total_cases
+    result["median_case_wall_time_s"] = float(np.median(all_case_times))
+    if has_all_solver_times and len(all_solver_times) == total_cases:
+        solver_total = float(sum(all_solver_times))
+        result["solver_data_generation_seconds"] = solver_total
+        result["mean_solver_wall_time_s"] = solver_total / total_cases
+    else:
+        result["solver_data_generation_seconds"] = None
+        result["mean_solver_wall_time_s"] = None
     return result
 
 
 def _resolution_cost_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
     """Aggregate benchmark costs for each exact axial-radial resolution."""
-    summary = (
-        frame.groupby(["n_z", "n_r"], as_index=False, sort=True)
-        .agg(
-            mesh_points=("mesh_points", "first"),
-            benchmark_cases=("case_index", "size"),
-            numerical_solver_seconds=("solver_wall_time_s", "mean"),
-            fno_evaluation_seconds=("fno_wall_time_s", "mean"),
-            normalized_relative_l2=("normalized_relative_l2", "mean"),
+    if "case_wall_time_s" not in frame.columns:
+        raise ValueError(
+            "Mesh benchmark frame must include 'case_wall_time_s' for consistent "
+            "end-to-end cost-model comparisons."
         )
-        .sort_values(["mesh_points", "n_z", "n_r"], ignore_index=True)
-    )
     records: list[dict[str, Any]] = []
-    for row in summary.itertuples(index=False):
+    for (n_z, n_r), group in frame.groupby(["n_z", "n_r"], sort=True):
+        case_mean = float(group["case_wall_time_s"].mean())
+        solver_only_mean: float | None = None
+        if "solver_wall_time_s" in group.columns:
+            solver_vals = group["solver_wall_time_s"].to_numpy(dtype=float)
+            if solver_vals.size > 0 and np.all(np.isfinite(solver_vals)):
+                solver_only_mean = float(np.mean(solver_vals))
         records.append(
             {
-                "n_z": int(row.n_z),
-                "n_r": int(row.n_r),
-                "mesh_points": int(row.mesh_points),
-                "benchmark_cases": int(row.benchmark_cases),
-                "numerical_solver_seconds": float(
-                    row.numerical_solver_seconds
+                "n_z": int(n_z),
+                "n_r": int(n_r),
+                "mesh_points": int(group["mesh_points"].iloc[0]),
+                "benchmark_cases": int(len(group)),
+                "numerical_case_seconds": case_mean,
+                "numerical_solver_seconds": case_mean,
+                "solver_only_numerical_seconds": solver_only_mean,
+                "fno_evaluation_seconds": float(group["fno_wall_time_s"].mean()),
+                "normalized_relative_l2": float(
+                    group["normalized_relative_l2"].mean()
                 ),
-                "fno_evaluation_seconds": float(row.fno_evaluation_seconds),
-                "normalized_relative_l2": float(row.normalized_relative_l2),
             }
         )
-    return records
+    return sorted(
+        records,
+        key=lambda record: (record["mesh_points"], record["n_z"], record["n_r"]),
+    )
 
 
 def _representative_resolutions(
@@ -313,22 +345,46 @@ def build_cost_model(
         + ray_tuning_seconds
         + final_training_seconds
     )
+    solver_data_seconds = data_costs.get("solver_data_generation_seconds")
+    solver_only_offline_seconds = (
+        float(solver_data_seconds)
+        + float(preprocessing_seconds)
+        + ray_tuning_seconds
+        + final_training_seconds
+        if solver_data_seconds is not None
+        else None
+    )
     records = _resolution_cost_records(frame)
     for record in records:
         difference = (
-            record["numerical_solver_seconds"]
+            record["numerical_case_seconds"]
             - record["fno_evaluation_seconds"]
         )
         record["break_even_evaluations"] = (
             offline_seconds / difference if difference > 0.0 else None
         )
         record["asymptotic_speedup"] = (
-            record["numerical_solver_seconds"]
+            record["numerical_case_seconds"]
             / record["fno_evaluation_seconds"]
         )
+        solver_only_num = record["solver_only_numerical_seconds"]
+        if solver_only_offline_seconds is not None and solver_only_num is not None:
+            solver_diff = solver_only_num - record["fno_evaluation_seconds"]
+            record["solver_only_break_even_evaluations"] = (
+                solver_only_offline_seconds / solver_diff
+                if solver_diff > 0.0
+                else None
+            )
+            record["solver_only_asymptotic_speedup"] = (
+                solver_only_num / record["fno_evaluation_seconds"]
+            )
+        else:
+            record["solver_only_break_even_evaluations"] = None
+            record["solver_only_asymptotic_speedup"] = None
     representatives = _representative_resolutions(records, training_shape)
     return {
         "definitions": {
+            "reference_timing_scope": "end_to_end_wrapper",
             "fno_total": (
                 "T_data + T_prep + T_tune + T_final_train + "
                 "N * t_FNO(resolution)"
@@ -340,7 +396,18 @@ def build_cost_model(
             "speedup": "T_num(N, resolution) / T_FNO(N, resolution)",
             "data_generation_source": (
                 "sum of per-case end-to-end wall_time metadata for the complete "
-                "training and validation datasets"
+                "training and validation datasets (matching numerical_case_seconds)"
+            ),
+            "solver_only_scope": (
+                "optional parallel comparison using solver_wall_time (subprocess-only "
+                "duration) when present on all train/valid and benchmark records; "
+                "unavailable legacy records remain null rather than falling back to wall_time"
+            ),
+            "t_ref_reconciliation": (
+                "T_data / N_retained averages end-to-end case wall_time across retained "
+                "training+validation cases (including wrapper I/O, parsing, and any "
+                "attempted-vs-retained skew), whereas split-specific or median/solver-only "
+                "T_ref summaries can be lower on skewed case runtimes."
             ),
             "preprocessing_scope": (
                 "elapsed wall time for training-only normalizer fitting and "
@@ -351,7 +418,8 @@ def build_cost_model(
                 "pruned or unsuccessful trials"
             ),
             "resolution_aggregation": (
-                "mean per-case wall time for each exact (n_z, n_r) mesh"
+                "mean per-case end-to-end wall_time (numerical_case_seconds, aliased as "
+                "numerical_solver_seconds for plotting compatibility) for each exact (n_z, n_r) mesh"
             ),
             "fno_evaluation_includes": [
                 "input normalization",
@@ -366,6 +434,7 @@ def build_cost_model(
         "ray_tuning_seconds": float(ray_tuning_seconds),
         "final_training_seconds": float(final_training_seconds),
         "offline_seconds": float(offline_seconds),
+        "solver_only_offline_seconds": solver_only_offline_seconds,
         "amortized_evaluation_counts": list(AMORTIZED_EVALUATION_COUNTS),
         "representative_resolutions": [
             {
