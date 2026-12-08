@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -21,21 +21,60 @@ from chem_operator.experiments import (
     TrainingOutcome,
     hardware_metadata,
 )
+from chem_operator._experiments import build_tuning_config, device as device_module
 from chem_operator._experiments.workflow import (
     add_run_arguments,
     add_workflow_arguments,
     run_context_from_namespace,
+    tuning_resources,
     tuning_resources_provenance,
 )
 
 
-def test_hardware_metadata_includes_system_ram() -> None:
+def test_hardware_metadata_includes_system_ram_and_cpu_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     meta = hardware_metadata("cpu")
     assert isinstance(meta["total_ram_bytes"], int)
     assert meta["total_ram_bytes"] > 0
     assert isinstance(meta["available_ram_bytes"], int)
     assert 0 <= meta["available_ram_bytes"] <= meta["total_ram_bytes"]
     assert meta["logical_cpu_count"] is None or meta["logical_cpu_count"] > 0
+    assert isinstance(meta["cpu_model"], str) and len(meta["cpu_model"]) > 0
+    assert meta["processor"] == meta["cpu_model"]
+
+    # Architecture-only or empty platform.processor() on Linux falls back to /proc/cpuinfo
+    fake_cpuinfo = tmp_path / "cpuinfo"
+    fake_cpuinfo.write_text(
+        "processor\t: 0\nmodel name\t: AMD EPYC 7763 64-Core Processor\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(platform, "processor", lambda: "x86_64")
+    orig_path = device_module.Path
+
+    def _patched_path(p: str | Path) -> Path:
+        return fake_cpuinfo if str(p) == "/proc/cpuinfo" else orig_path(p)
+
+    monkeypatch.setattr(device_module, "Path", _patched_path)
+    meta_linux = hardware_metadata("cpu")
+    assert meta_linux["cpu_model"] == "AMD EPYC 7763 64-Core Processor"
+    assert meta_linux["processor"] == "AMD EPYC 7763 64-Core Processor"
+    assert meta_linux["device_name"] == "AMD EPYC 7763 64-Core Processor"
+
+    # Empty processor + missing cpuinfo + empty machine falls back explicitly to "unavailable"
+    missing_cpuinfo = tmp_path / "no_cpuinfo"
+    monkeypatch.setattr(platform, "processor", lambda: "")
+    monkeypatch.setattr(platform, "machine", lambda: "")
+    monkeypatch.setattr(
+        device_module,
+        "Path",
+        lambda p: missing_cpuinfo if str(p) == "/proc/cpuinfo" else orig_path(p),
+    )
+    meta_unavailable = hardware_metadata("cpu")
+    assert meta_unavailable["cpu_model"] == "unavailable"
+    assert meta_unavailable["device_name"] == "CPU"
 
 
 def test_workflow_provenance_records_ram_time_budget_and_seeds(tmp_path: Path) -> None:
@@ -70,6 +109,15 @@ def test_workflow_provenance_records_ram_time_budget_and_seeds(tmp_path: Path) -
         "gpus_per_trial": 0,
         "concurrent_trials": 2,
     }
+    tuning_cfg = build_tuning_config(
+        metric="best_valid_relative_l2",
+        samples=4,
+        epochs=5,
+        seed=7,
+        device=torch.device("cpu"),
+        **tuning_resources(args),
+    )
+    assert tuning_cfg.time_budget_s == pytest.approx(120.5)
 
     ctx = run_context_from_namespace(
         args, problem="toy", model="fno", seed=42
@@ -80,9 +128,11 @@ def test_workflow_provenance_records_ram_time_budget_and_seeds(tmp_path: Path) -
     assert ctx.provenance["data_loading"]["data_cache"] == "off"
     assert ctx.provenance["data_loading"]["cache_data"] is False
     assert ctx.provenance["tuning_resources"]["concurrent_trials"] == 2
+    hw = hardware_metadata(ctx.device)
+    assert hw["total_ram_bytes"] > 0
 
 
-def test_runner_records_executed_epochs_for_flat_and_multiseed_runs(
+def test_runner_records_executed_epochs_and_refreshes_resumed_provenance(
     tmp_path: Path,
 ) -> None:
     spec = ExperimentSpec(
@@ -100,24 +150,35 @@ def test_runner_records_executed_epochs_for_flat_and_multiseed_runs(
     )
 
     class _StubTrainer:
-        def __init__(self, n_epochs: int) -> None:
+        def __init__(
+            self,
+            n_epochs: int,
+            *,
+            explicit_executed: int | None = None,
+            sparse_step: int = 1,
+        ) -> None:
             self.n_epochs = n_epochs
+            self.explicit_executed = explicit_executed
+            self.sparse_step = sparse_step
 
         def fit(self, train: Any, valid: Any, context: RunContext) -> TrainingOutcome:
             del train, valid
             ckpt = context.paths.checkpoint(".pt")
             ckpt.parent.mkdir(parents=True, exist_ok=True)
             torch.save({"w": torch.tensor(1.0)}, ckpt)
+            epochs = list(range(self.sparse_step, self.n_epochs + 1, self.sparse_step))
             history = tuple(
-                MetricEvent(ep, "val", "relative_l2", 0.5 / ep)
-                for ep in range(1, self.n_epochs + 1)
+                MetricEvent(ep, "val", "relative_l2", 0.5 / ep) for ep in epochs
             )
+            meta: dict[str, Any] = {"n_params": 12}
+            if self.explicit_executed is not None:
+                meta["executed_epochs"] = self.explicit_executed
             return TrainingOutcome(
                 history=history,
-                best_epoch=self.n_epochs,
+                best_epoch=epochs[-1],
                 timings={"final_training_seconds": 0.5},
                 checkpoint=ckpt,
-                metadata={"n_params": 12},
+                metadata=meta,
             )
 
         def predict(self, data: Any, context: RunContext) -> torch.Tensor:
@@ -164,12 +225,39 @@ def test_runner_records_executed_epochs_for_flat_and_multiseed_runs(
     assert flat_manifest["provenance"]["executed_epochs"] == 3
     assert flat_manifest["hardware"]["total_ram_bytes"] > 0
 
-    # 2. Multi-seed run with distinct early-stopping counts per seed
-    ms_ctx = RunContext.create(
-        tmp_path, problem="toy", model="fno", run_id="multiseed", seed=1, device="cpu"
+    # 2. Explicit trainer-provided executed_epochs overrides sparse history length
+    sparse_ctx = RunContext.create(
+        tmp_path, problem="toy", model="fno", run_id="sparse", seed=5, device="cpu"
     )
-    ms_runner = ExperimentRunner(ms_ctx, spec)
-    epochs_map = {10: 4, 20: 6}
+    ExperimentRunner(sparse_ctx, spec).run(
+        _StubTrainer(n_epochs=20, explicit_executed=20, sparse_step=5),
+        None,
+        None,
+        None,
+        config={"epochs": 20},
+        evaluator=_eval,
+    )
+    sparse_manifest = json.loads(sparse_ctx.paths.manifest.read_text(encoding="utf-8"))
+    assert sparse_manifest["training_metadata"]["executed_epochs"] == 20
+    assert sparse_manifest["provenance"]["executed_epochs"] == 20
+
+    # 3. Two-stage tune-then-train followed by multi-seed extension updates provenance
+    stage1_ctx = RunContext.create(
+        tmp_path,
+        problem="toy",
+        model="fno",
+        run_id="two_stage",
+        seed=1,
+        device="cpu",
+        provenance={
+            "requested_seeds": [1],
+            "data_loading": {"data_cache": "off", "cache_data": False, "num_workers": 0},
+        },
+    )
+    stage1_runner = ExperimentRunner(stage1_ctx, spec)
+    stage1_runner.start()
+
+    epochs_map = {10: 4, 20: 6, 30: 5}
 
     def _train_one(child_runner: ExperimentRunner, child_ctx: RunContext, cfg: dict[str, Any]):
         return child_runner.run(
@@ -181,7 +269,44 @@ def test_runner_records_executed_epochs_for_flat_and_multiseed_runs(
             evaluator=_eval,
         )
 
-    ms_runner.run_seeds((10, 20), _train_one, config={"epochs": 10})
-    parent_manifest = json.loads(ms_ctx.paths.manifest.read_text(encoding="utf-8"))
-    assert parent_manifest["seeds"] == [10, 20]
-    assert parent_manifest["provenance"]["executed_epochs_by_seed"] == {"10": 4, "20": 6}
+    stage2_ctx = RunContext.create(
+        tmp_path,
+        problem="toy",
+        model="fno",
+        run_id="two_stage",
+        seed=1,
+        device="cpu",
+        provenance={
+            "requested_seeds": [10, 20],
+            "data_loading": {"data_cache": "on", "cache_data": True, "num_workers": 2},
+        },
+    )
+    ExperimentRunner(stage2_ctx, spec).run_seeds(
+        (10, 20), _train_one, config={"epochs": 10}
+    )
+    # Extend with seed 30
+    stage3_ctx = RunContext.create(
+        tmp_path,
+        problem="toy",
+        model="fno",
+        run_id="two_stage",
+        seed=1,
+        device="cpu",
+        provenance={
+            "requested_seeds": [30],
+            "data_loading": {"data_cache": "on", "cache_data": True, "num_workers": 2},
+        },
+    )
+    ExperimentRunner(stage3_ctx, spec).run_seeds(
+        (30,), _train_one, config={"epochs": 10}
+    )
+    parent_manifest = json.loads(stage3_ctx.paths.manifest.read_text(encoding="utf-8"))
+    assert parent_manifest["seeds"] == [10, 20, 30]
+    assert parent_manifest["provenance"]["executed_epochs_by_seed"] == {
+        "10": 4,
+        "20": 6,
+        "30": 5,
+    }
+    assert parent_manifest["provenance"]["requested_seeds"] == [1, 10, 20, 30]
+    assert parent_manifest["provenance"]["data_loading"]["cache_data"] is True
+    assert parent_manifest["provenance"]["tuning_data_loading"]["cache_data"] is False

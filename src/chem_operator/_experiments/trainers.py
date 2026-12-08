@@ -204,6 +204,7 @@ class DeepONetTrainer:
         }
 
         history = History()
+        executed_epochs = 0
         term = self.loss_term
         # train_deeponet_lazy's generic names, renamed for the report.
         report_names = {
@@ -215,10 +216,12 @@ class DeepONetTrainer:
         best_normalized = float("inf")
 
         def record(metrics: Mapping[str, float | int]) -> None:
-            nonlocal best_normalized
+            nonlocal best_normalized, executed_epochs
             if metrics["is_best"]:
                 best_normalized = float(metrics["valid_relative_l2"])
             epoch = int(metrics["epoch"])
+            if epoch > executed_epochs:
+                executed_epochs = epoch
             history.record(epoch, "train", "objective", float(metrics["train_loss"]))
             history.record(epoch, "val", "objective", float(metrics["valid_loss"]))
             history.record(
@@ -282,6 +285,7 @@ class DeepONetTrainer:
                 "config": asdict(self.config),
                 "checkpoint_metric": self.checkpoint_metric,
                 "checkpoint_reload_verified": True,
+                "executed_epochs": executed_epochs,
             },
             metrics={
                 f"validation_{term}": legacy_history.best_valid_loss,
@@ -696,8 +700,10 @@ class OperatorTrainer:
         best_validation: dict[str, float] = {}
         best_state: dict[str, torch.Tensor] | None = None
         stale_epochs = 0
+        executed_epochs = 0
         started = time.perf_counter()
         for epoch in range(1, epochs + 1):
+            executed_epochs = epoch
             train_metrics = self._epoch(
                 train_loader,
                 device=device,
@@ -780,6 +786,7 @@ class OperatorTrainer:
                 "loss_terms": [term.name for term in self.loss_terms],
                 "checkpoint_metric": self.checkpoint_metric,
                 "checkpoint_reload_verified": True,
+                "executed_epochs": executed_epochs,
             },
             metrics={f"validation_{self.checkpoint_metric}": best_metric},
         )

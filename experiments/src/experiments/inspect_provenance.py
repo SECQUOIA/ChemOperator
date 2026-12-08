@@ -6,7 +6,8 @@ directories (`manifest.json`), including:
 
 - Split-level case counts, rejection counts, and coordinate/field ranges.
 - Per-species variation statistics (min, max, mean, std, range, active/inactive
-  species counts) for validating low-rank POD behavior on large mechanisms.
+  species counts) computed via Chan's parallel online variance update for
+  numerical stability on high-offset physical fields and large mechanisms.
 - Exact test-case parameters and initial states for plotted cases (e.g. ``case_00``).
 - Run-manifest provenance summaries (git commit, hardware CPU/GPU/RAM, Ray tuning
   resources, data-cache resolution, seeds, and executed epochs).
@@ -25,9 +26,19 @@ import h5py
 import numpy as np
 
 
+def _decode_text(value: Any) -> str:
+    if isinstance(value, (bytes, np.bytes_)):
+        return bytes(value).decode("utf-8", errors="replace")
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        return _decode_text(value.item())
+    return str(value)
+
+
 def _json_safe(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
+    if isinstance(value, (bytes, np.bytes_)):
+        return bytes(value).decode("utf-8", errors="replace")
     if isinstance(value, (np.floating, float)):
         val = float(value)
         return val if math.isfinite(val) else None
@@ -36,6 +47,8 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, (np.bool_, bool)):
         return bool(value)
     if isinstance(value, np.ndarray):
+        if value.ndim == 0:
+            return _json_safe(value.item())
         return [_json_safe(item) for item in value.tolist()]
     if isinstance(value, Mapping):
         return {str(k): _json_safe(v) for k, v in value.items()}
@@ -60,8 +73,8 @@ def _read_metadata(case_group: h5py.Group) -> dict[str, Any]:
     raw = case_group.attrs.get("metadata")
     if raw is None:
         return {}
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8")
+    if isinstance(raw, (bytes, np.bytes_)):
+        raw = bytes(raw).decode("utf-8", errors="replace")
     if isinstance(raw, str):
         parsed = json.loads(raw)
         return parsed if isinstance(parsed, dict) else {}
@@ -71,21 +84,12 @@ def _read_metadata(case_group: h5py.Group) -> dict[str, Any]:
 def _read_group_tree(group: h5py.Group) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for attr_key, attr_val in group.attrs.items():
-        if isinstance(attr_val, bytes):
-            result[str(attr_key)] = attr_val.decode("utf-8")
-        else:
-            result[str(attr_key)] = _json_safe(attr_val)
+        result[str(attr_key)] = _json_safe(attr_val)
     for key, item in group.items():
         if isinstance(item, h5py.Group):
             result[key] = _read_group_tree(item)
         else:
-            arr = item[()]
-            if isinstance(arr, bytes):
-                result[key] = arr.decode("utf-8")
-            elif isinstance(arr, np.ndarray) and arr.ndim == 0:
-                result[key] = _json_safe(arr.item())
-            else:
-                result[key] = _json_safe(arr)
+            result[key] = _json_safe(item[()])
     return result
 
 
@@ -116,6 +120,63 @@ def _species_labels_for_field(
     return None
 
 
+def _chan_merge_scalar(
+    count_a: int,
+    mean_a: float,
+    m2_a: float,
+    values: np.ndarray,
+) -> tuple[int, float, float]:
+    """Merge 1D finite float64 batch into running (count, mean, m2) via Chan's algorithm."""
+    count_b = int(values.size)
+    if count_b == 0:
+        return count_a, mean_a, m2_a
+    mean_b = float(np.mean(values))
+    diff_b = values - mean_b
+    m2_b = float(np.sum(diff_b * diff_b))
+    if count_a == 0:
+        return count_b, mean_b, m2_b
+    total = count_a + count_b
+    delta = mean_b - mean_a
+    mean = mean_a + delta * (count_b / total)
+    m2 = m2_a + m2_b + (delta * delta) * (count_a * count_b / total)
+    return total, mean, m2
+
+
+def _chan_merge_vector(
+    count_a: np.ndarray,
+    mean_a: np.ndarray,
+    m2_a: np.ndarray,
+    flat: np.ndarray,
+    finite: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Merge 2D [N, C] finite values per channel via Chan's parallel online update."""
+    count_b = np.sum(finite, axis=0).astype(np.int64)
+    has_b = count_b > 0
+    if not np.any(has_b):
+        return count_a, mean_a, m2_a
+    safe_sum = np.sum(np.where(finite, flat, 0.0), axis=0)
+    mean_b = np.divide(safe_sum, count_b, out=np.zeros_like(mean_a), where=has_b)
+    centered = np.where(finite, flat - mean_b[None, :], 0.0)
+    m2_b = np.sum(centered * centered, axis=0)
+
+    total = count_a + count_b
+    both = (count_a > 0) & has_b
+    only_b = (count_a == 0) & has_b
+
+    delta = mean_b - mean_a
+    new_mean = mean_a.copy()
+    new_m2 = m2_a.copy()
+
+    new_mean[only_b] = mean_b[only_b]
+    new_m2[only_b] = m2_b[only_b]
+
+    if np.any(both):
+        factor = (count_a[both] * count_b[both]) / total[both]
+        new_mean[both] = mean_a[both] + delta[both] * (count_b[both] / total[both])
+        new_m2[both] = m2_a[both] + m2_b[both] + (delta[both] * delta[both]) * factor
+    return total, new_mean, new_m2
+
+
 def summarize_hdf5_split(
     path: str | Path,
     *,
@@ -128,6 +189,8 @@ def summarize_hdf5_split(
         raise ValueError("activity_threshold must be finite and non-negative.")
     if top_k < 1:
         raise ValueError("top_k must be positive.")
+    if max_cases is not None and max_cases < 1:
+        raise ValueError("max_cases must be positive when provided.")
     split_path = Path(path)
     if not split_path.is_file():
         raise FileNotFoundError(split_path)
@@ -149,7 +212,7 @@ def summarize_hdf5_split(
             if not first_units and isinstance(meta.get("units"), Mapping):
                 first_units = {str(k): str(v) for k, v in meta["units"].items()}
             if mechanism is None and meta.get("mechanism") is not None:
-                mechanism = str(meta["mechanism"])
+                mechanism = _decode_text(meta["mechanism"])
 
             if "fields" not in case:
                 continue
@@ -163,16 +226,16 @@ def summarize_hdf5_split(
                     field_name,
                     {
                         "count": 0,
-                        "sum": 0.0,
-                        "sum_sq": 0.0,
+                        "mean": 0.0,
+                        "m2": 0.0,
                         "min": float("inf"),
                         "max": float("-inf"),
                         "sample_shape": list(arr.shape),
                     },
                 )
-                entry["count"] += int(valid.size)
-                entry["sum"] += float(np.sum(valid))
-                entry["sum_sq"] += float(np.sum(valid * valid))
+                entry["count"], entry["mean"], entry["m2"] = _chan_merge_scalar(
+                    entry["count"], entry["mean"], entry["m2"], valid
+                )
                 entry["min"] = min(entry["min"], float(np.min(valid)))
                 entry["max"] = max(entry["max"], float(np.max(valid)))
 
@@ -184,31 +247,41 @@ def summarize_hdf5_split(
                         sp_entry = species_stats.get(field_name)
                         if sp_entry is None:
                             sp_entry = {
-                                "labels": labels,
+                                "labels": list(labels),
                                 "count": np.zeros(n_channels, dtype=np.int64),
-                                "sum": np.zeros(n_channels, dtype=np.float64),
-                                "sum_sq": np.zeros(n_channels, dtype=np.float64),
+                                "mean": np.zeros(n_channels, dtype=np.float64),
+                                "m2": np.zeros(n_channels, dtype=np.float64),
                                 "min": np.full(n_channels, np.inf, dtype=np.float64),
                                 "max": np.full(n_channels, -np.inf, dtype=np.float64),
                             }
                             species_stats[field_name] = sp_entry
-                        if len(sp_entry["labels"]) == n_channels:
-                            finite = np.isfinite(flat)
-                            safe = np.where(finite, flat, 0.0)
-                            sp_entry["count"] += np.sum(finite, axis=0)
-                            sp_entry["sum"] += np.sum(safe, axis=0)
-                            sp_entry["sum_sq"] += np.sum(safe * safe, axis=0)
-                            with np.errstate(all="ignore"):
-                                batch_min = np.where(finite, flat, np.inf).min(axis=0)
-                                batch_max = np.where(finite, flat, -np.inf).max(axis=0)
-                            sp_entry["min"] = np.minimum(sp_entry["min"], batch_min)
-                            sp_entry["max"] = np.maximum(sp_entry["max"], batch_max)
+                        elif list(labels) != sp_entry["labels"]:
+                            raise ValueError(
+                                f"Inconsistent species labels for field {field_name!r} "
+                                f"in {case_key}: expected {sp_entry['labels']!r}, got {labels!r}."
+                            )
+                        finite = np.isfinite(flat)
+                        (
+                            sp_entry["count"],
+                            sp_entry["mean"],
+                            sp_entry["m2"],
+                        ) = _chan_merge_vector(
+                            sp_entry["count"],
+                            sp_entry["mean"],
+                            sp_entry["m2"],
+                            flat,
+                            finite,
+                        )
+                        with np.errstate(all="ignore"):
+                            batch_min = np.where(finite, flat, np.inf).min(axis=0)
+                            batch_max = np.where(finite, flat, -np.inf).max(axis=0)
+                        sp_entry["min"] = np.minimum(sp_entry["min"], batch_min)
+                        sp_entry["max"] = np.maximum(sp_entry["max"], batch_max)
 
         summarized_fields: dict[str, dict[str, Any]] = {}
         for name, entry in sorted(field_stats.items()):
             count = int(entry["count"])
-            mean = entry["sum"] / count
-            variance = max(0.0, entry["sum_sq"] / count - mean * mean)
+            variance = max(0.0, float(entry["m2"]) / count) if count > 0 else 0.0
             summarized_fields[name] = {
                 "count": count,
                 "sample_shape": entry["sample_shape"],
@@ -216,7 +289,7 @@ def summarize_hdf5_split(
                 "min": entry["min"],
                 "max": entry["max"],
                 "range": entry["max"] - entry["min"],
-                "mean": mean,
+                "mean": float(entry["mean"]),
                 "std": math.sqrt(variance),
             }
 
@@ -224,21 +297,15 @@ def summarize_hdf5_split(
         for field_name, entry in sorted(species_stats.items()):
             labels = entry["labels"]
             counts = entry["count"]
-            means = np.divide(
-                entry["sum"],
-                counts,
-                out=np.zeros_like(entry["sum"]),
-                where=counts > 0,
-            )
+            means = entry["mean"]
             variances = np.maximum(
                 0.0,
                 np.divide(
-                    entry["sum_sq"],
+                    entry["m2"],
                     counts,
-                    out=np.zeros_like(entry["sum_sq"]),
+                    out=np.zeros_like(entry["m2"]),
                     where=counts > 0,
-                )
-                - means * means,
+                ),
             )
             stds = np.sqrt(variances)
             mins = entry["min"]
@@ -246,7 +313,9 @@ def summarize_hdf5_split(
             ranges = np.where(counts > 0, maxs - mins, 0.0)
 
             active_variation_mask = (counts > 0) & (ranges > activity_threshold)
-            active_magnitude_mask = (counts > 0) & (np.maximum(np.abs(mins), np.abs(maxs)) > activity_threshold)
+            active_magnitude_mask = (counts > 0) & (
+                np.maximum(np.abs(mins), np.abs(maxs)) > activity_threshold
+            )
             order = np.argsort(-ranges)
             top_species = [
                 {
@@ -276,18 +345,16 @@ def summarize_hdf5_split(
 
         rejections_raw = attrs.get("rejections")
         n_rejected = attrs.get("n_rejected")
-        if n_rejected is None and isinstance(rejections_raw, (str, bytes)):
-            parsed_rej = json.loads(
-                rejections_raw.decode("utf-8") if isinstance(rejections_raw, bytes) else rejections_raw
-            )
+        if n_rejected is None and isinstance(rejections_raw, (str, bytes, np.bytes_)):
+            parsed_rej = json.loads(_decode_text(rejections_raw))
             n_rejected = len(parsed_rej) if isinstance(parsed_rej, list) else None
 
         return _json_safe(
             {
                 "path": str(split_path),
-                "schema": str(attrs.get("schema", "")),
-                "simulator": str(attrs.get("simulator", "")),
-                "split": str(attrs.get("split", "")),
+                "schema": _decode_text(attrs.get("schema", "")),
+                "simulator": _decode_text(attrs.get("simulator", "")),
+                "split": _decode_text(attrs.get("split", "")),
                 "mechanism": mechanism,
                 "total_cases": len(all_keys),
                 "inspected_cases": len(selected_keys),
@@ -300,9 +367,46 @@ def summarize_hdf5_split(
         )
 
 
+def _resolve_case_key(
+    case_id: int | str,
+    keys: Sequence[str],
+    cases_group: h5py.Group,
+    split_path: Path,
+) -> tuple[int, str]:
+    """Resolve an integer index or string HDF5 case identifier to ``(position, case_key)``."""
+    if isinstance(case_id, bool):
+        raise TypeError("case_id cannot be a boolean.")
+    if isinstance(case_id, (int, np.integer)):
+        idx = int(case_id)
+        if idx < 0 or idx >= len(keys):
+            raise IndexError(
+                f"case_id {idx} is out of range for {split_path} ({len(keys)} cases)."
+            )
+        return idx, keys[idx]
+    text = str(case_id).strip()
+    if text in cases_group:
+        return keys.index(text), text
+    if text.isdigit():
+        idx = int(text)
+        if idx < 0 or idx >= len(keys):
+            raise IndexError(
+                f"case_id {idx} is out of range for {split_path} ({len(keys)} cases)."
+            )
+        return idx, keys[idx]
+    if text.startswith("case_"):
+        suffix = text.split("_", 1)[1]
+        if suffix.isdigit():
+            idx = int(suffix)
+            if 0 <= idx < len(keys):
+                return idx, keys[idx]
+    raise KeyError(
+        f"case_id {case_id!r} was not found in {split_path} (available keys: {list(keys[:5])})."
+    )
+
+
 def extract_case_parameters(
     path: str | Path,
-    case_ids: Sequence[int] = (0,),
+    case_ids: Sequence[int | str] = (0,),
     *,
     nonzero_species_threshold: float = 1.0e-12,
 ) -> list[dict[str, Any]]:
@@ -318,12 +422,7 @@ def extract_case_parameters(
         cases_group = h5["cases"]
         keys = _sorted_case_keys(cases_group)
         for case_id in case_ids:
-            idx = int(case_id)
-            if idx < 0 or idx >= len(keys):
-                raise IndexError(
-                    f"case_id {idx} is out of range for {split_path} ({len(keys)} cases)."
-                )
-            case_key = keys[idx]
+            idx, case_key = _resolve_case_key(case_id, keys, cases_group, split_path)
             case = cases_group[case_key]
             meta = _read_metadata(case)
             constants = _read_group_tree(case["constants"]) if "constants" in case else {}
@@ -344,18 +443,23 @@ def extract_case_parameters(
                     arr = np.asarray(ds[()], dtype=np.float64)
                     if arr.size == 0:
                         continue
-                    if arr.ndim == 1:
+                    if arr.ndim == 0:
+                        initial_state[field_name] = float(arr.item())
+                    elif arr.ndim == 1:
                         initial_state[field_name] = float(arr[0])
-                    elif arr.ndim == 2:
-                        labels = _species_labels_for_field(field_name, int(arr.shape[-1]), meta)
+                    else:
+                        first_slice = arr[(0,) * (arr.ndim - 1)]
+                        labels = _species_labels_for_field(
+                            field_name, int(arr.shape[-1]), meta
+                        )
                         if labels is not None:
                             initial_state[field_name] = {
-                                labels[k]: float(arr[0, k])
+                                labels[k]: float(first_slice[k])
                                 for k in range(len(labels))
-                                if abs(float(arr[0, k])) > nonzero_species_threshold
+                                if abs(float(first_slice[k])) > nonzero_species_threshold
                             }
                         else:
-                            initial_state[field_name] = _json_safe(arr[0])
+                            initial_state[field_name] = _json_safe(first_slice)
 
             selected_meta = {
                 key: meta[key]
@@ -390,6 +494,8 @@ def summarize_run_provenance(
     *,
     test_split: str | Path | None = None,
     activity_threshold: float = 1.0e-6,
+    max_cases: int | None = None,
+    top_k: int = 10,
 ) -> dict[str, Any]:
     """Summarize manifest provenance for a run directory and optional test HDF5 split."""
     directory = Path(run_dir)
@@ -425,12 +531,22 @@ def summarize_run_provenance(
         split_path = Path(test_split)
         selected_ids = manifest.get("selected_test_case_ids") or [0]
         summary["test_split_summary"] = summarize_hdf5_split(
-            split_path, activity_threshold=activity_threshold
+            split_path,
+            max_cases=max_cases,
+            activity_threshold=activity_threshold,
+            top_k=top_k,
         )
         summary["selected_test_cases"] = extract_case_parameters(
-            split_path, case_ids=[int(cid) for cid in selected_ids]
+            split_path, case_ids=list(selected_ids)
         )
     return _json_safe(summary)
+
+
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError("value must be >= 1")
+    return value
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -438,10 +554,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--split", type=Path, default=None, help="HDF5 split file to summarize.")
     parser.add_argument(
         "--case-ids",
-        type=int,
+        type=str,
         nargs="+",
         default=None,
-        help="Case indices to extract exact parameters for (e.g. --case-ids 0 1).",
+        help="Case indices or HDF5 keys to extract parameters for (e.g. --case-ids 0 case_01).",
     )
     parser.add_argument(
         "--run-dir",
@@ -457,13 +573,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-cases",
-        type=int,
+        type=_positive_int,
         default=None,
-        help="Optional cap on cases inspected when summarizing an HDF5 split.",
+        help="Optional positive cap on cases inspected when summarizing an HDF5 split.",
     )
     parser.add_argument(
         "--top-k",
-        type=int,
+        type=_positive_int,
         default=10,
         help="Number of most active species to include per grouped species field.",
     )
@@ -481,6 +597,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     args = parser.parse_args(argv)
     if args.split is None and args.run_dir is None:
         parser.error("Provide at least one of --split or --run-dir.")
+    if args.case_ids is not None and args.split is None:
+        parser.error("--case-ids requires --split.")
 
     payload: dict[str, Any] = {}
     if args.run_dir is not None:
@@ -488,6 +606,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             args.run_dir,
             test_split=args.split,
             activity_threshold=args.activity_threshold,
+            max_cases=args.max_cases,
+            top_k=args.top_k,
         )
     if args.split is not None and args.run_dir is None:
         payload["split"] = summarize_hdf5_split(

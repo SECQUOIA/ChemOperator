@@ -281,11 +281,12 @@ uv run python -m experiments.inspect_provenance \
   --split datasets/pfr/pfr_chain_test.h5
 ```
 
-### Archival datasets and checkpoints
+### Archival datasets and checkpoints (external publication gate)
 
-Published benchmark HDF5 splits and trained checkpoints are archived externally
-(e.g., Zenodo or Hugging Face) with a pinned Git commit SHA and dataset SHA-256
-fingerprints matching `manifest.json["dataset_fingerprints"]`. Record the
-assigned DOI/archive URL alongside the pinned repository commit SHA in release
-notes and manuscript data-availability statements when freezing a benchmark
-release.
+When freezing a benchmark release, publish the frozen HDF5 splits and trained
+checkpoints to a persistent external repository (such as Zenodo or Hugging
+Face) together with the pinned Git commit SHA and the SHA-256 dataset
+fingerprints recorded in `manifest.json["dataset_fingerprints"]`. Archival
+publication and DOI pinning are tracked separately under Issue #52 once final
+benchmark runs complete; until that external archive is published, no archive
+DOI or URL is claimed in this repository.
