@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 from typing import Any
 
 import torch
@@ -48,12 +49,19 @@ def search_space(pod_components: int) -> dict[str, Any]:
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    train_cases = split_max_cases(args, "train")
-    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, train_cases)
-    pod = prepare_pod(args.data_dir, normalizer, geometry, coordinates, train_cases)
+    norm_started = time.perf_counter()
+    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, split_max_cases(args, "train"))
+    normalizer_seconds = time.perf_counter() - norm_started
+    pod_started = time.perf_counter()
+    pod = prepare_pod(args.data_dir, normalizer, geometry, coordinates, split_max_cases(args, "train"))
+    pod_seconds = time.perf_counter() - pod_started
     run_deeponet(
         args, MODEL_ID, search_space(pod.n_components), normalizer, geometry,
         coordinates, pod=pod,
+        prep_timings={
+            "normalizer_seconds": normalizer_seconds,
+            "pod_seconds": pod_seconds,
+        },
     )
 
 

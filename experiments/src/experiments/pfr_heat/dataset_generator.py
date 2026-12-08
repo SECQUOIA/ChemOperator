@@ -333,6 +333,7 @@ class PFRHeatSim(CaseSimulator):
         return rhs
 
     def run_case(self, case: CaseParameters) -> SimulationRecord:
+        case_tic = time.perf_counter()
         initial = case.initial_conditions
         boundary = case.boundary_conditions
         geometry = case.geometry
@@ -381,7 +382,7 @@ class PFRHeatSim(CaseSimulator):
                 )
             )
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
         solution = solve_bvp(
             self._rhs(case, n_wall, dr),
             boundary_residual,
@@ -393,7 +394,7 @@ class PFRHeatSim(CaseSimulator):
         if not solution.success:
             raise RuntimeError(f"Coupled PFR solve failed: {solution.message}")
         state = solution.sol(z)
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         flows = state[:3].T
         gas_t = state[3]
@@ -425,7 +426,10 @@ class PFRHeatSim(CaseSimulator):
                 | physical_parameters
             ),
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
+                "wall_time_scope": "end_to_end_case",
+                "solver_wall_time_scope": "solver_integration",
                 "equation": "three-species PFR with cylindrical wall conduction",
                 "solver": "scipy.solve_bvp with radial finite differences",
                 "species": self.species,

@@ -376,15 +376,16 @@ class PackedBed1DSim(CaseSimulator):
         self,
         case: CaseParameters,
     ) -> SimulationRecord:
+        case_tic = time.perf_counter()
         model = _PackedBedModel(
             case,
             mechanism_file_name=self.mechanism_file_name,
             surface_phase_name=self.surface_phase_name,
         )
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
         z, solution = model.solve()
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         rhou = solution[:, model.offset_rhou]
         P = solution[:, model.offset_p]
@@ -416,7 +417,10 @@ class PackedBed1DSim(CaseSimulator):
                 | case.mechanism_parameters
             ),
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
+                "wall_time_scope": "end_to_end_case",
+                "solver_wall_time_scope": "solver_integration",
                 "mechanism": self.mechanism_file_name,
                 "surface_phase": self.surface_phase_name,
                 "gas_species": model.gas.species_names,

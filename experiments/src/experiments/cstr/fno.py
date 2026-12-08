@@ -174,9 +174,18 @@ def evaluate(
         "reference": [],
         "prediction": [],
     }
+    eval_started = time.perf_counter()
+    if hasattr(trainer, "_last_predict_forward_seconds"):
+        trainer._last_predict_forward_seconds = None
     started = time.perf_counter()
     predicted = trainer.predict(data, context)
-    inference_seconds = time.perf_counter() - started
+    predict_seconds = time.perf_counter() - started
+    measured_forward = getattr(trainer, "_last_predict_forward_seconds", None)
+    inference_seconds = (
+        float(measured_forward)
+        if isinstance(measured_forward, (int, float))
+        else predict_seconds
+    )
     loader = DataLoader(data, batch_size=int(trainer.config["batch_size"]))
     offset = 0
     for batch in loader:
@@ -191,6 +200,7 @@ def evaluate(
             arrays["reference"].append(reference[index].numpy())
             arrays["prediction"].append(prediction[index].numpy())
         offset += count
+    evaluation_seconds = time.perf_counter() - eval_started
     return EvaluationOutcome(
         metrics=metrics.compute(),
         reconstructions={
@@ -198,12 +208,19 @@ def evaluate(
             "labels": np.asarray(data.labels),
         },
         inference_seconds=inference_seconds,
+        metadata={
+            "evaluation_seconds": evaluation_seconds,
+            "predict_wall_seconds": predict_seconds,
+            "inference_scope": "model_forward",
+        },
     )
 
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
+    norm_started = time.perf_counter()
     normalizer = prepare_normalizer(args)
+    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
 
     def open_split(split, cache):
         return reader_split(
@@ -222,7 +239,7 @@ def main() -> None:
         search_space=search_space(),
         evaluate=evaluate_run,
         tune_metric="best_valid_data_loss",
-    ))
+    ), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

@@ -67,6 +67,15 @@ def seed_worker(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def synchronize_device(device: str | torch.device) -> None:
+    """Block until queued asynchronous kernels on ``device`` finish."""
+    resolved = torch.device(device)
+    if resolved.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize(resolved)
+    elif resolved.type == "mps" and hasattr(torch, "mps") and torch.backends.mps.is_available():
+        torch.mps.synchronize()
+
+
 def hardware_metadata(device: str | torch.device) -> dict[str, Any]:
     """Describe the hardware visible to the current process."""
     resolved = resolve_device(device)

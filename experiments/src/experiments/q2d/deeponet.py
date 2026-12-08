@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import time
 
 from ray import tune
 
@@ -28,8 +29,13 @@ def search_space() -> dict[str, Any]:
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
+    norm_started = time.perf_counter()
     normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, split_max_cases(args, "train"))
-    run_deeponet(args, MODEL_ID, search_space(), normalizer, geometry, coordinates)
+    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
+    run_deeponet(
+        args, MODEL_ID, search_space(), normalizer, geometry, coordinates,
+        prep_timings=prep_timings,
+    )
 
 
 if __name__ == "__main__":

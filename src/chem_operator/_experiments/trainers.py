@@ -27,7 +27,7 @@ from chem_operator._models.deeponet import (
 from chem_operator._models.pod import PODTransform
 from chem_operator._models.training import train_deeponet_lazy
 
-from .device import resolve_device, seed_worker
+from .device import resolve_device, seed_worker, synchronize_device
 from .metrics import History, MetricEvent, StreamingRegressionMetrics
 from .types import RunContext, TrainingOutcome
 
@@ -271,6 +271,7 @@ class DeepONetTrainer:
             seed=context.seed,
         )
         predictions: list[torch.Tensor] = []
+        forward_seconds = 0.0
         # DeepXDE can select CUDA as PyTorch's default device on import.
         # DataLoader sampling uses a CPU generator; keep its allocations on
         # CPU and move model inputs to the requested device explicitly below.
@@ -278,6 +279,8 @@ class DeepONetTrainer:
             for batch in loader:
                 branch = batch["branch"].to(device=device, dtype=context.dtype)
                 trunk = batch["trunk"].to(device=device, dtype=context.dtype)
+                synchronize_device(device)
+                forward_started = time.perf_counter()
                 prediction = self.model((branch, trunk))
                 if self.pod is not None:
                     prediction = self.pod.unflatten_tensor(prediction)
@@ -286,9 +289,12 @@ class DeepONetTrainer:
                         prediction,
                         int(batch["target"].shape[-1]),
                     )
+                synchronize_device(device)
+                forward_seconds += time.perf_counter() - forward_started
                 predictions.append(prediction.detach().cpu())
         if not predictions:
             raise RuntimeError("Prediction loader produced no batches.")
+        self._last_predict_forward_seconds = forward_seconds
         return torch.cat(predictions)
 
     def resolved_config(self) -> dict[str, Any]:
@@ -876,12 +882,19 @@ class OperatorTrainer:
             context=context,
         )
         predictions: list[Any] = []
+        forward_seconds = 0.0
         with torch.no_grad():
             for raw_batch in loader:
                 inputs, _, _ = self.batch_adapter(raw_batch, device, context.dtype)
-                predictions.append(_detach_cpu(_call_model(self.model, inputs)))
+                synchronize_device(device)
+                forward_started = time.perf_counter()
+                output = _call_model(self.model, inputs)
+                synchronize_device(device)
+                forward_seconds += time.perf_counter() - forward_started
+                predictions.append(_detach_cpu(output))
         if not predictions:
             raise RuntimeError("Prediction loader produced no batches.")
+        self._last_predict_forward_seconds = forward_seconds
         return _concatenate_batches(predictions)
 
     def resolved_config(self) -> dict[str, Any]:

@@ -165,7 +165,8 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
                     "T0_K": t0,
                     "SCCM": sccm,
                     "normalized_relative_l2": float(global_l2.cpu()[0]),
-                    "solver_wall_time_s": float(metadata["wall_time"]),
+                    "solver_wall_time_s": float(metadata.get("solver_wall_time", metadata["wall_time"])),
+                    "case_wall_time_s": float(metadata["wall_time"]),
                     "fno_wall_time_s": inference_latency(
                         model,
                         physical["x"],
@@ -302,11 +303,13 @@ def build_cost_model(
     ray_tuning_seconds: float,
     final_training_seconds: float,
     data_dir: Path,
+    preprocessing_seconds: float = 0.0,
 ) -> dict[str, Any]:
     """Build the persisted offline, online, and break-even cost model."""
     data_costs = dataset_generation_costs(data_dir)
     offline_seconds = (
         float(data_costs["data_generation_seconds"])
+        + float(preprocessing_seconds)
         + ray_tuning_seconds
         + final_training_seconds
     )
@@ -327,7 +330,7 @@ def build_cost_model(
     return {
         "definitions": {
             "fno_total": (
-                "T_data + T_tune + T_final_train + "
+                "T_data + T_prep + T_tune + T_final_train + "
                 "N * t_FNO(resolution)"
             ),
             "numerical_total": "N * t_num(resolution)",
@@ -336,8 +339,12 @@ def build_cost_model(
             ),
             "speedup": "T_num(N, resolution) / T_FNO(N, resolution)",
             "data_generation_source": (
-                "sum of per-case solver wall_time metadata for the complete "
+                "sum of per-case end-to-end wall_time metadata for the complete "
                 "training and validation datasets"
+            ),
+            "preprocessing_scope": (
+                "elapsed wall time for training-only normalizer fitting and "
+                "optional incremental POD basis construction (T_prep)"
             ),
             "ray_tuning_scope": (
                 "elapsed wall time around all Ray Tune trials, including "
@@ -355,6 +362,7 @@ def build_cost_model(
             ],
         },
         **data_costs,
+        "preprocessing_seconds": float(preprocessing_seconds),
         "ray_tuning_seconds": float(ray_tuning_seconds),
         "final_training_seconds": float(final_training_seconds),
         "offline_seconds": float(offline_seconds),
@@ -393,7 +401,8 @@ def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
     store = ArtifactStore(result.context)
     timings = store.read_manifest()["timings"]
     costs = build_cost_model(frame,shape,ray_tuning_seconds=timings["tuning_seconds"],
-                            final_training_seconds=timings["final_training_seconds"],data_dir=data_dir)
+                            final_training_seconds=timings["final_training_seconds"],data_dir=data_dir,
+                            preprocessing_seconds=float(timings.get("preprocessing_seconds") or 0.0))
     (output / "cost_model.json").write_text(json.dumps(costs,indent=2,allow_nan=False)+"\n")
     provenance = {item.path.name: fingerprint_path(item.path) for item in mesh_files}
     coarse,ci,fine,fi = find_superresolution_pair(mesh_files,normalizer,geometry,shape)

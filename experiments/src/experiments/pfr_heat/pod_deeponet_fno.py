@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import time
 from typing import Any
 
 import torch
@@ -164,9 +165,16 @@ def make_trainer(config, context, pod, pfr, wall, shape, *, variant="physics"):
 def main():
     """Tune, train, and evaluate a canonical POD hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    train_cases = split_max_cases(args, "train")
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, train_cases)
-    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, train_cases)
+    norm_started = time.perf_counter()
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
+    normalizer_seconds = time.perf_counter() - norm_started
+    pod_started = time.perf_counter()
+    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, split_max_cases(args, "train"))
+    pod_seconds = time.perf_counter() - pod_started
+    prep_timings = {
+        "normalizer_seconds": normalizer_seconds,
+        "pod_seconds": pod_seconds,
+    }
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -184,7 +192,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

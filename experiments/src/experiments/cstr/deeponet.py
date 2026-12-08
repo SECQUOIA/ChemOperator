@@ -1,6 +1,7 @@
 """Tune and train a direct DeepONet for CSTR trajectories."""
 
 from functools import partial
+import time
 from typing import Any
 
 from experiments.cstr.common import (
@@ -40,7 +41,9 @@ def search_space() -> dict[str, Any]:
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
+    norm_started = time.perf_counter()
     normalizer = prepare_normalizer(args)
+    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
 
     def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
@@ -58,7 +61,7 @@ def main() -> None:
         search_space=search_space(),
         evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
         tune_metric="best_valid_loss",
-    ))
+    ), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

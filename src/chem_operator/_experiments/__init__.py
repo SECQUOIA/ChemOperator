@@ -2,12 +2,14 @@
 
 from .artifacts import (
     ARTIFACT_SCHEMA_VERSION,
+    OPTIONAL_TIMINGS,
     ArtifactStore,
     ArtifactValidationError,
     build_manifest,
     dependency_lock_hash,
     fingerprint_path,
     git_provenance,
+    offline_cost_seconds,
     validate_manifest,
 )
 from .comparison import (
@@ -42,7 +44,7 @@ from .data_loading import (
     estimate_cache_nbytes,
     resolve_data_cache,
 )
-from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker
+from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker, synchronize_device
 from .evaluation import deeponet_training_config, evaluate_deeponet
 from .metrics import History, MetricEvent, StreamingRegressionMetrics, TimingRecorder
 from .runner import ExperimentResult, ExperimentRunner, ExperimentSpec, SeedTrainer
@@ -81,6 +83,7 @@ __all__ = [
     "reader_split",
     "CachedSplit",
     "ARTIFACT_SCHEMA_VERSION",
+    "OPTIONAL_TIMINGS",
     "AggregateSeries",
     "ArtifactStore",
     "ArtifactValidationError",
@@ -137,6 +140,7 @@ __all__ = [
     "manifest_train_fraction",
     "metric_matrix",
     "mse_loss_term",
+    "offline_cost_seconds",
     "read_best_config",
     "read_reconstructions",
     "read_tuning_progress",
@@ -151,6 +155,7 @@ __all__ = [
     "estimate_cache_nbytes",
     "resolve_data_cache",
     "seed_worker",
+    "synchronize_device",
     "shared_history",
     "train_config_source_chain",
     "train_final",

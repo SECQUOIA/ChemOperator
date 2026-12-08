@@ -25,8 +25,10 @@ from chem_operator.experiments import (
     parse_operator_args,
     run_operator,
     split_max_cases,
+    synchronize_device,
 )
 from experiments.pfr_heat.common import (
+    EVALUATION_BATCH_SIZE,
     EXPECTED_PDES,
     PFR_INPUTS,
     PFR_OUTPUTS,
@@ -299,8 +301,9 @@ def make_trainer(
 
 
 # pylint: disable-next=too-many-arguments,too-many-locals,too-many-positional-arguments
-def evaluate_run(trainer, data, context, pfr, wall, cases=2):
+def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int = EVALUATION_BATCH_SIZE):
     """Evaluate physical-unit fields, residuals, and saved reconstructions."""
+    model = trainer.model.to(context.device).eval()
     scores = StreamingRegressionMetrics()
     fields = {
         name: StreamingRegressionMetrics()
@@ -317,16 +320,20 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
             "r",
         )
     }
-    started = time.perf_counter()
+    eval_started = time.perf_counter()
+    inference_seconds = 0.0
     with torch.no_grad():
         for batch in DataLoader(
-            data, batch_size=int(trainer.config["batch_size"])
+            data, batch_size=int(batch_size)
         ):
-            prediction = trainer.model(
-                batch["pfr_branch"].to(context.device),
-                batch["z"].to(context.device),
-                batch["wall_conditions"].to(context.device),
-            )
+            pfr_branch = batch["pfr_branch"].to(context.device)
+            z = batch["z"].to(context.device)
+            wall_conditions = batch["wall_conditions"].to(context.device)
+            synchronize_device(context.device)
+            forward_started = time.perf_counter()
+            prediction = model(pfr_branch, z, wall_conditions)
+            synchronize_device(context.device)
+            inference_seconds += time.perf_counter() - forward_started
             predicted_physical = tuple(
                 value.cpu()
                 for value in physical_predictions(prediction, pfr, wall)
@@ -366,7 +373,6 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
                     ("r", batch["r"]),
                 ):
                     stored[key].append(value[index].numpy())
-    elapsed = time.perf_counter() - started
     metrics = scores.compute()
     for name, value in fields.items():
         metrics.update(
@@ -376,6 +382,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     metrics.update(
         {key: value for key, value in diagnostics.items() if key.endswith("_loss")}
     )
+    evaluation_seconds = time.perf_counter() - eval_started
     return EvaluationOutcome(
         metrics,
         {
@@ -384,14 +391,21 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
             "pfr_labels": np.asarray(PFR_OUTPUTS),
             "wall_labels": np.asarray(WALL_OUTPUTS),
         },
-        elapsed,
+        inference_seconds,
+        metadata={
+            "evaluation_seconds": evaluation_seconds,
+            "inference_scope": "model_forward",
+            "inference_batch_size": int(batch_size),
+        },
     )
 
 
 def main():
     """Tune, train, and evaluate a canonical hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
+    prep_started = time.perf_counter()
     pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
+    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -409,7 +423,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

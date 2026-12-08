@@ -418,6 +418,7 @@ class CMRSim(CaseSimulator):
         try:
             self._prepare_case_directory(case, case_dir)
             command = self._solver_command_for_case(command_template, case_dir)
+            solver_tic = time.perf_counter()
             completed = subprocess.run(
                 command,
                 cwd=case_dir,
@@ -426,12 +427,16 @@ class CMRSim(CaseSimulator):
                 check=True,
                 timeout=self.solver_timeout_s,
             )
+            solver_toc = time.perf_counter()
 
             record = parse_solver_output(case_dir, input_path=case_dir / "input.dat")
             toc = time.perf_counter()
             record.metadata.update(
                 {
                     "wall_time": toc - tic,
+                    "solver_wall_time": solver_toc - solver_tic,
+                    "wall_time_scope": "end_to_end_wrapper",
+                    "solver_wall_time_scope": "solver_subprocess",
                     "solver_command": command,
                     "solver_stdout": completed.stdout[-4000:],
                     "solver_stderr": completed.stderr[-4000:],

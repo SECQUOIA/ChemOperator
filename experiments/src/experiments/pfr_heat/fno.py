@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics, split_max_cases
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
+from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, synchronize_device
 import numpy as np
 from experiments.pfr_heat.common import (
     PROBLEM,
@@ -270,14 +270,22 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
-def evaluate_run(trainer, data, context, pfr, wall, cases=2):
+def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int = EVALUATION_BATCH_SIZE):
+    model = trainer.model.to(context.device).eval()
     scores = StreamingRegressionMetrics()
     fields = {name: StreamingRegressionMetrics() for name in PFR_OUTPUTS + WALL_OUTPUTS}
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
-    started = time.perf_counter()
+    eval_started = time.perf_counter()
+    inference_seconds = 0.0
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
-            prediction = trainer.model(batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
+        for batch in DataLoader(data, batch_size=int(batch_size)):
+            pfr_x = batch["pfr_x"].to(context.device)
+            wall_conditions = batch["wall_conditions"].to(context.device)
+            synchronize_device(context.device)
+            forward_started = time.perf_counter()
+            prediction = model(pfr_x, wall_conditions)
+            synchronize_device(context.device)
+            inference_seconds += time.perf_counter() - forward_started
             pp = tuple(v.cpu() for v in physical_predictions(prediction, pfr, wall))
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
@@ -290,18 +298,29 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
                 for key,value in (("pfr_reference",ref),("pfr_prediction",pred),("wall_reference",tt[2][:,None]),
                                   ("wall_prediction",pp[2][:,None]),("z",batch["z"]),("r",batch["r"])):
                     stored[key].append(value[i].numpy())
-    elapsed = time.perf_counter()-started
     metrics = scores.compute()
     for name,value in fields.items(): metrics.update({f"{name}/{k}": v for k,v in value.compute().items()})
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
-    return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
-        "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, elapsed)
+    evaluation_seconds = time.perf_counter() - eval_started
+    return EvaluationOutcome(
+        metrics,
+        {**{k: np.asarray(v) for k,v in stored.items()},
+         "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)},
+        inference_seconds,
+        metadata={
+            "evaluation_seconds": evaluation_seconds,
+            "inference_scope": "model_forward",
+            "inference_batch_size": int(batch_size),
+        },
+    )
 
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
+    prep_started = time.perf_counter()
     pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
+    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -319,7 +338,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
 
 if __name__ == "__main__":
     main()

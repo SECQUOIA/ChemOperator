@@ -128,6 +128,7 @@ class PFRLagrangianParticleSim(CaseSimulator):
         self,
         case: CaseParameters,
     ) -> SimulationRecord:
+        case_tic = time.perf_counter()
         gas = _initial_gas(case, self.mechanism_file_name)
 
         area = case.geometry["area"]
@@ -159,7 +160,7 @@ class PFRLagrangianParticleSim(CaseSimulator):
         velocity = np.zeros_like(times)
         states = ct.SolutionArray(reactor.phase)
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
 
         for i, t_i in enumerate(times):
             reactor_network.advance(t_i)
@@ -169,7 +170,7 @@ class PFRLagrangianParticleSim(CaseSimulator):
 
             states.append(reactor.phase.state)
 
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         return SimulationRecord(
             coordinates={"t": times},
@@ -182,7 +183,10 @@ class PFRLagrangianParticleSim(CaseSimulator):
             },
             constants=case.geometry | case.controls | case.mechanism_parameters,
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
+                "wall_time_scope": "end_to_end_case",
+                "solver_wall_time_scope": "solver_integration",
                 "mechanism": self.mechanism_file_name,
                 "gas_species": list(gas.species_names),
                 "units": {
@@ -231,6 +235,7 @@ class PFRChainOfReactorsSim(CaseSimulator):
         self,
         case: CaseParameters,
     ) -> SimulationRecord:
+        case_tic = time.perf_counter()
         gas = _initial_gas(case, self.mechanism_file_name)
 
         area = case.geometry["area"]
@@ -326,7 +331,7 @@ class PFRChainOfReactorsSim(CaseSimulator):
         velocity[0] = mass_flow_rate / (area * gas.density)
         states.append(gas.state)
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
 
         for i in range(1, n_steps + 1):
             upstream.phase.TDY = reactor.phase.TDY
@@ -341,7 +346,7 @@ class PFRChainOfReactorsSim(CaseSimulator):
 
             states.append(reactor.phase.state)
 
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         return SimulationRecord(
             coordinates={"z": z},
@@ -355,7 +360,10 @@ class PFRChainOfReactorsSim(CaseSimulator):
             },
             constants=case.geometry | case.controls | case.mechanism_parameters,
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
+                "wall_time_scope": "end_to_end_case",
+                "solver_wall_time_scope": "solver_integration",
                 "mechanism": self.mechanism_file_name,
                 "gas_species": list(gas.species_names),
                 "units": {

@@ -144,6 +144,7 @@ class HagenPoiseuillePipeFlowSim(CaseSimulator):
         )
 
     def run_case(self, case: CaseParameters) -> SimulationRecord:
+        case_tic = time.perf_counter()
         radius = float(case.geometry["radius"])
         length = float(case.geometry["length"])
         pressure_drop = float(case.controls["pressure_drop"])
@@ -155,7 +156,7 @@ class HagenPoiseuillePipeFlowSim(CaseSimulator):
 
         pressure_gradient = -pressure_drop / length
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
         radial_coordinate = torch.linspace(
             0.0,
             radius,
@@ -168,7 +169,7 @@ class HagenPoiseuillePipeFlowSim(CaseSimulator):
             dynamic_viscosity=dynamic_viscosity,
             pressure_gradient=pressure_gradient,
         )
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         diagnostics = _flow_diagnostics(
             radius=radius,
@@ -199,7 +200,10 @@ class HagenPoiseuillePipeFlowSim(CaseSimulator):
                 | {"pressure_gradient": pressure_gradient}
             ),
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
+                "wall_time_scope": "end_to_end_case",
+                "solver_wall_time_scope": "analytical_evaluation",
                 "equation": "Hagen-Poiseuille",
                 **diagnostics,
                 "solver_parameters": deepcopy(case.solver_parameters),

@@ -62,6 +62,31 @@ REQUIRED_TIMINGS = frozenset(
         "inference_seconds",
     }
 )
+OPTIONAL_TIMINGS = frozenset(
+    {
+        "preprocessing_seconds",
+        "evaluation_seconds",
+    }
+)
+
+
+def offline_cost_seconds(timings: Mapping[str, float | None]) -> float:
+    """Return total offline cost: data generation + preprocessing + tuning + training."""
+    total = 0.0
+    for key in (
+        "data_generation_seconds",
+        "preprocessing_seconds",
+        "tuning_seconds",
+        "final_training_seconds",
+    ):
+        raw = timings.get(key)
+        if raw is None:
+            continue
+        value = float(raw)
+        if not np.isfinite(value) or value < 0.0:
+            raise ArtifactValidationError(f"Timing {key!r} must be a finite non-negative number.")
+        total += value
+    return total
 
 
 class ArtifactValidationError(ValueError):

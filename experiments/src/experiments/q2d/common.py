@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 import math
 import re
+import time
 from typing import Any
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
@@ -468,8 +469,10 @@ def run_model(
     ``after_run`` receives the trainer and result, plus the prepared data
     directory, normalizer, geometry, and training shape as keyword arguments.
     """
+    norm_started = time.perf_counter()
     normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5",
                                                  split_max_cases(args, "train"))
+    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
@@ -498,7 +501,7 @@ def run_model(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
             geometry=geometry, shape=shape,
         ) if after_run is not None else None,
-    ))
+    ), prep_timings=prep_timings)
 
 
 class Q2DDeepONetAdapter(Dataset):
@@ -687,6 +690,7 @@ def run_deeponet(
     coordinates: tuple[torch.Tensor, torch.Tensor],
     *,
     pod: PODTransform | None = None,
+    prep_timings: Mapping[str, float] | None = None,
 ) -> RunContext:
     """Run the fixed-mesh DeepXDE tuning and final training on the shared workflow."""
     shape = tuple(len(value) for value in coordinates)
@@ -714,4 +718,4 @@ def run_deeponet(
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
         tune_metric="best_valid_loss",
-    ))
+    ), prep_timings=prep_timings)

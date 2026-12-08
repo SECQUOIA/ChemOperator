@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 from typing import Any, Mapping
 
 import torch
@@ -72,11 +73,14 @@ def search_space(pod: PODTransform) -> dict[str, Any]:
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
     normalizer, n_radial = prepare_rollout_run(args)
+    pod_started = time.perf_counter()
     pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, split_max_cases(args, "train"))
+    pod_seconds = time.perf_counter() - pod_started
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: PODRolloutDeepXDETrainer(config, normalizer, n_radial, pod),
         search_space(pod),
+        prep_timings={"pod_seconds": pod_seconds},
     )
 
 

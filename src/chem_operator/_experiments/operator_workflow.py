@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import argparse
 import math
+from collections.abc import Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
+import math
 from pathlib import Path
 import time
 
@@ -16,6 +18,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 
+from .device import synchronize_device
 from .runner import ExperimentRunner, ExperimentSpec
 from .seeds import resolve_train_config, train_final
 from .types import EvaluationOutcome
@@ -230,8 +233,31 @@ def operator_ray_runtime(ray_dir, *, cpus, gpus, runtime_env=None):
                             object_store_memory=100 * 1024**2, runtime_env=runtime_env)
 
 
+def _resolve_preprocessing_timings(
+    prep_seconds: float | None,
+    prep_timings: Mapping[str, float] | None,
+) -> tuple[float | None, dict[str, float] | None]:
+    normalized_timings: dict[str, float] | None = None
+    if prep_timings is not None:
+        normalized_timings = {}
+        for key, raw in prep_timings.items():
+            value = float(raw)
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"prep_timings[{key!r}] must be finite and non-negative.")
+            normalized_timings[str(key)] = value
+    if prep_seconds is not None:
+        total = float(prep_seconds)
+        if not math.isfinite(total) or total < 0.0:
+            raise ValueError("prep_seconds must be finite and non-negative.")
+        return total, normalized_timings
+    if normalized_timings is not None:
+        return float(sum(normalized_timings.values())), normalized_timings
+    return None, None
+
+
 def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment, *, seed=42,
-                 runtime_env=None):
+                 runtime_env=None, prep_seconds: float | None = None,
+                 prep_timings: Mapping[str, float] | None = None):
     """Tune, train, and evaluate one operator model under the canonical artifact contract.
 
     ``experiment`` (an :class:`OperatorExperiment`) supplies the splits, trainer,
@@ -260,11 +286,19 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
     ``experiment.after_run(trainer, result)`` if given, and only then is marked
     completed. If ``after_run`` raises or is interrupted, the run is marked failed.
 
+    ``prep_seconds`` and ``prep_timings`` persist offline preprocessing time
+    (such as normalizer fitting and incremental POD basis construction) into
+    ``manifest["timings"]["preprocessing_seconds"]`` and
+    ``manifest["provenance"]["preprocessing_timings"]``.
+
     ``seed`` is the default run seed; ``--tune-seed`` overrides it. Tuning
     resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
     ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed
     to Ray unchanged (for example for a remote cluster).
     """
+    resolved_prep_seconds, resolved_prep_timings = _resolve_preprocessing_timings(
+        prep_seconds, prep_timings
+    )
     resolve_data_cache(args, lambda split: experiment.open_split(split, False))
 
     def open_splits(splits):
@@ -272,8 +306,11 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
 
     stages = WorkflowStages.from_namespace(args)
     spec = operator_spec(args, problem, experiment.model_id, protocol=experiment.protocol)
+    provenance: dict[str, object] = case_provenance(args)
+    if resolved_prep_timings is not None:
+        provenance["preprocessing_timings"] = resolved_prep_timings
     context = run_context_from_namespace(args, problem=problem.problem_id, model=experiment.model_id,
-                                         seed=seed, provenance=case_provenance(args))
+                                         seed=seed, provenance=provenance)
     # Only the length is needed, so the test split is opened without caching.
     with opened_datasets(lambda split: experiment.open_split(split, False), ("test",)) as (test,):
         spec = replace(spec, selected_test_case_ids=range(min(args.plot_cases, len(test))))
@@ -288,6 +325,8 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
     tuning = None
     if stages.tune:
         print("Tuning...")
+        if resolved_prep_seconds is not None:
+            runner.start(timings={"preprocessing_seconds": resolved_prep_seconds})
         tuner = Tuner(trial_trainer, experiment.search_space, dataset_factory=trial_data,
                       config=build_tuning_config(
                           metric=experiment.tune_metric, samples=args.samples, epochs=args.tune_epochs,
@@ -304,7 +343,9 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
             with open_splits(("train", "valid", "test")) as (train, valid, test):
                 result = run_runner.run(trainer, train, valid, test,
                                         config=trainer.resolved_config(), evaluator=experiment.evaluate,
-                                        tuning=tuning if run_runner is runner else None, complete=False)
+                                        tuning=tuning if run_runner is runner else None,
+                                        preprocessing_seconds=resolved_prep_seconds,
+                                        complete=False)
             if experiment.after_run is not None:
                 try:
                     experiment.after_run(trainer, result)
@@ -315,7 +356,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
             return result
 
         train_final(runner, stages, config=config, tuning=tuning, train_one=train_one,
-                    train_config_source=source)
+                    train_config_source=source, preprocessing_seconds=resolved_prep_seconds)
     print(f"Run artifacts: {context.paths.run_dir}")
     return context
 
@@ -341,20 +382,40 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
     per_case, per_case_fields = [], []
     if batch_size is None:
         batch_size = int(trainer.config["batch_size"])
-    started = time.perf_counter()
+    eval_started = time.perf_counter()
+    inference_seconds = 0.0
     # DeepXDE can change PyTorch's default device; keep freshly read references on CPU.
     with torch.no_grad(), torch.device("cpu"):
         if predict is None:
             model = trainer.model.to(context.device).eval()
             predicted, offset = None, 0
         else:
-            predicted, offset = predict(trainer, data, context).detach().cpu(), 0
+            if hasattr(trainer, "_last_predict_forward_seconds"):
+                trainer._last_predict_forward_seconds = None
+            synchronize_device(context.device)
+            forward_started = time.perf_counter()
+            raw_predicted = predict(trainer, data, context)
+            synchronize_device(context.device)
+            predict_elapsed = time.perf_counter() - forward_started
+            measured_forward = getattr(trainer, "_last_predict_forward_seconds", None)
+            inference_seconds = (
+                float(measured_forward)
+                if isinstance(measured_forward, (int, float))
+                else predict_elapsed
+            )
+            predicted, offset = raw_predicted.detach().cpu(), 0
             if len(predicted) != len(data):
                 raise ValueError(f"predict returned {len(predicted)} cases for {len(data)} references.")
         for batch in DataLoader(data, batch_size=batch_size):
             target = batch["y"]
             if predicted is None:
-                normalized = model(batch["x"].to(context.device)).cpu()
+                inputs = batch["x"].to(context.device)
+                synchronize_device(context.device)
+                forward_started = time.perf_counter()
+                output = model(inputs)
+                synchronize_device(context.device)
+                inference_seconds += time.perf_counter() - forward_started
+                normalized = output.detach().cpu()
             else:
                 normalized = predicted[offset:offset + len(target)]
                 offset += len(target)
@@ -375,7 +436,6 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
                 arrays["prediction"].append(prediction[index].numpy())
                 for axis in coordinate_names:
                     arrays[axis].append(batch[axis][index].numpy())
-    elapsed = time.perf_counter() - started
     scores = metrics.compute()
     for label, metric in zip(labels, per_field):
         scores.update({f"{label}/{key}": value for key, value in metric.compute().items()})
@@ -386,5 +446,15 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
                        for index, label in enumerate(labels)})
     if extra_metrics:
         scores.update(extra_metrics(trainer, data, context))
-    return EvaluationOutcome(scores, {**{key: np.asarray(value) for key, value in arrays.items()},
-        "labels": np.asarray(labels), "coordinate_names": np.asarray(coordinate_names)}, elapsed)
+    evaluation_seconds = time.perf_counter() - eval_started
+    return EvaluationOutcome(
+        scores,
+        {**{key: np.asarray(value) for key, value in arrays.items()},
+         "labels": np.asarray(labels), "coordinate_names": np.asarray(coordinate_names)},
+        inference_seconds,
+        metadata={
+            "evaluation_seconds": evaluation_seconds,
+            "inference_scope": "model_forward",
+            "inference_batch_size": int(batch_size),
+        },
+    )

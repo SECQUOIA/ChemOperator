@@ -174,6 +174,7 @@ class CSTRSim(CaseSimulator):
         self,
         case: CaseParameters,
     ) -> SimulationRecord:
+        case_tic = time.perf_counter()
         (
             solve_energy,
             heat_transfer_coefficient,
@@ -231,7 +232,7 @@ class CSTRSim(CaseSimulator):
 
         states = ct.SolutionArray(gas, extra=["t"])
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
 
         if case.solver_parameters["adaptive"]:
             t = 0.0
@@ -246,14 +247,17 @@ class CSTRSim(CaseSimulator):
                 reactor_network.advance(t)
                 states.append(stirred_reactor.phase.state, t=t)
 
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         return SimulationRecord(
             coordinates={"t": states.t},
             fields={"T": states.T, "P": states.P, "X": states.X},
             constants=case.geometry | case.controls | case.mechanism_parameters,
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
+                "wall_time_scope": "end_to_end_case",
+                "solver_wall_time_scope": "solver_integration",
                 "mechanism": self.mechanism_file_name,
                 "gas_species": list(gas.species_names),
                 "units": {

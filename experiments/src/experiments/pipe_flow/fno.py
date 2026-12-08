@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import time
 from typing import Any
 
 import torch
@@ -207,8 +208,10 @@ def make_trainer(
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
+    prep_started = time.perf_counter()
     training = load_physics_split(args.data_dir, "train", split_max_cases(args, "train"))
     statistics = fit_physics_normalization(training)
+    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
@@ -235,7 +238,7 @@ def main() -> None:
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

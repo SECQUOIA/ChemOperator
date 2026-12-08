@@ -3,6 +3,7 @@
 import argparse
 from functools import partial
 import gc
+import time
 from typing import Any
 
 from experiments.packed_bed_1d.common import (
@@ -63,8 +64,16 @@ def prepare_pod(normalizer: ZScoreNormalizer, args: argparse.Namespace) -> PODTr
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
+    norm_started = time.perf_counter()
     normalizer = prepare_normalizer(args)
+    normalizer_seconds = time.perf_counter() - norm_started
+    pod_started = time.perf_counter()
     pod = prepare_pod(normalizer, args)
+    pod_seconds = time.perf_counter() - pod_started
+    prep_timings = {
+        "normalizer_seconds": normalizer_seconds,
+        "pod_seconds": pod_seconds,
+    }
 
     def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
@@ -83,7 +92,7 @@ def main() -> None:
         search_space=search_space(pod.n_components),
         evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
         tune_metric="best_valid_loss",
-    ))
+    ), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":
