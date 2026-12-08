@@ -670,13 +670,15 @@ def evaluate_q2d_deeponet(
     References come from ``data``'s own samples, so a cached split's closed
     reader is never read again.
     """
+    from chem_operator.experiments import call_trainer_predict
+
     adapter = unwrap_dataset(data)
     return evaluate_fields(
         trainer, _DeepONetFields(data, adapter), context,
         labels=adapter.labels, coordinate_names=COORDINATE_NAMES, cases=cases,
         batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
-        predict=lambda trained, _, run_context: adapter.field_output(
-            trained.predict(data, run_context)
+        predict=lambda trained, _, run_context, *, batch_size=None: adapter.field_output(
+            call_trainer_predict(trained, data, run_context, batch_size=batch_size)
         ),
     )
 

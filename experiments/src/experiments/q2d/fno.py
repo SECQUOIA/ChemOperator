@@ -395,19 +395,21 @@ def build_cost_model(
             ),
             "speedup": "T_num(N, resolution) / T_FNO(N, resolution)",
             "data_generation_source": (
-                "sum of per-case end-to-end wall_time metadata for the complete "
-                "training and validation datasets (matching numerical_case_seconds)"
+                "sum of per-case end-to-end wall_time metadata across retained "
+                "training and validation records (matching numerical_case_seconds)"
             ),
             "solver_only_scope": (
                 "optional parallel comparison using solver_wall_time (subprocess-only "
                 "duration) when present on all train/valid and benchmark records; "
-                "unavailable legacy records remain null rather than falling back to wall_time"
+                "unavailable legacy records remain null without falling back to wall_time"
             ),
             "t_ref_reconciliation": (
-                "T_data / N_retained averages end-to-end case wall_time across retained "
-                "training+validation cases (including wrapper I/O, parsing, and any "
-                "attempted-vs-retained skew), whereas split-specific or median/solver-only "
-                "T_ref summaries can be lower on skewed case runtimes."
+                "data_generation_seconds / data_generation_cases averages retained-case "
+                "end-to-end wall_time across training and validation splits (including "
+                "wrapper I/O and CSV parsing, excluding rejected attempts and HDF5 "
+                "serialization outside the per-case timer). Comparing against a separate "
+                "generation wall-clock total or split-specific median/solver-only T_ref "
+                "requires recording total generation duration and rejected-attempt counts."
             ),
             "preprocessing_scope": (
                 "elapsed wall time for training-only normalizer fitting and "

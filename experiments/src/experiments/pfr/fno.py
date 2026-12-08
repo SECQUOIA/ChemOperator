@@ -214,16 +214,19 @@ def evaluate(
         "reference": [],
         "prediction": [],
     }
+    from chem_operator.experiments import (
+        accepts_batch_size_kwarg,
+        call_trainer_predict,
+        validate_positive_batch_size,
+    )
+
+    resolved_batch_size = validate_positive_batch_size(resolved_batch_size)
     eval_started = time.perf_counter()
+    forwarded = accepts_batch_size_kwarg(trainer.predict)
     predicted, inference_seconds, predict_seconds, inference_scope = (
         measure_prediction_forward(
             trainer,
-            lambda tr, ds, ctx, *, batch_size=None: (
-                tr.predict(ds, ctx, batch_size=batch_size)
-                if batch_size is not None
-                and "batch_size" in getattr(tr.predict, "__code__", type("", (), {"co_varnames": ()})()).co_varnames
-                else tr.predict(ds, ctx)
-            ),
+            call_trainer_predict,
             data,
             context,
             batch_size=resolved_batch_size,
@@ -255,7 +258,7 @@ def evaluate(
             "evaluation_seconds": evaluation_seconds,
             "predict_wall_seconds": predict_seconds,
             "inference_scope": inference_scope,
-            "inference_batch_size": resolved_batch_size,
+            "inference_batch_size": resolved_batch_size if forwarded else None,
         },
     )
 

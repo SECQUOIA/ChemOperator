@@ -21,6 +21,52 @@ from .types import EvaluationOutcome, RunContext
 DEFAULT_EVALUATION_BATCH_SIZE = 16
 
 
+def validate_positive_batch_size(value: Any, name: str = "batch_size") -> int:
+    """Validate a positive non-boolean integer batch size."""
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be a positive integer, got {type(value).__name__}.")
+    result = int(value)
+    if result < 1:
+        raise ValueError(f"{name} must be positive.")
+    return result
+
+
+def validate_non_negative_timing(value: Any, name: str) -> float:
+    """Validate a finite non-negative non-boolean timing value in seconds."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"{name} must be a finite non-negative number, got {type(value).__name__}.")
+    result = float(value)
+    if not math.isfinite(result) or result < 0.0:
+        raise ValueError(f"{name} must be finite and non-negative.")
+    return result
+
+
+def accepts_batch_size_kwarg(fn: Callable[..., Any]) -> bool:
+    """Return True when ``fn`` accepts a ``batch_size`` keyword argument."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return "batch_size" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def call_trainer_predict(
+    trainer: Any,
+    data: Any,
+    context: RunContext,
+    *,
+    batch_size: int | None = None,
+) -> Any:
+    """Invoke ``trainer.predict`` forwarding ``batch_size`` only when accepted."""
+    if batch_size is not None:
+        validated = validate_positive_batch_size(batch_size)
+        if accepts_batch_size_kwarg(trainer.predict):
+            return trainer.predict(data, context, batch_size=validated)
+    return trainer.predict(data, context)
+
+
 def _call_predict_with_optional_batch_size(
     predict_fn: Callable[..., Any],
     trainer: Any,
@@ -29,14 +75,9 @@ def _call_predict_with_optional_batch_size(
     batch_size: int | None,
 ) -> Any:
     if batch_size is not None:
-        try:
-            sig = inspect.signature(predict_fn)
-            if "batch_size" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                return predict_fn(trainer, data, context, batch_size=int(batch_size))
-        except (TypeError, ValueError):
-            pass
+        validated = validate_positive_batch_size(batch_size)
+        if accepts_batch_size_kwarg(predict_fn):
+            return predict_fn(trainer, data, context, batch_size=validated)
     return predict_fn(trainer, data, context)
 
 
@@ -80,15 +121,15 @@ def measure_prediction_forward(
 def deeponet_training_config(
     config: Mapping[str, Any],
     *,
-    display_every: int = 1,
+    display_every: int = 10,
 ) -> DeepONetTrainingConfig:
     """Build a :class:`DeepONetTrainingConfig` from a hyperparameter mapping."""
     return DeepONetTrainingConfig(
-        epochs=int(config["epochs"]),
-        batch_size=int(config["batch_size"]),
+        loss=str(config.get("loss", "relative_l2")),
+        epochs=max(1, int(config["epochs"])),
         learning_rate=float(config["learning_rate"]),
-        weight_decay=float(config["weight_decay"]),
-        loss=str(config["loss"]),
+        weight_decay=float(config.get("weight_decay", 0.0)),
+        batch_size=int(config["batch_size"]),
         width=int(config["width"]),
         latent_width=int(config["latent_width"]),
         branch_hidden_layers=int(config.get("branch_hidden_layers", 2)),
@@ -110,36 +151,29 @@ def evaluate_deeponet(
 ) -> EvaluationOutcome:
     if reconstruction_cases < 1:
         raise ValueError("reconstruction_cases must be positive.")
-    if batch_size is not None and int(batch_size) < 1:
-        raise ValueError("batch_size must be positive.")
+    validated_batch_size = (
+        validate_positive_batch_size(batch_size) if batch_size is not None else None
+    )
     eval_started = time.perf_counter()
-
-    def _predict_adapter(tr: Any, ds: Any, ctx: RunContext, *, batch_size: int | None = None) -> Any:
-        if batch_size is not None:
-            try:
-                sig = inspect.signature(tr.predict)
-                if "batch_size" in sig.parameters or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                ):
-                    return tr.predict(ds, ctx, batch_size=int(batch_size))
-            except (TypeError, ValueError):
-                pass
-        return tr.predict(ds, ctx)
-
+    forwarded = validated_batch_size is not None and accepts_batch_size_kwarg(trainer.predict)
     normalized_prediction, inference_seconds, predict_seconds, inference_scope = (
         measure_prediction_forward(
             trainer,
-            _predict_adapter,
+            call_trainer_predict,
             data,
             context,
-            batch_size=batch_size,
+            batch_size=validated_batch_size,
         )
     )
-    resolved_batch_size = (
-        int(batch_size)
-        if batch_size is not None
-        else int(getattr(getattr(trainer, "config", None), "batch_size", DEFAULT_EVALUATION_BATCH_SIZE))
-    )
+    if forwarded:
+        resolved_batch_size: int | None = validated_batch_size
+    elif validated_batch_size is None:
+        cfg_bs = getattr(getattr(trainer, "config", None), "batch_size", None)
+        resolved_batch_size = (
+            validate_positive_batch_size(cfg_bs) if cfg_bs is not None else None
+        )
+    else:
+        resolved_batch_size = None
     normalized_reference = torch.stack(
         [torch.as_tensor(data[index]["target"]) for index in range(len(data))]
     )

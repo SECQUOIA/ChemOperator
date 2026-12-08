@@ -196,6 +196,10 @@ class ExperimentRunner:
         """
         initial_timings: dict[str, float] = {"data_generation_seconds": data_generation_seconds}
         if preprocessing_seconds is not None:
+            if isinstance(preprocessing_seconds, bool) or not isinstance(
+                preprocessing_seconds, (int, float)
+            ):
+                raise TypeError("preprocessing_seconds must be a finite non-negative number.")
             resolved_prep = float(preprocessing_seconds)
             if not math.isfinite(resolved_prep) or resolved_prep < 0.0:
                 raise ValueError("preprocessing_seconds must be finite and non-negative.")
@@ -302,6 +306,10 @@ class ExperimentRunner:
         if not requested or len(set(requested)) != len(requested):
             raise ValueError("seeds must be non-empty and unique.")
         if preprocessing_seconds is not None:
+            if isinstance(preprocessing_seconds, bool) or not isinstance(
+                preprocessing_seconds, (int, float)
+            ):
+                raise TypeError("preprocessing_seconds must be a finite non-negative number.")
             resolved_prep: float | None = float(preprocessing_seconds)
             if not math.isfinite(resolved_prep) or resolved_prep < 0.0:
                 raise ValueError("preprocessing_seconds must be finite and non-negative.")

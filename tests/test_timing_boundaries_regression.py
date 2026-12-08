@@ -254,6 +254,8 @@ def test_run_operator_persists_preprocessing_timings_flat_and_multiseed(
             metadata={"evaluation_seconds": 0.09},
         )
 
+    for split_name in ("train", "valid", "test"):
+        (tmp_path / f"toy_{split_name}.h5").write_bytes(b"h5")
     problem = OperatorProblem(
         problem_id="toy",
         protocol="toy-v1",
@@ -432,7 +434,7 @@ def test_uninstrumented_predict_fallback_reports_predict_wall_scope(tmp_path: Pa
         batch_size=4,
     )
     assert outcome.metadata["inference_scope"] == "predict_wall"
-    assert outcome.metadata["inference_batch_size"] == 4
+    assert outcome.metadata["inference_batch_size"] is None
     assert outcome.inference_seconds >= 0.045
     assert outcome.metadata["predict_wall_seconds"] == pytest.approx(outcome.inference_seconds)
 
@@ -476,7 +478,7 @@ def test_uninstrumented_predict_fallback_reports_predict_wall_scope(tmp_path: Pa
         batch_size=8,
     )
     assert don_outcome.metadata["inference_scope"] == "predict_wall"
-    assert don_outcome.metadata["inference_batch_size"] == 8
+    assert don_outcome.metadata["inference_batch_size"] is None
     assert don_outcome.inference_seconds >= 0.025
 
 
@@ -539,3 +541,185 @@ def test_deeponet_trainer_predict_isolates_forward_seconds_and_honors_batch_size
     assert wall >= 0.12
     assert trainer._last_predict_forward_seconds is not None
     assert trainer._last_predict_forward_seconds < 0.05
+
+
+def test_deeponet_training_config_preserves_optional_defaults_and_clamps_epochs() -> None:
+    """deeponet_training_config keeps default display_every=10, optional loss/weight_decay, and epoch clamp."""
+    from chem_operator._experiments.evaluation import deeponet_training_config
+
+    cfg = deeponet_training_config(
+        {
+            "epochs": 0,
+            "batch_size": 8,
+            "learning_rate": 1e-3,
+            "width": 32,
+            "latent_width": 8,
+            "activation": "tanh",
+            "seed": 7,
+        }
+    )
+    assert cfg.display_every == 10
+    assert cfg.loss == "relative_l2"
+    assert cfg.weight_decay == 0.0
+    assert cfg.epochs == 1
+
+
+def test_predict_errors_propagate_without_retry_and_bool_inputs_rejected(
+    tmp_path: Path,
+) -> None:
+    """TypeError/ValueError inside predict propagate on the first call, and bool inputs are rejected."""
+    from chem_operator._experiments.evaluation import (
+        measure_prediction_forward,
+        validate_non_negative_timing,
+        validate_positive_batch_size,
+    )
+    from chem_operator._experiments.operator_workflow import _resolve_preprocessing_timings
+
+    ctx = RunContext(
+        paths=RunPaths(tmp_path / "err_prop"),
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    calls = 0
+
+    def _failing_predict(tr: Any, ds: Any, context: RunContext, *, batch_size: int | None = None):
+        nonlocal calls
+        del tr, ds, context, batch_size
+        calls += 1
+        raise TypeError("internal prediction bug")
+
+    with pytest.raises(TypeError, match="internal prediction bug"):
+        measure_prediction_forward(SimpleNamespace(), _failing_predict, None, ctx, batch_size=4)
+    assert calls == 1
+
+    calls_val = 0
+
+    def _failing_value_predict(tr: Any, ds: Any, context: RunContext, *, batch_size: int | None = None):
+        nonlocal calls_val
+        del tr, ds, context, batch_size
+        calls_val += 1
+        raise ValueError("internal value bug")
+
+    with pytest.raises(ValueError, match="internal value bug"):
+        measure_prediction_forward(SimpleNamespace(), _failing_value_predict, None, ctx, batch_size=4)
+    assert calls_val == 1
+
+    with pytest.raises(TypeError):
+        validate_positive_batch_size(True)
+    with pytest.raises(TypeError):
+        validate_non_negative_timing(True, "preprocessing_seconds")
+    with pytest.raises(TypeError):
+        _resolve_preprocessing_timings(True, None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        _resolve_preprocessing_timings(None, {"normalizer_seconds": True})  # type: ignore[dict-item]
+
+
+def test_multi_seed_run_operator_records_preprocessing_only_on_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-seed run_operator persists shared preprocessing_seconds on parent only, not children."""
+    from chem_operator._experiments.operator_workflow import (
+        OperatorExperiment,
+        OperatorProblem,
+        run_operator,
+    )
+    from chem_operator.experiments import parse_operator_args
+
+    class _ToyDataset(Dataset):
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, idx: int) -> dict[str, Any]:
+            del idx
+            return {
+                "x": torch.ones(2, 4, dtype=torch.float32),
+                "y": torch.ones(2, 4, dtype=torch.float32),
+                "z": torch.linspace(0.0, 1.0, 4, dtype=torch.float32),
+            }
+
+        def denormalize_output(self, tensor: torch.Tensor) -> torch.Tensor:
+            return tensor
+
+    class _StubTrainer:
+        def __init__(self, config: dict[str, Any]) -> None:
+            self.config = dict(config)
+            self.model = _IdentityModel()
+
+        def fit(self, train: Any, valid: Any, context: RunContext):
+            del train, valid
+            ckpt = context.paths.checkpoint(".pt")
+            ckpt.parent.mkdir(parents=True, exist_ok=True)
+            torch.save({"w": torch.tensor(1.0)}, ckpt)
+            from chem_operator.experiments import MetricEvent, TrainingOutcome
+
+            return TrainingOutcome(
+                history=(MetricEvent(1, "val", "relative_l2", 0.1),),
+                best_epoch=1,
+                timings={"final_training_seconds": 0.2},
+                checkpoint=ckpt,
+                metadata={"n_params": 4},
+            )
+
+        def resolved_config(self) -> dict[str, Any]:
+            return dict(self.config)
+
+        def reported_metrics(self) -> frozenset[str]:
+            return frozenset({"best_valid_relative_l2"})
+
+    from contextlib import nullcontext
+
+    for split_name in ("train", "valid", "test"):
+        (tmp_path / f"toy_{split_name}.h5").write_bytes(b"h5")
+    problem = OperatorProblem(
+        problem_id="toy",
+        fields=("A", "B"),
+        units={"A": "-", "B": "-"},
+        coordinates=("z",),
+        protocol="operator-cartesian-v1",
+        tune_epochs=1,
+        samples=1,
+        project_root=tmp_path,
+        data_dir=tmp_path,
+        runs_root=tmp_path / "runs",
+        ray_dir=tmp_path / "ray",
+    )
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps({"batch_size": 2, "epochs": 1}), encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "toy.py",
+            "--no-tune",
+            "--train-config",
+            str(cfg_path),
+            "--seeds",
+            "1",
+            "2",
+            "--device",
+            "cpu",
+            "--run-id",
+            "prep_parent_only",
+            "--data-cache",
+            "off",
+        ],
+    )
+    args = parse_operator_args(problem)
+    exp = OperatorExperiment(
+        model_id="toy_fno",
+        open_split=lambda split, cache: nullcontext(_ToyDataset()),
+        make_trainer=lambda cfg, ctx: _StubTrainer(cfg),
+        search_space={"batch_size": 2},
+        evaluate=lambda tr, ds, ctx: evaluate_fields(
+            tr, ds, ctx, labels=("A", "B"), coordinate_names=("z",), cases=1
+        ),
+        tune_metric="best_valid_relative_l2",
+    )
+    ctx = run_operator(args, problem, exp, prep_timings={"normalizer_seconds": 1.25})
+    parent_manifest = json.loads(ctx.paths.manifest.read_text(encoding="utf-8"))
+    assert parent_manifest["timings"]["preprocessing_seconds"] == pytest.approx(1.25)
+    for seed in (1, 2):
+        child_manifest = json.loads(
+            ctx.seed_child(seed).paths.manifest.read_text(encoding="utf-8")
+        )
+        assert child_manifest["timings"].get("preprocessing_seconds") is None

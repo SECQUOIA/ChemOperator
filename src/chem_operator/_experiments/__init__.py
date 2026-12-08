@@ -47,9 +47,13 @@ from .data_loading import (
 from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker, synchronize_device
 from .evaluation import (
     DEFAULT_EVALUATION_BATCH_SIZE,
+    accepts_batch_size_kwarg,
+    call_trainer_predict,
     deeponet_training_config,
     evaluate_deeponet,
     measure_prediction_forward,
+    validate_non_negative_timing,
+    validate_positive_batch_size,
 )
 from .metrics import History, MetricEvent, StreamingRegressionMetrics, TimingRecorder
 from .runner import ExperimentResult, ExperimentRunner, ExperimentSpec, SeedTrainer
@@ -135,12 +139,16 @@ __all__ = [
     "default_fno_batch_adapter",
     "default_metric_adapter",
     "DEFAULT_EVALUATION_BATCH_SIZE",
+    "accepts_batch_size_kwarg",
+    "call_trainer_predict",
     "deeponet_training_config",
     "dependency_lock_hash",
     "final_metrics",
     "fingerprint_path",
     "evaluate_deeponet",
     "measure_prediction_forward",
+    "validate_non_negative_timing",
+    "validate_positive_batch_size",
     "git_provenance",
     "hardware_metadata",
     "load_run",

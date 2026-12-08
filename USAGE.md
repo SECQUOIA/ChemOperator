@@ -253,12 +253,15 @@ Canonical runs separate wall-clock durations into explicit manifest stages:
 same `forward()` graph for `data` and `physics` variants (physics loss weights
 `lambda_*` are unused at inference). Controlled CPU and CUDA benchmarks with
 identical inputs, batch size, device, dtype, `model.eval()`, and device
-synchronization confirm that `data` and `physics` variants have comparable
-forward-only `T_inf` (0.91-1.07x on CPU; 0.57-0.84x on CUDA). In prior runs
-whose timer wrapped the full `DataLoader` loop, uncached lazy HDF5 reads
-(`preload=False`) injected approximately 3-4 ms/case of I/O overhead on top of
-the ~1-2 ms/case forward pass, accounting for the archived 3.4-4.1x gap.
-Isolating synchronized forward execution eliminates this caching confounder.
+synchronization show comparable forward-only `T_inf` for `data` and `physics`
+variants (0.91-1.07x on CPU and 0.57-0.84x on CUDA on the archived `best_config`
+architectures), whereas bundling uncached lazy HDF5 reads (`preload=False`)
+inside the legacy `DataLoader` timer adds roughly 3-4 ms/case on top of a
+~1-2 ms/case forward pass. Because historical manifests did not record
+`data_cache` flags directly, data-loading and caching differences (or host I/O
+contention) are the primary mechanism supported by this benchmark to explain
+the archived 3.4-4.1x gap; isolating synchronized forward execution eliminates
+that confounder going forward.
 
 ### Reference solver timing (`T_ref` vs. `T_data / N_retained`)
 

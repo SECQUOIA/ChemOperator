@@ -19,7 +19,13 @@ import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 
 from .device import synchronize_device
-from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE, measure_prediction_forward
+from .evaluation import (
+    DEFAULT_EVALUATION_BATCH_SIZE,
+    accepts_batch_size_kwarg,
+    measure_prediction_forward,
+    validate_non_negative_timing,
+    validate_positive_batch_size,
+)
 from .runner import ExperimentRunner, ExperimentSpec
 from .seeds import resolve_train_config, train_final
 from .types import EvaluationOutcome
@@ -242,14 +248,11 @@ def _resolve_preprocessing_timings(
     if prep_timings is not None:
         normalized_timings = {}
         for key, raw in prep_timings.items():
-            value = float(raw)
-            if not math.isfinite(value) or value < 0.0:
-                raise ValueError(f"prep_timings[{key!r}] must be finite and non-negative.")
-            normalized_timings[str(key)] = value
+            normalized_timings[str(key)] = validate_non_negative_timing(
+                raw, f"prep_timings[{key!r}]"
+            )
     if prep_seconds is not None:
-        total = float(prep_seconds)
-        if not math.isfinite(total) or total < 0.0:
-            raise ValueError("prep_seconds must be finite and non-negative.")
+        total = validate_non_negative_timing(prep_seconds, "prep_seconds")
         return total, normalized_timings
     if normalized_timings is not None:
         return float(sum(normalized_timings.values())), normalized_timings
@@ -345,7 +348,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
                 result = run_runner.run(trainer, train, valid, test,
                                         config=trainer.resolved_config(), evaluator=experiment.evaluate,
                                         tuning=tuning if run_runner is runner else None,
-                                        preprocessing_seconds=resolved_prep_seconds,
+                                        preprocessing_seconds=resolved_prep_seconds if run_runner is runner else None,
                                         complete=False)
             if experiment.after_run is not None:
                 try:
@@ -382,19 +385,22 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
     arrays.update({axis: [] for axis in coordinate_names})
     per_case, per_case_fields = [], []
     if batch_size is None:
-        batch_size = int(trainer.config["batch_size"])
+        batch_size = validate_positive_batch_size(trainer.config["batch_size"])
     else:
-        batch_size = int(batch_size)
+        batch_size = validate_positive_batch_size(batch_size)
     eval_started = time.perf_counter()
     inference_seconds = 0.0
     predict_wall_seconds: float | None = None
     inference_scope = "model_forward"
+    recorded_batch_size: int | None = batch_size
     # DeepXDE can change PyTorch's default device; keep freshly read references on CPU.
     with torch.no_grad(), torch.device("cpu"):
         if predict is None:
             model = trainer.model.to(context.device).eval()
             predicted, offset = None, 0
         else:
+            if not accepts_batch_size_kwarg(predict):
+                recorded_batch_size = None
             raw_predicted, inference_seconds, predict_wall_seconds, inference_scope = (
                 measure_prediction_forward(
                     trainer,
@@ -451,7 +457,7 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
     eval_meta: dict[str, Any] = {
         "evaluation_seconds": evaluation_seconds,
         "inference_scope": inference_scope,
-        "inference_batch_size": int(batch_size),
+        "inference_batch_size": recorded_batch_size,
     }
     if predict_wall_seconds is not None:
         eval_meta["predict_wall_seconds"] = predict_wall_seconds

@@ -264,6 +264,8 @@ class DeepONetTrainer:
     ) -> torch.Tensor:
         if self.model is None or self.coordinate_scaler is None:
             raise RuntimeError("Fit or load a DeepONet checkpoint before prediction.")
+        if batch_size is not None and (isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer))):
+            raise TypeError(f"batch_size must be a positive integer, got {type(batch_size).__name__}.")
         effective_batch_size = (
             self.config.batch_size if batch_size is None else int(batch_size)
         )
@@ -889,6 +891,8 @@ class OperatorTrainer:
     ) -> Any:
         if self.model is None:
             raise RuntimeError("Fit or load an FNO checkpoint before prediction.")
+        if batch_size is not None and (isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer))):
+            raise TypeError(f"batch_size must be a positive integer, got {type(batch_size).__name__}.")
         effective_batch_size = (
             int(self.config["batch_size"]) if batch_size is None else int(batch_size)
         )
