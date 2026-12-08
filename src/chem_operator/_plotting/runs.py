@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable, Sequence
 from datetime import datetime
+import json
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -16,6 +17,9 @@ from chem_operator._experiments.comparison import (
     validate_complete_run, validate_model_comparison,
 )
 from chem_operator._plotting.plots import (
+    _case_parameters_for_id,
+    _coordinate_bounds,
+    _format_unit_label,
     plot_experiment_histories, plot_operator_runs, plot_tuning_comparison, plot_tuning_progress,
     select_channels,
     set_log_xscale,
@@ -242,6 +246,7 @@ def _overlay(group: tuple[RunArtifacts, ...], destination: Path, cases: int,
     if any(prediction_key not in sample or sample[prediction_key].shape != reference.shape
            for sample in data):
         return None
+    units = group[0].manifest.get("units") or {}
     fig, axes = plt.subplots(channels, count, squeeze=False,
                             figsize=(5 * count, 2.8 * channels))
     for column in range(count):
@@ -255,7 +260,7 @@ def _overlay(group: tuple[RunArtifacts, ...], destination: Path, cases: int,
                 prediction = sample[prediction_key]
                 values = prediction[column, :, channel] if channel_last else prediction[column, channel]
                 axis.plot(coordinate, values, label=str(run.manifest["model_id"]))
-            axis.set_ylabel(str(label))
+            axis.set_ylabel(_format_unit_label(str(label), units))
             if xlog:
                 set_log_xscale(axis, coordinate)
             axis.grid(alpha=0.2)
@@ -270,6 +275,66 @@ def _overlay(group: tuple[RunArtifacts, ...], destination: Path, cases: int,
     fig.savefig(path)
     plt.close(fig)
     return path
+
+
+def _write_comparison_case_metadata(
+    group: tuple[RunArtifacts, ...],
+    destination: Path,
+    cases: int,
+) -> Path | None:
+    """Persist plotted test-case metadata alongside comparison figures."""
+    leader = group[0].best_member
+    data = read_reconstructions(leader.path)
+    if "case_ids" not in data:
+        return None
+    count = min(cases, len(data["case_ids"]))
+    if count < 1:
+        return None
+    axis_names: list[str]
+    if "pfr_reference" in data:
+        axis_names = [name for name in ("z", "r") if name in data]
+    elif "coordinate_names" in data:
+        axis_names = [str(name) for name in data["coordinate_names"].tolist() if str(name) in data]
+    else:
+        coords = leader.manifest.get("coordinates") or ("coordinate",)
+        axis_names = [str(coords[0])] if "coordinates" in data else []
+
+    plotted_cases: list[dict[str, object]] = []
+    for index in range(count):
+        raw_id = data["case_ids"][index]
+        case_id: int | str = int(raw_id) if isinstance(raw_id, (int, np.integer)) else str(raw_id)
+        bounds: dict[str, dict[str, float | int | None]] = {}
+        if "coordinates" in data and axis_names and axis_names[0] not in data:
+            bounds[axis_names[0]] = _coordinate_bounds(data["coordinates"][index])
+        else:
+            for axis in axis_names:
+                bounds[axis] = _coordinate_bounds(data[axis][index])
+        entry: dict[str, object] = {
+            "plot_index": index,
+            "case_id": case_id,
+            "coordinate_bounds": bounds,
+        }
+        params = _case_parameters_for_id(leader, data, index, case_id)
+        if params is not None:
+            entry["parameters"] = params
+        plotted_cases.append(entry)
+
+    payload = {
+        "problem_id": leader.manifest.get("problem_id"),
+        "benchmark_protocol_id": leader.manifest.get("benchmark_protocol_id"),
+        "models": [str(run.manifest["model_id"]) for run in group],
+        "run_ids": [run.path.name for run in group],
+        "units": dict(leader.manifest.get("units") or {}),
+        "selected_test_case_ids": [entry["case_id"] for entry in plotted_cases],
+        "cases": plotted_cases,
+    }
+    destination.mkdir(parents=True, exist_ok=True)
+    meta_path = destination / "case_metadata.json"
+    meta_path.write_text(
+        json.dumps(payload, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    return meta_path
 
 
 def _run_plot_name(run: RunArtifacts) -> Path:
@@ -308,6 +373,9 @@ def _plot_comparison(runs: tuple[RunArtifacts, ...], destination: Path, *, cases
         path = _overlay(runs, destination, cases, labels, xlog=xlog)
         if path is not None:
             saved.append(path)
+        case_meta = _write_comparison_case_metadata(runs, destination, cases)
+        if case_meta is not None:
+            saved.append(case_meta)
     return saved
 
 

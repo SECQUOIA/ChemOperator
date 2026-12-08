@@ -48,9 +48,35 @@ class CoordinateScaler:
         return 2.0 * (coordinates - minimum) / span - 1.0
 
 
+POD_AUTO_RANK_VARIANCE_THRESHOLD = 0.999
+
+
+def format_search_space_parameter(
+    name: str,
+    value: Any,
+    *,
+    pod_variance_threshold: float = POD_AUTO_RANK_VARIANCE_THRESHOLD,
+) -> str:
+    """Format a search-space entry for tables and metadata.
+
+    When ``name == "latent_width"`` and ``value == 0``, labels the sentinel
+    explicitly as automatic POD rank selection at ``pod_variance_threshold``.
+    """
+    if name == "latent_width" and value == 0:
+        pct = pod_variance_threshold * 100.0
+        return f"auto (POD rank at tau_POD={pct:.1f}%)"
+    return str(value)
+
+
 @dataclass(frozen=True)
 class DeepONetTrainingConfig:
-    """DeepONet architecture and optimization settings."""
+    """DeepONet architecture and optimization settings.
+
+    Note: In POD-DeepONet search spaces or exported summaries, a sentinel
+    ``latent_width = 0`` denotes automatic POD rank selection retaining
+    ``POD_AUTO_RANK_VARIANCE_THRESHOLD`` (99.9%) of normalized training
+    variance rather than a zero-width latent layer.
+    """
 
     loss: Literal["relative_l2", "mse"] = "relative_l2"
     epochs: int = 2000
