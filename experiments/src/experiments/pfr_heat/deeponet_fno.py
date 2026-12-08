@@ -320,11 +320,14 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
             "r",
         )
     }
+    from chem_operator.experiments import validate_positive_batch_size
+
+    resolved_batch_size = validate_positive_batch_size(batch_size)
     eval_started = time.perf_counter()
     inference_seconds = 0.0
     with torch.no_grad():
         for batch in DataLoader(
-            data, batch_size=int(batch_size)
+            data, batch_size=resolved_batch_size
         ):
             pfr_branch = batch["pfr_branch"].to(context.device)
             z = batch["z"].to(context.device)
@@ -395,7 +398,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
         metadata={
             "evaluation_seconds": evaluation_seconds,
             "inference_scope": "model_forward",
-            "inference_batch_size": int(batch_size),
+            "inference_batch_size": resolved_batch_size,
         },
     )
 

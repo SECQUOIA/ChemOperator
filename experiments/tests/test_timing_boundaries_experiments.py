@@ -674,3 +674,324 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
     assert 0.015 <= rec_q2d.metadata["solver_wall_time"] <= rec_q2d.metadata["wall_time"]
     assert rec_q2d.metadata["wall_time_scope"] == "end_to_end_wrapper"
     assert rec_q2d.metadata["solver_wall_time_scope"] == "solver_subprocess"
+
+
+def test_evaluators_reject_bool_and_float_batch_size_and_q2d_legacy_predict_metadata(
+    tmp_path: Path,
+) -> None:
+    """Evaluators reject bool/float batch_size before coercion, and legacy Q2D predict logs None."""
+    from experiments.cstr import fno as cstr_fno
+    from experiments.packed_bed_1d import fno as pb_fno
+    from experiments.pfr import fno as pfr_fno
+    from experiments.pipe_flow import physics_deeponet as pipe_phys
+    from experiments.q2d import common as q2d_common
+
+    ctx = RunContext(
+        paths=RunPaths(tmp_path / "eval_validation"),
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    dummy_trainer = SimpleNamespace(model=nn.Linear(1, 1), config={"batch_size": 4})
+    for fn in (cstr_fno.evaluate, pb_fno.evaluate, pfr_fno.evaluate):
+        for bad_bs in (True, 2.9):
+            with pytest.raises(TypeError):
+                fn(dummy_trainer, None, ctx, batch_size=bad_bs)  # type: ignore[arg-type]
+
+    pfr_norm, wall_norm = _make_pfr_heat_normalizers()
+    dataset = _StubPFRHeatDataset(n_cases=2)
+    for bad_bs in (True, 2.9):
+        with pytest.raises(TypeError):
+            pfr_heat_fno.evaluate_run(
+                dummy_trainer, dataset, ctx, pfr_norm, wall_norm, batch_size=bad_bs  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError):
+            pfr_heat_deeponet_fno.evaluate_run(
+                dummy_trainer, dataset, ctx, pfr_norm, wall_norm, batch_size=bad_bs  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError):
+            pipe_phys.evaluate_run(
+                dummy_trainer, dataset, ctx, SimpleNamespace(), batch_size=bad_bs  # type: ignore[arg-type]
+            )
+
+    # Legacy 2-arg trainer.predict passed to evaluate_q2d_deeponet must record inference_batch_size=None
+    class _StubQ2DDeepONetAdapter(Dataset):
+        labels = ("T", "P")
+
+        def __init__(self) -> None:
+            self.case_coordinates = [
+                {"z": torch.linspace(0.0, 1.0, 2), "r": torch.linspace(0.0, 1.0, 2)}
+                for _ in range(2)
+            ]
+
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, idx: int) -> dict[str, Any]:
+            del idx
+            return {"target": torch.ones(4, 2, dtype=torch.float32)}
+
+        def field_output(self, values: torch.Tensor) -> torch.Tensor:
+            return values.movedim(-1, -2).reshape(*values.shape[:-2], 2, 2, 2)
+
+        def denormalize_output(self, output: torch.Tensor) -> torch.Tensor:
+            return output
+
+    class _LegacyTwoArgTrainer:
+        config = {"batch_size": 4}
+
+        def predict(self, data: Any, context: RunContext) -> torch.Tensor:
+            del context
+            return torch.ones(len(data), 4, 2, dtype=torch.float32)
+
+    outcome = q2d_common.evaluate_q2d_deeponet(
+        _LegacyTwoArgTrainer(),  # type: ignore[arg-type]
+        _StubQ2DDeepONetAdapter(),  # type: ignore[arg-type]
+        ctx,
+        cases=1,
+    )
+    assert outcome.metadata["inference_batch_size"] is None
+
+
+def test_multi_seed_q2d_save_benchmarks_includes_shared_preprocessing_and_tuning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-seed Q2D preserves parent-only preprocessing ownership while populating per-seed cost_model.json."""
+    import json
+    from contextlib import nullcontext
+    from chem_operator.experiments import MetricEvent, TrainingOutcome
+    from experiments.q2d import common as q2d_common
+    from experiments.q2d import fno as q2d_fno
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    for split_name in ("train", "valid", "test"):
+        (data_dir / f"{q2d_common.PROBLEM_ID}_{split_name}.h5").write_bytes(b"h5")
+
+    # Seed a schema-valid completed tuned source run so --no-tune --train-config carries known ray_tuning_seconds
+    from chem_operator.experiments import ExperimentRunner, ExperimentSpec
+
+    source_ctx = RunContext.create(
+        tmp_path / "source_runs",
+        problem=q2d_common.PROBLEM_ID,
+        model="fno",
+        run_id="tuned_source",
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    source_run = source_ctx.paths.run_dir
+    source_spec = ExperimentSpec(
+        problem_id=q2d_common.PROBLEM_ID,
+        model_id="fno",
+        benchmark_protocol_id=q2d_common.PROBLEM.protocol,
+        dataset_fingerprints={"train": "a", "validation": "b", "test": "c"},
+        fields=q2d_common.OUTPUT_LABELS,
+        channels=q2d_common.OUTPUT_LABELS,
+        units=q2d_common.PROBLEM.units,
+        coordinates=q2d_common.COORDINATE_NAMES,
+        selected_test_case_ids=(0,),
+        tuning_budget={"samples": 1, "epochs": 1},
+    )
+    source_runner = ExperimentRunner(source_ctx, source_spec)
+    source_runner.start()
+    source_runner.artifacts.write_best_config({"batch_size": 2, "epochs": 1})
+    source_runner.artifacts.write_tuning_trials(())
+    source_runner.artifacts.write_history((MetricEvent(1, "val", "data_loss", 0.1),))
+    source_runner.artifacts.write_metrics({"relative_l2": 0.1})
+    source_runner.artifacts.write_reconstructions(case_ids=np.array([0]))
+    torch.save({"w": torch.tensor(1.0)}, source_ctx.paths.checkpoint(".pt"))
+    source_runner.artifacts.mark_completed(
+        timings={
+            "data_generation_seconds": 0.0,
+            "tuning_seconds": 3.5,
+            "final_training_seconds": 0.0,
+            "inference_seconds": 0.0,
+        }
+    )
+
+    norm_sleep_s = 0.025
+
+    def _fake_fit_normalizer(_path: Path, _max_cases: int | None):
+        time.sleep(norm_sleep_s)
+        return SimpleNamespace(), (1.0, 0.1), (4, 3)
+
+    class _StubQ2DFieldDataset(Dataset):
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, idx: int) -> dict[str, Any]:
+            del idx
+            return {
+                "x": torch.ones(2, 4, 3, dtype=torch.float32),
+                "y": torch.ones(len(q2d_common.OUTPUT_LABELS), 4, 3, dtype=torch.float32),
+                "z": torch.linspace(0.0, 1.0, 4, dtype=torch.float32),
+                "r": torch.linspace(0.0, 0.1, 3, dtype=torch.float32),
+            }
+
+        def denormalize_output(self, tensor: torch.Tensor) -> torch.Tensor:
+            return tensor
+
+        def physical_item(self, idx: int) -> dict[str, Any]:
+            item = self[idx]
+            return {**item, "metadata": {}}
+
+    class _StubModel(nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return torch.ones(
+                x.shape[0], len(q2d_common.OUTPUT_LABELS), x.shape[2], x.shape[3], dtype=x.dtype
+            )
+
+    class _StubQ2DTrainer:
+        def __init__(self, config: dict[str, Any]) -> None:
+            self.config = dict(config)
+            self.model = _StubModel()
+
+        def fit(self, train: Any, valid: Any, context: RunContext) -> TrainingOutcome:
+            del train, valid
+            ckpt = context.paths.checkpoint(".pt")
+            ckpt.parent.mkdir(parents=True, exist_ok=True)
+            torch.save({"w": torch.tensor(1.0)}, ckpt)
+            return TrainingOutcome(
+                history=(MetricEvent(1, "val", "data_loss", 0.05),),
+                best_epoch=1,
+                timings={"final_training_seconds": 1.25},
+                checkpoint=ckpt,
+                metadata={"n_params": 8},
+            )
+
+        def resolved_config(self) -> dict[str, Any]:
+            return dict(self.config)
+
+        def reported_metrics(self) -> frozenset[str]:
+            return frozenset({"best_valid_data_loss"})
+
+    monkeypatch.setattr(q2d_common, "fit_normalizer", _fake_fit_normalizer)
+    monkeypatch.setattr(
+        q2d_common,
+        "reader_split",
+        lambda *_a, **_kw: nullcontext(_StubQ2DFieldDataset()),
+    )
+    monkeypatch.setattr(
+        q2d_common,
+        "make_trainer",
+        lambda _mf, cfg, _ctx, _norm, _geom, _shape: _StubQ2DTrainer(cfg),
+    )
+
+    mesh_path = data_dir / "q2d_cmr_4x3.h5"
+    mesh_path.write_bytes(b"mesh")
+    mesh_item = q2d_common.MeshFile(path=mesh_path, n_z=4, n_r=3)
+    monkeypatch.setattr(q2d_fno, "discover_mesh_files", lambda _dd: [mesh_item])
+    monkeypatch.setattr(
+        q2d_fno,
+        "benchmark_meshes",
+        lambda *_a, **_kw: pd.DataFrame(
+            [
+                {
+                    "dataset_file": mesh_path.name,
+                    "case_index": 0,
+                    "n_z": 4,
+                    "n_r": 3,
+                    "mesh_points": 12,
+                    "case_wall_time_s": 10.0,
+                    "solver_wall_time_s": 9.0,
+                    "fno_wall_time_s": 0.1,
+                    "normalized_relative_l2": 0.01,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        q2d_fno,
+        "dataset_generation_costs",
+        lambda _dd: {
+            "train_data_generation_seconds": 3.0,
+            "train_data_cases": 2,
+            "valid_data_generation_seconds": 2.0,
+            "valid_data_cases": 2,
+            "data_generation_seconds": 5.0,
+            "data_generation_cases": 4,
+            "mean_case_wall_time_s": 1.25,
+            "median_case_wall_time_s": 1.25,
+            "solver_data_generation_seconds": 4.5,
+            "mean_solver_wall_time_s": 1.125,
+        },
+    )
+    monkeypatch.setattr(
+        q2d_fno,
+        "find_superresolution_pair",
+        lambda *_a, **_kw: (mesh_item, 0, mesh_item, 0),
+    )
+    monkeypatch.setattr(
+        q2d_fno,
+        "make_adapter",
+        lambda *_a, **_kw: (SimpleNamespace(close=lambda: None), _StubQ2DFieldDataset()),
+    )
+    monkeypatch.setattr(
+        q2d_fno,
+        "complete_fno_evaluation",
+        lambda _m, _x, _d, shape, *, device: torch.ones(
+            len(q2d_common.OUTPUT_LABELS), *shape, dtype=torch.float32
+        ),
+    )
+
+    problem = q2d_common.OperatorProblem(
+        problem_id=q2d_common.PROBLEM_ID,
+        fields=q2d_common.OUTPUT_LABELS,
+        units=q2d_common.PROBLEM.units,
+        coordinates=q2d_common.COORDINATE_NAMES,
+        protocol=q2d_common.PROBLEM.protocol,
+        tune_epochs=1,
+        samples=1,
+        project_root=tmp_path,
+        data_dir=data_dir,
+        runs_root=tmp_path / "runs",
+        ray_dir=tmp_path / "ray",
+    )
+    monkeypatch.setattr(q2d_common, "PROBLEM", problem)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "fno.py",
+            "--no-tune",
+            "--train-config",
+            str(source_run),
+            "--seeds",
+            "1",
+            "2",
+            "--device",
+            "cpu",
+            "--run-id",
+            "q2d_multiseed_prep",
+            "--data-cache",
+            "off",
+        ],
+    )
+    args = q2d_common.parse_args()
+    q2d_common.run_model(
+        args,
+        "fno",
+        lambda cfg, device: _StubModel(),
+        {"batch_size": 2},
+        after_run=q2d_fno.save_benchmarks,
+    )
+
+    parent_dir = problem.runs_root / q2d_common.PROBLEM_ID / "fno" / "q2d_multiseed_prep"
+    parent_manifest = json.loads((parent_dir / "manifest.json").read_text(encoding="utf-8"))
+    shared_prep = parent_manifest["timings"]["preprocessing_seconds"]
+    assert shared_prep >= norm_sleep_s * 0.8
+
+    for seed in (1, 2):
+        seed_dir = parent_dir / "seeds" / str(seed)
+        child_manifest = json.loads((seed_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert child_manifest["timings"].get("preprocessing_seconds") is None
+        cost_model = json.loads((seed_dir / "cost_model.json").read_text(encoding="utf-8"))
+        assert cost_model["preprocessing_seconds"] == pytest.approx(shared_prep)
+        assert cost_model["ray_tuning_seconds"] == pytest.approx(3.5)
+        expected_offline = 5.0 + shared_prep + 3.5 + 1.25
+        assert cost_model["offline_seconds"] == pytest.approx(expected_offline)
+        expected_break_even = expected_offline / (10.0 - 0.1)
+        assert cost_model["resolutions"][0]["break_even_evaluations"] == pytest.approx(
+            expected_break_even
+        )
+

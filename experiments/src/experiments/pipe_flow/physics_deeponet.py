@@ -229,13 +229,16 @@ def evaluate_run(
     *,
     batch_size: int = DEFAULT_EVALUATION_BATCH_SIZE,
 ):
+    from chem_operator.experiments import validate_positive_batch_size
+
+    resolved_batch_size = validate_positive_batch_size(batch_size)
     model = trainer.model.to(context.device).eval()
     scores = StreamingRegressionMetrics()
     stored = {k: [] for k in ("reference","prediction","coordinates")}
     eval_started = time.perf_counter()
     inference_seconds = 0.0
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=int(batch_size)):
+        for batch in DataLoader(data, batch_size=resolved_batch_size):
             branch = batch["branch"].to(context.device)
             coords = batch["coordinates"].to(context.device)
             radius = batch["radius"].to(context.device)
@@ -260,7 +263,7 @@ def evaluate_run(
         metadata={
             "evaluation_seconds": evaluation_seconds,
             "inference_scope": "model_forward",
-            "inference_batch_size": int(batch_size),
+            "inference_batch_size": resolved_batch_size,
         },
     )
 

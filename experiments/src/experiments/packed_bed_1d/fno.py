@@ -206,9 +206,14 @@ def evaluate(
         raise ValueError("reconstruction_cases must be positive.")
     if trainer.model is None:
         raise RuntimeError("Train or load an FNO before evaluation.")
-    resolved_batch_size = (
-        int(trainer.config["batch_size"]) if batch_size is None else int(batch_size)
+    from chem_operator.experiments import (
+        accepts_batch_size_kwarg,
+        call_trainer_predict,
+        validate_positive_batch_size,
     )
+
+    raw_batch_size = trainer.config["batch_size"] if batch_size is None else batch_size
+    resolved_batch_size = validate_positive_batch_size(raw_batch_size)
     metrics = StreamingRegressionMetrics()
     arrays: dict[str, list[Any]] = {
         "case_ids": [],
@@ -216,13 +221,6 @@ def evaluate(
         "reference": [],
         "prediction": [],
     }
-    from chem_operator.experiments import (
-        accepts_batch_size_kwarg,
-        call_trainer_predict,
-        validate_positive_batch_size,
-    )
-
-    resolved_batch_size = validate_positive_batch_size(resolved_batch_size)
     eval_started = time.perf_counter()
     forwarded = accepts_batch_size_kwarg(trainer.predict)
     predicted, inference_seconds, predict_seconds, inference_scope = (

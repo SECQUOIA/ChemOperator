@@ -339,6 +339,10 @@ class ExperimentRunner:
             else:
                 self.artifacts.write_tuning_trials(tuning.trials)
                 tuning_seconds = tuning.tuning_seconds
+            early_parent_timings: dict[str, float] = {"tuning_seconds": tuning_seconds}
+            if resolved_prep is not None:
+                early_parent_timings["preprocessing_seconds"] = resolved_prep
+            self.artifacts.update_manifest(timings=early_parent_timings)
             results: list[ExperimentResult] = []
             for seed in requested:
                 child = self.context.seed_child(seed)

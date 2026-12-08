@@ -723,3 +723,50 @@ def test_multi_seed_run_operator_records_preprocessing_only_on_parent(
             ctx.seed_child(seed).paths.manifest.read_text(encoding="utf-8")
         )
         assert child_manifest["timings"].get("preprocessing_seconds") is None
+
+
+def test_accepts_batch_size_kwarg_rejects_positional_only_parameter(tmp_path: Path) -> None:
+    """Positional-only batch_size parameters are not invoked via keyword argument."""
+    from chem_operator._experiments.evaluation import (
+        accepts_batch_size_kwarg,
+        call_trainer_predict,
+        measure_prediction_forward,
+    )
+
+    def _pos_only_predict(data: Any, context: Any, batch_size: int = 4, /) -> tuple[Any, int]:
+        del data, context
+        return ("pos_only", batch_size)
+
+    def _kw_only_predict(data: Any, context: Any, *, batch_size: int = 4) -> tuple[Any, int]:
+        del data, context
+        return ("kw_only", batch_size)
+
+    def _var_kw_predict(data: Any, context: Any, **kwargs: Any) -> dict[str, Any]:
+        del data, context
+        return dict(kwargs)
+
+    assert accepts_batch_size_kwarg(_pos_only_predict) is False
+    assert accepts_batch_size_kwarg(_kw_only_predict) is True
+    assert accepts_batch_size_kwarg(_var_kw_predict) is True
+
+    ctx = RunContext(
+        paths=RunPaths(tmp_path / "pos_only"),
+        seed=0,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    trainer = SimpleNamespace(predict=_pos_only_predict)
+    assert call_trainer_predict(trainer, "data", ctx, batch_size=8) == ("pos_only", 4)
+
+    def _pos_only_callback(
+        tr: Any, data: Any, context: Any, batch_size: int = 4, /
+    ) -> tuple[Any, int]:
+        del tr, data, context
+        return ("cb_pos_only", batch_size)
+
+    pred, _inf_s, _wall_s, scope = measure_prediction_forward(
+        SimpleNamespace(), _pos_only_callback, "data", ctx, batch_size=8
+    )
+    assert pred == ("cb_pos_only", 4)
+    assert scope == "predict_wall"
+

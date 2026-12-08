@@ -463,17 +463,56 @@ def search_space():
 
 MODEL_ID = "fno"
 
-def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
-    from chem_operator.experiments import ArtifactStore, fingerprint_path
+def save_benchmarks(
+    trainer,
+    result,
+    *,
+    data_dir,
+    normalizer,
+    geometry,
+    shape,
+    preprocessing_seconds: float | None = None,
+):
+    from chem_operator.experiments import (
+        ArtifactStore,
+        fingerprint_path,
+        validate_non_negative_timing,
+    )
     output = result.context.paths.run_dir
     mesh_files = discover_mesh_files(data_dir)
     frame = benchmark_meshes(trainer.model,normalizer,geometry,mesh_files,device=result.context.device)
     frame.to_csv(output / "mesh_benchmark.csv",index=False)
     store = ArtifactStore(result.context)
     timings = store.read_manifest()["timings"]
-    costs = build_cost_model(frame,shape,ray_tuning_seconds=timings["tuning_seconds"],
-                            final_training_seconds=timings["final_training_seconds"],data_dir=data_dir,
-                            preprocessing_seconds=float(timings.get("preprocessing_seconds") or 0.0))
+    parent_timings: dict[str, Any] = {}
+    if result.context.paths.is_seed_child:
+        parent_store = ArtifactStore(result.context.paths.root_run_dir)
+        if parent_store.paths.manifest.is_file():
+            parent_timings = parent_store.read_manifest().get("timings", {})
+    raw_prep = timings.get("preprocessing_seconds")
+    if raw_prep is None:
+        raw_prep = (
+            preprocessing_seconds
+            if preprocessing_seconds is not None
+            else parent_timings.get("preprocessing_seconds")
+        )
+    resolved_prep = (
+        validate_non_negative_timing(raw_prep, "preprocessing_seconds")
+        if raw_prep is not None
+        else 0.0
+    )
+    raw_tuning = timings.get("tuning_seconds")
+    if not raw_tuning and parent_timings.get("tuning_seconds") is not None:
+        raw_tuning = parent_timings["tuning_seconds"]
+    resolved_tuning = validate_non_negative_timing(raw_tuning or 0.0, "ray_tuning_seconds")
+    costs = build_cost_model(
+        frame,
+        shape,
+        ray_tuning_seconds=resolved_tuning,
+        final_training_seconds=timings["final_training_seconds"],
+        data_dir=data_dir,
+        preprocessing_seconds=resolved_prep,
+    )
     (output / "cost_model.json").write_text(json.dumps(costs,indent=2,allow_nan=False)+"\n")
     provenance = {item.path.name: fingerprint_path(item.path) for item in mesh_files}
     coarse,ci,fine,fi = find_superresolution_pair(mesh_files,normalizer,geometry,shape)
