@@ -199,3 +199,26 @@ def test_rejection_ledger_boundary_all_rejected_and_zero_rejected(
             assert int(h5.attrs["n_rejected"]) == 0
             assert int(h5.attrs["n_attempted"]) == 4
             assert json.loads(h5.attrs["rejections"]) == []
+
+
+def test_mutated_tracked_record_list_requires_explicit_reconciliation(
+    tmp_path: Path,
+) -> None:
+    sim = _FlakySimulator(fail_threshold=0.5)
+    gen = SimulationDatasetGenerator(sim, tmp_path, seed=42)
+    records = gen.generate_split("train", n_cases=10, seed=42)
+    assert len(records) >= 2
+    assert len(gen.rejection_ledger("train")) >= 1
+
+    # Mutating a tracked list after generation must raise instead of silently dropping rejections.
+    records.pop()
+    with pytest.raises(ValueError, match="modified after generation"):
+        gen.save_split("train", records, overwrite=True)
+
+    # Passing explicit rejections reconciles cleanly.
+    explicit_rejections = gen.rejection_ledger("train")
+    gen.save_split("train", records, overwrite=True, rejections=explicit_rejections)
+    with h5py.File(tmp_path / "flaky_sim_train.h5", "r") as h5:
+        assert int(h5.attrs["n_cases"]) == len(records)
+        assert int(h5.attrs["n_rejected"]) == len(explicit_rejections)
+        assert int(h5.attrs["n_attempted"]) == len(records) + len(explicit_rejections)

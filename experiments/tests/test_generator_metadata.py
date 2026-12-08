@@ -226,72 +226,69 @@ def test_packed_bed_metadata_units_exact_species_and_hdf5(tmp_path: Path, monkey
 
     pb_name = "experiments.packed_bed_1d.dataset_generator"
     was_loaded = pb_name in sys.modules
-    had_scikits = "scikits" in sys.modules
     had_odes = "scikits.odes" in sys.modules
-    injected = False
-    if not had_odes:
+    with monkeypatch.context() as mp:
+        injected = False
+        if not had_odes:
+            try:
+                import scikits.odes  # noqa: F401
+            except ImportError:
+                existing_scikits = sys.modules.get("scikits")
+                scikits_pkg = existing_scikits or types.ModuleType("scikits")
+                odes_mod = types.ModuleType("scikits.odes")
+                odes_mod.dae = lambda *a, **kw: None
+                if existing_scikits is None:
+                    mp.setitem(sys.modules, "scikits", scikits_pkg)
+                mp.setattr(scikits_pkg, "odes", odes_mod, raising=False)
+                mp.setitem(sys.modules, "scikits.odes", odes_mod)
+                injected = True
         try:
-            import scikits.odes  # noqa: F401
-        except ImportError:
-            scikits_pkg = sys.modules.get("scikits") or types.ModuleType("scikits")
-            odes_mod = types.ModuleType("scikits.odes")
-            odes_mod.dae = lambda *a, **kw: None
-            scikits_pkg.odes = odes_mod
-            if not had_scikits:
-                sys.modules["scikits"] = scikits_pkg
-            sys.modules["scikits.odes"] = odes_mod
-            injected = True
-    try:
-        pb_mod = importlib.reload(importlib.import_module(pb_name))
-        pb_sim = pb_mod.PackedBed1DSim()
-        pb_case = pb_sim.make_case(
-            {
-                "T0": 673.15,
-                "P0": 5.0e5,
-                "inlet_velocity": 1.5e-3,
-                "inlet_nh3_mole_fraction": 0.985,
-                "wall_temperature": 723.0,
-                "diluent_species": "AR",
-                "length": 5.0e-2,
-                "radius": 5.0e-3,
-                "porosity": 0.5,
-                "tortuosity": 2.0,
-                "particle_diameter": 3.37e-4,
-                "specific_surface_area": 3.5e6,
-                "heat_transfer_coefficient": 1.0e2,
-                "solve_energy": True,
-                "membrane_present": False,
-                "membrane_permeability": 1.0e-15,
-                "membrane_thickness": 3.0e-6,
-                "membrane_species": "H2",
-                "sweep_pressure": 1.0e5,
-                "first_step_size": 1.0e-15,
-                "atol": 1.0e-14,
-                "rtol": 1.0e-6,
-                "max_steps": 100,
-            }
-        )
+            pb_mod = importlib.reload(importlib.import_module(pb_name))
+            pb_sim = pb_mod.PackedBed1DSim()
+            pb_case = pb_sim.make_case(
+                {
+                    "T0": 673.15,
+                    "P0": 5.0e5,
+                    "inlet_velocity": 1.5e-3,
+                    "inlet_nh3_mole_fraction": 0.985,
+                    "wall_temperature": 723.0,
+                    "diluent_species": "AR",
+                    "length": 5.0e-2,
+                    "radius": 5.0e-3,
+                    "porosity": 0.5,
+                    "tortuosity": 2.0,
+                    "particle_diameter": 3.37e-4,
+                    "specific_surface_area": 3.5e6,
+                    "heat_transfer_coefficient": 1.0e2,
+                    "solve_energy": True,
+                    "membrane_present": False,
+                    "membrane_permeability": 1.0e-15,
+                    "membrane_thickness": 3.0e-6,
+                    "membrane_species": "H2",
+                    "sweep_pressure": 1.0e5,
+                    "first_step_size": 1.0e-15,
+                    "atol": 1.0e-14,
+                    "rtol": 1.0e-6,
+                    "max_steps": 100,
+                }
+            )
 
-        def _fake_solve(self):
-            y0, _ = self.initial_state()
-            return np.array([0.0, self.length]), np.vstack([y0, y0])
+            def _fake_solve(self):
+                y0, _ = self.initial_state()
+                return np.array([0.0, self.length]), np.vstack([y0, y0])
 
-        monkeypatch.setattr(pb_mod._PackedBedModel, "solve", _fake_solve)
-        pb_rec = pb_sim.run_case(pb_case)
-        _assert_units_cover_record(
-            pb_rec,
-            {"z": "m", "rhou": "kg/(m^2 s)", "P": "Pa", "T": "K", "Y": "-", "X": "-", "Z": "-", "velocity": "m/s"},
-        )
-        assert list(pb_rec.metadata["gas_species"]) == expected_gas_species
-        assert list(pb_rec.metadata["surface_species"]) == expected_surf_species
-        stored = _roundtrip_hdf5_metadata(pb_sim, pb_rec, tmp_path)
-        assert stored["units"] == pb_rec.metadata["units"]
-        assert stored["gas_species"] == expected_gas_species
-        assert stored["surface_species"] == expected_surf_species
-    finally:
-        if injected:
-            sys.modules.pop("scikits.odes", None)
-            if not had_scikits:
-                sys.modules.pop("scikits", None)
-            if not was_loaded:
+            mp.setattr(pb_mod._PackedBedModel, "solve", _fake_solve)
+            pb_rec = pb_sim.run_case(pb_case)
+            _assert_units_cover_record(
+                pb_rec,
+                {"z": "m", "rhou": "kg/(m^2 s)", "P": "Pa", "T": "K", "Y": "-", "X": "-", "Z": "-", "velocity": "m/s"},
+            )
+            assert list(pb_rec.metadata["gas_species"]) == expected_gas_species
+            assert list(pb_rec.metadata["surface_species"]) == expected_surf_species
+            stored = _roundtrip_hdf5_metadata(pb_sim, pb_rec, tmp_path)
+            assert stored["units"] == pb_rec.metadata["units"]
+            assert stored["gas_species"] == expected_gas_species
+            assert stored["surface_species"] == expected_surf_species
+        finally:
+            if injected and not was_loaded:
                 sys.modules.pop(pb_name, None)

@@ -290,8 +290,14 @@ class SimulationDatasetGenerator:
             isinstance(records, _TrackedRecordList)
             and records._ledger_owner is self
             and records._ledger_split == split
-            and records._ledger_attempted == len(records) + len(records._ledger_rejections)
         ):
+            expected_len = records._ledger_attempted - len(records._ledger_rejections)
+            if len(records) != expected_len:
+                raise ValueError(
+                    f"Tracked record list for split {split!r} was modified after "
+                    f"generation (expected {expected_len} records, got {len(records)}). "
+                    "Pass explicit rejections=... (and n_attempted=...) to reconcile."
+                )
             split_rejections = deepcopy(records._ledger_rejections)
         else:
             split_rejections = []
