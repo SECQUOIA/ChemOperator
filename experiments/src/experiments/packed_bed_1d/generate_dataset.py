@@ -22,6 +22,9 @@ packed_bed_simulator = PackedBed1DSim(
         "specific_surface_area": Constant(3.5e6),
         "heat_transfer_coefficient": Constant(1e2),
         "solve_energy": Constant(True),
+        # Active H2-permeable membrane with sweep_pressure=1e5 Pa (drives H2 into
+        # an H2-free NH3/Ar feed); set membrane_present=Constant(False) for a
+        # closed non-membrane packed bed.
         "membrane_present": Constant(True),
         "membrane_permeability": Constant(1e-15),
         "membrane_thickness": Constant(3e-6),
