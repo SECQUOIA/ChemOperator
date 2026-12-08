@@ -110,8 +110,27 @@ hyperparameter keys and values except `seed` and `epochs`; use
 
 Plotters aggregate completed members as mean ± standard deviation and write
 reconstructions per seed. Pass the parent run to plot the aggregate or a
-`seeds/<seed>` path to plot one member. `paper/export_model_tables.py` also
-reports aggregate test errors and seed counts.
+`seeds/<seed>` path to plot one member.
+
+### Exporting benchmark LaTeX tables
+
+Export publication-ready `booktabs` summary, epoch, timing, break-even, and
+configuration tables directly from canonical run directories:
+
+```bash
+uv run python paper/export_model_tables.py \
+  --runs-root artifacts/runs \
+  --output-dir paper/tables
+```
+
+By default, when multi-seed runs are present, single-seed exploratory runs are
+routed to `model_configs_exploratory.tex` and omitted from primary tables; pass
+`--include-exploratory` (or `--min-seeds N`) to control this threshold. Every
+exported table includes an explicit `Task` column (separating `rollout` and
+`operator_cartesian`, plus `data` and `physics` variants), reports tuning
+epochs (`E_tune`) separately from executed final epochs (`E_train`), and
+includes `preprocessing_seconds` (`T_prep`) in offline cost and break-even
+tables.
 
 ## Plotting
 
