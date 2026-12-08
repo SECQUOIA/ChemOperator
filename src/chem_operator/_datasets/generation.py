@@ -17,6 +17,25 @@ from chem_operator.sampling import ParameterSpec
 from .records import CaseSimulator, SimulationRecord
 
 
+class _TrackedRecordList(list):
+    """List of SimulationRecord instances carrying its own generation ledger."""
+
+    def __init__(
+        self,
+        records: list[SimulationRecord],
+        *,
+        owner: SimulationDatasetGenerator,
+        split: str,
+        n_attempted: int,
+        rejections: list[dict],
+    ) -> None:
+        super().__init__(records)
+        self._ledger_owner = owner
+        self._ledger_split = split
+        self._ledger_attempted = n_attempted
+        self._ledger_rejections = deepcopy(rejections)
+
+
 class SimulationDatasetGenerator:
     """
     may need to be refactored to save simulation trajecories one at a time to reduce RAM consumption
@@ -39,7 +58,6 @@ class SimulationDatasetGenerator:
         self.seed = seed
         self.rejections: dict[str, list[dict]] = {}
         self.attempted_counts: dict[str, int] = {}
-        self._records_ledgers: dict[int, tuple[str, int, list[dict]]] = {}
         # self.overwrite = overwrite
 
         # if self.output_path.exists() and not self.overwrite:
@@ -105,8 +123,6 @@ class SimulationDatasetGenerator:
                 SimulationDatasetGenerator.iter_grid_combinations(grid_specs)
             ):
                 params = sampled_params | grid_params
-                attempted += 1
-                self.attempted_counts[split] = attempted
 
                 stage = "make_case"
                 try:
@@ -131,6 +147,8 @@ class SimulationDatasetGenerator:
                             "reason": str(e),
                         }
                     )
+                    attempted += 1
+                    self.attempted_counts[split] = attempted
                     continue
 
                 record.metadata.update(
@@ -147,15 +165,18 @@ class SimulationDatasetGenerator:
 
                 records.append(record)
                 record_idx += 1
+                attempted += 1
+                self.attempted_counts[split] = attempted
 
         self.attempted_counts[split] = attempted
         self.rejections[split] = split_rejections
-        self._records_ledgers[id(records)] = (
-            split,
-            attempted,
-            deepcopy(split_rejections),
+        return _TrackedRecordList(
+            records,
+            owner=self,
+            split=split,
+            n_attempted=attempted,
+            rejections=split_rejections,
         )
-        return records
 
     def rejection_ledger(self, split: str) -> list[dict]:
         """Return a copy of the structured rejection ledger recorded for *split*."""
@@ -265,26 +286,22 @@ class SimulationDatasetGenerator:
 
         if rejections is not None:
             split_rejections = list(rejections)
-            expected_attempted = len(records) + len(split_rejections)
-            if n_attempted is not None and n_attempted != expected_attempted:
-                raise ValueError(
-                    f"n_attempted ({n_attempted}) must equal len(records) + "
-                    f"len(rejections) ({expected_attempted})."
-                )
-            resolved_attempted = expected_attempted
+        elif (
+            isinstance(records, _TrackedRecordList)
+            and records._ledger_owner is self
+            and records._ledger_split == split
+            and records._ledger_attempted == len(records) + len(records._ledger_rejections)
+        ):
+            split_rejections = deepcopy(records._ledger_rejections)
         else:
-            bound = self._records_ledgers.get(id(records))
-            if bound is not None and bound[0] == split and bound[1] == len(records) + len(bound[2]):
-                resolved_attempted = bound[1]
-                split_rejections = bound[2]
-            else:
-                split_rejections = []
-                resolved_attempted = len(records) if n_attempted is None else n_attempted
-                if resolved_attempted != len(records):
-                    raise ValueError(
-                        f"n_attempted ({resolved_attempted}) must equal len(records) "
-                        f"({len(records)}) when no rejections are provided."
-                    )
+            split_rejections = []
+
+        resolved_attempted = len(records) + len(split_rejections)
+        if n_attempted is not None and n_attempted != resolved_attempted:
+            raise ValueError(
+                f"n_attempted ({n_attempted}) must equal len(records) + "
+                f"len(rejections) ({resolved_attempted})."
+            )
 
         mode = "w" if overwrite else "x"
 

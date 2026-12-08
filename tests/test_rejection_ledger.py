@@ -112,9 +112,13 @@ def test_rejection_ledger_persisted_in_hdf5_and_json_with_grid(tmp_path: Path) -
         gen.write_rejection_ledger("train", overwrite=False)
 
     custom_path = tmp_path / "custom" / "ledger.json"
-    written = gen.write_rejection_ledger("train", path=custom_path, overwrite=True)
+    written = gen.write_rejection_ledger("train", path=custom_path, overwrite=False)
     assert written == custom_path
     assert json.loads(custom_path.read_text(encoding="utf-8"))["n_attempted"] == 20
+    # Overwriting an existing ledger file succeeds when overwrite=True
+    rewritten = gen.write_rejection_ledger("train", path=custom_path, overwrite=True)
+    assert rewritten == custom_path
+    assert json.loads(custom_path.read_text(encoding="utf-8"))["n_cases"] == len(records)
 
     with pytest.raises(KeyError, match="unknown_split"):
         gen.write_rejection_ledger("unknown_split")
@@ -138,12 +142,41 @@ def test_save_split_binds_ledger_to_exact_records_across_regenerations(tmp_path:
         stored = json.loads(h5.attrs["rejections"])
         assert all(entry["seed"] == 10 for entry in stored)
 
-    # Saving an externally constructed list must not inherit stale rejections
-    external = list(records_a[:1])
+    # Explicit contradictory n_attempted raises even on bound records
+    with pytest.raises(ValueError, match="n_attempted"):
+        gen.save_split("train", records_a, overwrite=True, n_attempted=999)
+
+    # Explicit rejections and matching n_attempted succeed; mismatched raises
+    custom_rej = [{"split": "train", "reason": "manual"}]
+    gen.save_split(
+        "train",
+        list(records_a[:1]),
+        overwrite=True,
+        rejections=custom_rej,
+        n_attempted=2,
+    )
+    with h5py.File(tmp_path / "flaky_sim_train.h5", "r") as h5:
+        assert int(h5.attrs["n_attempted"]) == 2
+        assert int(h5.attrs["n_rejected"]) == 1
+        assert json.loads(h5.attrs["rejections"]) == custom_rej
+    with pytest.raises(ValueError, match="n_attempted"):
+        gen.save_split(
+            "train",
+            list(records_a[:1]),
+            overwrite=True,
+            rejections=custom_rej,
+            n_attempted=5,
+        )
+
+    # Saving an externally constructed list (even after discarding earlier results
+    # so CPython can reuse list object IDs) must never inherit stale rejections
+    discarded_count = len(gen.generate_split("train", n_cases=6, seed=77))
+    sample_record = records_a[0]
+    external = [sample_record for _ in range(discarded_count)]
     gen.save_split("train", external, overwrite=True)
     with h5py.File(tmp_path / "flaky_sim_train.h5", "r") as h5:
-        assert int(h5.attrs["n_cases"]) == 1
-        assert int(h5.attrs["n_attempted"]) == 1
+        assert int(h5.attrs["n_cases"]) == discarded_count
+        assert int(h5.attrs["n_attempted"]) == discarded_count
         assert int(h5.attrs["n_rejected"]) == 0
         assert json.loads(h5.attrs["rejections"]) == []
 

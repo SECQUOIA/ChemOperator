@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import sys
+import types
 from pathlib import Path
 
 import cantera as ct
 import h5py
 import numpy as np
-import pytest
 
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.utils import get_mechanism_file
@@ -23,19 +25,31 @@ from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
-from experiments.q2d.dataset_generator import CMRSim
+from experiments.q2d.dataset_generator import CMRSim, parse_q2d_grid_csv
 
 
-def _assert_units_cover_record(record) -> None:
+def _assert_units_cover_record(record, expected_units: dict[str, str] | None = None) -> None:
     units = record.metadata["units"]
     assert isinstance(units, dict)
     for key in (*record.coordinates.keys(), *record.fields.keys()):
         assert key in units, f"Missing unit for {key!r} in {sorted(units)}"
         assert isinstance(units[key], str) and units[key]
+    if expected_units is not None:
+        for key, unit in expected_units.items():
+            assert units[key] == unit, f"Expected unit {unit!r} for {key!r}, got {units[key]!r}"
+
+
+def _roundtrip_hdf5_metadata(sim, record, tmp_path: Path, split: str = "train") -> dict:
+    gen = SimulationDatasetGenerator(sim, tmp_path, seed=0)
+    gen.save_split(split, [record], overwrite=True)
+    with h5py.File(tmp_path / f"{sim.name}_{split}.h5", "r") as h5:
+        return json.loads(h5["cases"]["000000"].attrs["metadata"])
 
 
 def test_cstr_and_non_isothermal_cstr_metadata_and_hdf5_roundtrip(tmp_path: Path) -> None:
-    expected_species = list(ct.Solution(get_mechanism_file("n-heptane-NUIG-2016.yaml")).species_names)
+    expected_species = list(
+        ct.Solution(get_mechanism_file("n-heptane-NUIG-2016.yaml")).species_names
+    )
     params = {
         "phi": 1.0,
         "reactive_fraction": 0.05,
@@ -54,19 +68,13 @@ def test_cstr_and_non_isothermal_cstr_metadata_and_hdf5_roundtrip(tmp_path: Path
     }
     sim = CSTRSim()
     rec = sim.run_case(sim.make_case(params))
-    _assert_units_cover_record(rec)
+    _assert_units_cover_record(rec, {"t": "s", "T": "K", "P": "Pa", "X": "-"})
     assert rec.metadata["species"] == expected_species
-
-    # NonIsothermalCSTRSim inherits run_case and preserves identical schema
     assert NonIsothermalCSTRSim.run_case is CSTRSim.run_case
 
-    # HDF5 round-trip verification
-    gen = SimulationDatasetGenerator(sim, tmp_path, seed=0)
-    gen.save_split("train", [rec], overwrite=False)
-    with h5py.File(tmp_path / "cstr_train.h5", "r") as h5:
-        stored_meta = json.loads(h5["cases"]["000000"].attrs["metadata"])
-        assert stored_meta["units"] == rec.metadata["units"]
-        assert stored_meta["species"] == expected_species
+    stored = _roundtrip_hdf5_metadata(sim, rec, tmp_path)
+    assert stored["units"] == rec.metadata["units"]
+    assert stored["species"] == expected_species
 
 
 def test_pfr_variants_metadata_exact_species_order_and_hdf5(tmp_path: Path) -> None:
@@ -83,105 +91,158 @@ def test_pfr_variants_metadata_exact_species_order_and_hdf5(tmp_path: Path) -> N
         "pressure_controller_K": 1.0e-12,
         "max_time_step": 1.0e-3,
     }
-    for sim_cls in (PFRLagrangianParticleSim, PFRChainOfReactorsSim, PFRNonIsothermalChainOfReactorsSim):
+    for sim_cls in (
+        PFRLagrangianParticleSim,
+        PFRChainOfReactorsSim,
+        PFRNonIsothermalChainOfReactorsSim,
+    ):
         sim = sim_cls()
         rec = sim.run_case(sim.make_case(params))
-        _assert_units_cover_record(rec)
+        _assert_units_cover_record(rec, {"z": "m", "t": "s", "T": "K", "P": "Pa", "X": "-", "velocity": "m/s"})
         assert rec.metadata["species"] == expected_species
-
-    sim_chain = PFRChainOfReactorsSim()
-    rec_chain = sim_chain.run_case(sim_chain.make_case(params))
-    gen = SimulationDatasetGenerator(sim_chain, tmp_path, seed=0)
-    gen.save_split("test", [rec_chain], overwrite=False)
-    with h5py.File(tmp_path / "pfr_chain_test.h5", "r") as h5:
-        stored_meta = json.loads(h5["cases"]["000000"].attrs["metadata"])
-        assert stored_meta["units"] == rec_chain.metadata["units"]
-        assert stored_meta["species"] == expected_species
+        stored = _roundtrip_hdf5_metadata(sim, rec, tmp_path)
+        assert stored["units"] == rec.metadata["units"]
+        assert stored["species"] == expected_species
 
 
-def test_pipe_flow_transient_pipe_and_pfr_heat_metadata_units() -> None:
+def test_pipe_flow_transient_pipe_and_pfr_heat_metadata_units_and_hdf5(tmp_path: Path) -> None:
     # Steady pipe flow (laminar Re < 2300)
     pipe_sim = HagenPoiseuillePipeFlowSim()
-    pipe_case = pipe_sim.make_case(
-        {
-            "radius": 1.0e-3,
-            "length": 1.0,
-            "dynamic_viscosity": 1.0e-3,
-            "density": 1000.0,
-            "pressure_drop": 80.0,
-            "n_radial_points": 16,
-        }
+    pipe_rec = pipe_sim.run_case(
+        pipe_sim.make_case(
+            {
+                "radius": 1.0e-3,
+                "length": 1.0,
+                "dynamic_viscosity": 1.0e-3,
+                "density": 1000.0,
+                "pressure_drop": 80.0,
+                "n_radial_points": 16,
+            }
+        )
     )
-    pipe_rec = pipe_sim.run_case(pipe_case)
-    _assert_units_cover_record(pipe_rec)
+    _assert_units_cover_record(pipe_rec, {"r": "m", "velocity": "m/s"})
+    assert _roundtrip_hdf5_metadata(pipe_sim, pipe_rec, tmp_path)["units"] == pipe_rec.metadata["units"]
 
     # Transient pipe flow
     tpipe_sim = TransientHagenPoiseuillePipeFlowSim(series_terms=20)
-    tpipe_case = tpipe_sim.make_case(
-        {
-            "radius": 1.0e-3,
-            "length": 1.0,
-            "dynamic_viscosity": 1.0e-3,
-            "density": 1000.0,
-            "pressure_drop": 80.0,
-            "n_time_points": 16,
-            "n_radial_points": 16,
-            "max_fourier_number": 2.0,
-        }
+    tpipe_rec = tpipe_sim.run_case(
+        tpipe_sim.make_case(
+            {
+                "radius": 1.0e-3,
+                "length": 1.0,
+                "dynamic_viscosity": 1.0e-3,
+                "density": 1000.0,
+                "pressure_drop": 80.0,
+                "n_time_points": 16,
+                "n_radial_points": 16,
+                "max_fourier_number": 2.0,
+            }
+        )
     )
-    tpipe_rec = tpipe_sim.run_case(tpipe_case)
-    _assert_units_cover_record(tpipe_rec)
+    _assert_units_cover_record(tpipe_rec, {"t": "s", "r": "m", "velocity": "m/s"})
+    assert _roundtrip_hdf5_metadata(tpipe_sim, tpipe_rec, tmp_path)["units"] == tpipe_rec.metadata["units"]
 
     # PFR with wall conduction
     pfr_heat_sim = PFRHeatSim()
-    pfr_heat_case = pfr_heat_sim.make_case(
-        {
-            "inlet_flow_a": 80.0,
-            "inlet_concentration_a": 0.075,
-            "inlet_temperature": 390.0,
-            "outer_temperature": 320.0,
-            "volumetric_heat_transfer": 4000.0,
-            "wall_aspect_ratio_sq": 0.2,
-            "interface_biot": 1.5,
-            "inner_radius": 1.0,
-            "outer_radius": 2.0,
-            "n_axial_points": 9,
-            "n_radial_points": 7,
-            "tolerance": 1.0e-4,
-            "max_nodes": 5000,
-        }
+    pfr_heat_rec = pfr_heat_sim.run_case(
+        pfr_heat_sim.make_case(
+            {
+                "inlet_flow_a": 80.0,
+                "inlet_concentration_a": 0.075,
+                "inlet_temperature": 390.0,
+                "outer_temperature": 320.0,
+                "volumetric_heat_transfer": 4000.0,
+                "wall_aspect_ratio_sq": 0.2,
+                "interface_biot": 1.5,
+                "inner_radius": 1.0,
+                "outer_radius": 2.0,
+                "n_axial_points": 9,
+                "n_radial_points": 7,
+                "tolerance": 1.0e-4,
+                "max_nodes": 5000,
+            }
+        )
     )
-    pfr_heat_rec = pfr_heat_sim.run_case(pfr_heat_case)
-    _assert_units_cover_record(pfr_heat_rec)
+    _assert_units_cover_record(
+        pfr_heat_rec,
+        {"z": "z/L", "r": "r/Ri", "F": "mol/s", "C": "mol/L", "T_gas": "K", "T_solid": "K"},
+    )
     assert list(pfr_heat_rec.metadata["species"]) == ["A", "B", "C"]
+    stored_pfr_heat = _roundtrip_hdf5_metadata(pfr_heat_sim, pfr_heat_rec, tmp_path)
+    assert stored_pfr_heat["units"] == pfr_heat_rec.metadata["units"]
+    assert stored_pfr_heat["species"] == ["A", "B", "C"]
 
 
-def test_packed_bed_and_q2d_metadata_units_and_species(monkeypatch) -> None:
-    # 1. Q2D CMR simulator (bundled tutorial reference runs without Docker)
+def test_q2d_legacy_and_long_csv_units_species_and_hdf5(tmp_path: Path) -> None:
+    # 1. Bundled legacy CMR reference
     cmr_sim = CMRSim()
     q2d_rec = cmr_sim.run_case(cmr_sim.make_case({}))
-    _assert_units_cover_record(q2d_rec)
-    assert "field_species" in q2d_rec.metadata and len(q2d_rec.metadata["field_species"]) >= 1
+    _assert_units_cover_record(
+        q2d_rec,
+        {"z": "m", "r": "m", "pressure": "Pa", "velocity_axial": "m/s", "gas_temperature": "K", "Y": "-", "theta": "-"},
+    )
+    assert q2d_rec.metadata["field_species"]["Y"][:3] == ["CH4", "CO", "O2"]
+    stored_cmr = _roundtrip_hdf5_metadata(cmr_sim, q2d_rec, tmp_path)
+    assert stored_cmr["units"] == q2d_rec.metadata["units"]
 
-    # 2. Packed-bed 1D simulator metadata check via deterministic solve stub
-    import importlib
-    import sys
-    import types
+    # 2. Long-CSV parser with dimensional rate, flux, and unrecognized custom columns
+    csv_path = tmp_path / "grid.csv"
+    csv_path.write_text(
+        "axial_index,radial_index,region,z,r,pressure,velocity_axial,gas_temperature,"
+        "X_CH4,X_H2,theta_Ni(s),wdot_CH4,sdot_Ni(s),sdot_gas_CH4,axial_flux_CH4,radial_flux_CH4,custom_metric\n"
+        "0,0,lumen,0.0,0.0,1e6,0.5,1200.0,0.25,0.0,1.0,-0.1,0.0,-0.01,0.02,0.0,42.0\n"
+        "1,0,lumen,0.01,0.0,1e6,0.5,1200.0,0.20,0.1,0.9,-0.2,0.0,-0.02,0.01,0.0,43.0\n",
+        encoding="utf-8",
+    )
+    grid_rec = parse_q2d_grid_csv(csv_path)
+    _assert_units_cover_record(
+        grid_rec,
+        {
+            "z": "m",
+            "r": "m",
+            "region_id": "-",
+            "pressure": "Pa",
+            "velocity_axial": "m/s",
+            "gas_temperature": "K",
+            "X": "-",
+            "theta": "-",
+            "wdot": "kmol/m^3/s",
+            "sdot": "kmol/m^2/s",
+            "sdot_gas": "kmol/m^2/s",
+            "axial_flux": "kg/m^2/s",
+            "radial_flux": "kg/m^2/s",
+            "custom_metric": "unknown",
+        },
+    )
+    assert grid_rec.metadata["field_species"]["X"] == ["CH4", "H2"]
+    assert grid_rec.metadata["field_species"]["wdot"] == ["CH4"]
 
+
+def test_packed_bed_metadata_units_exact_species_and_hdf5(tmp_path: Path, monkeypatch) -> None:
+    mechfile = get_mechanism_file("ammonia-Ru-Ba-YSZ-CSM-2019.yaml")
+    expected_surf = ct.Interface(mechfile, "Ru_surface")
+    expected_gas_species = list(expected_surf.adjacent["gas"].species_names)
+    expected_surf_species = list(expected_surf.species_names)
+
+    pb_name = "experiments.packed_bed_1d.dataset_generator"
+    was_loaded = pb_name in sys.modules
+    had_scikits = "scikits" in sys.modules
+    had_odes = "scikits.odes" in sys.modules
     injected = False
-    if "scikits.odes" not in sys.modules:
+    if not had_odes:
         try:
             import scikits.odes  # noqa: F401
         except ImportError:
-            scikits_pkg = types.ModuleType("scikits")
+            scikits_pkg = sys.modules.get("scikits") or types.ModuleType("scikits")
             odes_mod = types.ModuleType("scikits.odes")
             odes_mod.dae = lambda *a, **kw: None
             scikits_pkg.odes = odes_mod
-            sys.modules["scikits"] = scikits_pkg
+            if not had_scikits:
+                sys.modules["scikits"] = scikits_pkg
             sys.modules["scikits.odes"] = odes_mod
             injected = True
     try:
-        pb_mod = importlib.reload(importlib.import_module("experiments.packed_bed_1d.dataset_generator"))
+        pb_mod = importlib.reload(importlib.import_module(pb_name))
         pb_sim = pb_mod.PackedBed1DSim()
         pb_case = pb_sim.make_case(
             {
@@ -210,16 +271,27 @@ def test_packed_bed_and_q2d_metadata_units_and_species(monkeypatch) -> None:
                 "max_steps": 100,
             }
         )
+
         def _fake_solve(self):
             y0, _ = self.initial_state()
             return np.array([0.0, self.length]), np.vstack([y0, y0])
 
         monkeypatch.setattr(pb_mod._PackedBedModel, "solve", _fake_solve)
         pb_rec = pb_sim.run_case(pb_case)
-        _assert_units_cover_record(pb_rec)
-        assert len(pb_rec.metadata["gas_species"]) == pb_rec.fields["X"].shape[-1]
-        assert len(pb_rec.metadata["surface_species"]) == pb_rec.fields["Z"].shape[-1]
+        _assert_units_cover_record(
+            pb_rec,
+            {"z": "m", "rhou": "kg/(m^2 s)", "P": "Pa", "T": "K", "Y": "-", "X": "-", "Z": "-", "velocity": "m/s"},
+        )
+        assert list(pb_rec.metadata["gas_species"]) == expected_gas_species
+        assert list(pb_rec.metadata["surface_species"]) == expected_surf_species
+        stored = _roundtrip_hdf5_metadata(pb_sim, pb_rec, tmp_path)
+        assert stored["units"] == pb_rec.metadata["units"]
+        assert stored["gas_species"] == expected_gas_species
+        assert stored["surface_species"] == expected_surf_species
     finally:
         if injected:
             sys.modules.pop("scikits.odes", None)
-            sys.modules.pop("scikits", None)
+            if not had_scikits:
+                sys.modules.pop("scikits", None)
+            if not was_loaded:
+                sys.modules.pop(pb_name, None)
