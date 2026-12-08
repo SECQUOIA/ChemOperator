@@ -38,6 +38,7 @@ from chem_operator._experiments import (
     RunPaths,
     RayRuntimeConfig,
     SeedTrainer,
+    StreamingMultiFieldMetrics,
     StreamingRegressionMetrics,
     TimingRecorder,
     Trainer,

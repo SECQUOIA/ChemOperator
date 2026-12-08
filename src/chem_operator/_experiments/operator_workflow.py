@@ -257,7 +257,7 @@ def unwrap_dataset(data):
 
 
 def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2, extra_metrics=None,
-                    predict=None, batch_size=None, normalized_relative_l2=False):
+                    predict=None, batch_size=None, normalized_relative_l2=True):
     """Stream physical-unit scores and save only bounded case reconstructions.
 
     ``predict(trainer, data, context)`` may supply the complete normalized

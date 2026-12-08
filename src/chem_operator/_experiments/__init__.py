@@ -43,7 +43,13 @@ from .data_loading import (
 )
 from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker
 from .evaluation import deeponet_training_config, evaluate_deeponet
-from .metrics import History, MetricEvent, StreamingRegressionMetrics, TimingRecorder
+from .metrics import (
+    History,
+    MetricEvent,
+    StreamingMultiFieldMetrics,
+    StreamingRegressionMetrics,
+    TimingRecorder,
+)
 from .runner import ExperimentResult, ExperimentRunner, ExperimentSpec, SeedTrainer
 from .seeds import recent_tuned_run, resolve_train_config, train_final
 from .trainers import (
@@ -107,6 +113,7 @@ __all__ = [
     "RunPaths",
     "RayRuntimeConfig",
     "SeedTrainer",
+    "StreamingMultiFieldMetrics",
     "StreamingRegressionMetrics",
     "TimingRecorder",
     "Trainer",

@@ -16,7 +16,7 @@ from chem_operator.experiments import (
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
-    StreamingRegressionMetrics,
+    StreamingMultiFieldMetrics,
     reader_split,
     run_operator,
 )
@@ -196,7 +196,7 @@ def evaluate(
         raise ValueError("reconstruction_cases must be positive.")
     if trainer.model is None:
         raise RuntimeError("Train or load an FNO before evaluation.")
-    metrics = StreamingRegressionMetrics()
+    metrics = StreamingMultiFieldMetrics(data.labels, channel_axis=-1)
     arrays: dict[str, list[Any]] = {
         "case_ids": [],
         "coordinates": [],
@@ -210,9 +210,17 @@ def evaluate(
     offset = 0
     for batch in loader:
         count = len(batch["y"])
-        prediction = data.denormalize_output(predicted[offset : offset + count])
-        reference = data.denormalize_output(batch["y"])
-        metrics.update(prediction, reference)
+        pred_norm = predicted[offset : offset + count]
+        ref_norm = batch["y"]
+        prediction = data.denormalize_output(pred_norm)
+        reference = data.denormalize_output(ref_norm)
+        metrics.update(
+            prediction,
+            reference,
+            normalized_prediction=pred_norm,
+            normalized_target=ref_norm,
+            normalized_channel_axis=1,
+        )
         take = min(reconstruction_cases - len(arrays["case_ids"]), count)
         for index in range(max(0, take)):
             arrays["case_ids"].append(offset + index)

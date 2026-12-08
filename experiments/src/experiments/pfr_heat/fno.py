@@ -241,11 +241,46 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
 def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     scores = StreamingRegressionMetrics()
     fields = {name: StreamingRegressionMetrics() for name in PFR_OUTPUTS + WALL_OUTPUTS}
+    norm_case_sum = 0.0
+    norm_field_sum = {name: 0.0 for name in PFR_OUTPUTS + WALL_OUTPUTS}
+    norm_count = 0
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
     started = time.perf_counter()
     with torch.no_grad():
         for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
             prediction = trainer.model(batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
+            pred_pfr_norm = prediction["pfr"].detach().cpu()
+            pred_wall_norm = prediction["wall"].detach().cpu()
+            ref_pfr_norm = batch["pfr_y"].detach().cpu()
+            ref_wall_norm = batch["wall_y"].detach().cpu()
+            bsz = ref_pfr_norm.shape[0]
+            # Per-case overall normalized relative L2 across coupled PFR + wall outputs
+            pred_all_norm = torch.cat((pred_pfr_norm.reshape(bsz, -1), pred_wall_norm.reshape(bsz, -1)), dim=1)
+            ref_all_norm = torch.cat((ref_pfr_norm.reshape(bsz, -1), ref_wall_norm.reshape(bsz, -1)), dim=1)
+            norm_case_sum += float(
+                (
+                    torch.linalg.vector_norm(pred_all_norm - ref_all_norm, dim=1)
+                    / torch.linalg.vector_norm(ref_all_norm, dim=1).clamp_min(1.0e-8)
+                ).sum()
+            )
+            for i, name in enumerate(PFR_OUTPUTS):
+                p_f = pred_pfr_norm[:, i].reshape(bsz, -1)
+                r_f = ref_pfr_norm[:, i].reshape(bsz, -1)
+                norm_field_sum[name] += float(
+                    (
+                        torch.linalg.vector_norm(p_f - r_f, dim=1)
+                        / torch.linalg.vector_norm(r_f, dim=1).clamp_min(1.0e-8)
+                    ).sum()
+                )
+            p_w = pred_wall_norm.reshape(bsz, -1)
+            r_w = ref_wall_norm.reshape(bsz, -1)
+            norm_field_sum["T_solid"] += float(
+                (
+                    torch.linalg.vector_norm(p_w - r_w, dim=1)
+                    / torch.linalg.vector_norm(r_w, dim=1).clamp_min(1.0e-8)
+                ).sum()
+            )
+            norm_count += bsz
             pp = tuple(v.cpu() for v in physical_predictions(prediction, pfr, wall))
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
@@ -261,6 +296,10 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     elapsed = time.perf_counter()-started
     metrics = scores.compute()
     for name,value in fields.items(): metrics.update({f"{name}/{k}": v for k,v in value.compute().items()})
+    if norm_count > 0:
+        metrics["normalized_relative_l2"] = norm_case_sum / norm_count
+        for name, total in norm_field_sum.items():
+            metrics[f"normalized_relative_l2_{name}"] = total / norm_count
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
     return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
