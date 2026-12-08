@@ -305,15 +305,21 @@ class PFRChainOfReactorsSim(CaseSimulator):
         reactor_network.max_time_step = max_time_step
 
         # Define time, space, and other information vectors before solving.
-        z = (np.arange(n_steps) + 1) * dz
+        # Index 0 stores the prescribed inlet state at z = 0; indices 1..n_steps
+        # store the steady-state cells spanning dz..length so stride-4 sampling
+        # over n_steps=200 covers [0, length] inclusive (51 points).
+        z = np.arange(n_steps + 1, dtype=float) * dz
         residence_time = np.zeros_like(z)
         velocity = np.zeros_like(z)
         times = np.zeros_like(z)
         states = ct.SolutionArray(gas)
 
+        velocity[0] = mass_flow_rate / (area * gas.density)
+        states.append(gas.state)
+
         tic = time.perf_counter()
 
-        for i in range(n_steps):
+        for i in range(1, n_steps + 1):
             upstream.phase.TDY = reactor.phase.TDY
             upstream.syncState()
 
@@ -338,7 +344,12 @@ class PFRChainOfReactorsSim(CaseSimulator):
                 "velocity": velocity,
                 "residence_time": residence_time,
             },
-            constants=case.geometry | case.controls | case.mechanism_parameters,
+            constants=(
+                case.geometry
+                | case.controls
+                | case.mechanism_parameters
+                | {"T0": float(case.initial_conditions["gas/T"])}
+            ),
             metadata={
                 "wall_time": toc - tic,
                 "mechanism": self.mechanism_file_name,

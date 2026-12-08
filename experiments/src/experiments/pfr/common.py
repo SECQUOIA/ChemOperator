@@ -37,6 +37,7 @@ CONSTANTS = (
     "pressure_controller_K",
     "phi",
     "ar_o2_ratio",
+    "T0",
 )
 UNITS = {"T": "K", "P": "Pa", "X": "-", "velocity": "m/s"}
 

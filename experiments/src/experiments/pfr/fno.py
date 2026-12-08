@@ -33,7 +33,7 @@ from experiments.pfr.common import (
 
 
 MODEL_ID = "fno"
-GRID_POINTS = 50
+GRID_POINTS = 51
 
 
 class PFRFNOAdapter(Dataset):
@@ -65,7 +65,9 @@ class PFRFNOAdapter(Dataset):
             or not torch.isfinite(coordinate).all()
             or not torch.all(coordinate[1:] > coordinate[:-1])
         ):
-            raise ValueError("PFR trajectory does not have a valid 50-point axial grid.")
+            raise ValueError(
+                f"PFR trajectory does not have a valid {GRID_POINTS}-point axial grid."
+            )
         return coordinate
 
     def __len__(self) -> int:
