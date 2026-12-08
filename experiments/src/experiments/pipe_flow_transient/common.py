@@ -17,7 +17,18 @@ from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
-from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, reader_split, run_operator
+from chem_operator.experiments import (
+    OperatorExperiment,
+    OperatorProblem,
+    OperatorTrainer,
+    EvaluationOutcome,
+    LossTerm,
+    StreamingMultiFieldMetrics,
+    StreamingRegressionMetrics,
+    parse_operator_args,
+    reader_split,
+    run_operator,
+)
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
@@ -362,7 +373,7 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
     """Score teacher-forced windows and recursive trajectories in physical units."""
     model = trainer.model.to(context.device).eval()
     one_step = StreamingRegressionMetrics()
-    rollout = StreamingRegressionMetrics()
+    rollout = StreamingMultiFieldMetrics(FIELD_NAMES, channel_axis=1)
     arrays = {key: [] for key in ("case_ids", "reference", "prediction", "t", "r")}
     started = time.perf_counter()
     with torch.no_grad():
@@ -386,13 +397,22 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
                 reference = torch.cat((sample["input_fields"]["velocity"], sample["output_fields"]["velocity"]))
                 current = reference[0]
                 profiles = [current]
+                norm_profiles = []
                 for step in range(1, len(times)):
                     branch = adapter.branch(current, constants, times[step - 1], times[step]).to(context.device).unsqueeze(0)
-                    predicted = model(branch, x)
-                    current = normalizer.denormalize(predicted.squeeze(0).cpu(), "velocity")
+                    predicted = model(branch, x).squeeze(0).cpu()
+                    norm_profiles.append(predicted)
+                    current = normalizer.denormalize(predicted, "velocity")
                     profiles.append(current)
                 prediction = torch.stack(profiles)
-                rollout.update(prediction[1:], reference[1:])
+                norm_pred = torch.stack(norm_profiles)
+                norm_ref = normalizer.normalize(reference[1:], "velocity")
+                rollout.update(
+                    prediction[1:].unsqueeze(0).unsqueeze(1),
+                    reference[1:].unsqueeze(0).unsqueeze(1),
+                    normalized_prediction=norm_pred.unsqueeze(0).unsqueeze(1),
+                    normalized_target=norm_ref.unsqueeze(0).unsqueeze(1),
+                )
                 if len(arrays["case_ids"]) < cases:
                     arrays["case_ids"].append(sample["metadata"]["case_index"])
                     arrays["reference"].append(reference.unsqueeze(0).numpy())

@@ -454,9 +454,18 @@ def make_trainer(
     return OperatorTrainer(
         lambda cfg: model_factory(cfg, context.device),
         config,
-        loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: relative_l2_loss(
-            prediction, target, eps=RELATIVE_L2_EPS,
-        ))],
+        loss_terms=[
+            LossTerm("data_loss", lambda prediction, target, batch: relative_l2_loss(
+                prediction, target, eps=RELATIVE_L2_EPS,
+            )),
+            LossTerm(
+                "normalized_relative_l2",
+                lambda prediction, target, batch: relative_l2_loss(
+                    prediction, target, eps=RELATIVE_L2_EPS,
+                ),
+                weight=0.0,
+            ),
+        ],
         checkpoint_metric="data_loss",
         metric_adapter=lambda prediction, target, batch: (
             physical(prediction),

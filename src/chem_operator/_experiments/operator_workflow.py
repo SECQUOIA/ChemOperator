@@ -23,10 +23,9 @@ from .workflow import (
     WorkflowStages, add_run_arguments, add_workflow_arguments, final_epochs, parse_workflow_args,
     run_context_from_namespace, tuning_resources,
 )
-from .metrics import StreamingRegressionMetrics
+from .metrics import StreamingMultiFieldMetrics
 from .problem import OperatorExperiment, OperatorProblem
 from .data_loading import resolve_data_cache
-from chem_operator._models.deeponet import relative_l2_loss
 
 
 def parse_operator_args(problem: OperatorProblem, *, description=None, parser=None):
@@ -266,11 +265,9 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
     in normalized space, overall and per label.
     """
     dataset = unwrap_dataset(data)
-    metrics = StreamingRegressionMetrics()
-    per_field = [StreamingRegressionMetrics() for _ in labels]
+    metrics = StreamingMultiFieldMetrics(labels, channel_axis=1)
     arrays = {"case_ids": [], "reference": [], "prediction": []}
     arrays.update({axis: [] for axis in coordinate_names})
-    per_case, per_case_fields = [], []
     if batch_size is None:
         batch_size = int(trainer.config["batch_size"])
     started = time.perf_counter()
@@ -290,16 +287,14 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
             else:
                 normalized = predicted[offset:offset + len(target)]
                 offset += len(target)
-            if normalized_relative_l2:
-                per_case.append(relative_l2_loss(normalized, target, reduction="none", eps=1.0e-8))
-                per_case_fields.append(relative_l2_loss(
-                    normalized.flatten(0, 1), target.flatten(0, 1), reduction="none", eps=1.0e-8,
-                ).reshape(target.shape[:2]))
             prediction = dataset.denormalize_output(normalized)
             reference = dataset.denormalize_output(target)
-            metrics.update(prediction, reference)
-            for index, metric in enumerate(per_field):
-                metric.update(prediction[:, index], reference[:, index])
+            metrics.update(
+                prediction,
+                reference,
+                normalized_prediction=normalized if normalized_relative_l2 else None,
+                normalized_target=target if normalized_relative_l2 else None,
+            )
             take = min(cases - len(arrays["case_ids"]), len(reference))
             for index in range(max(0, take)):
                 arrays["case_ids"].append(len(arrays["case_ids"]))
@@ -309,13 +304,6 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
                     arrays[axis].append(batch[axis][index].numpy())
     elapsed = time.perf_counter() - started
     scores = metrics.compute()
-    for label, metric in zip(labels, per_field):
-        scores.update({f"{label}/{key}": value for key, value in metric.compute().items()})
-    if normalized_relative_l2:
-        scores["normalized_relative_l2"] = float(torch.cat(per_case).mean())
-        fields = torch.cat(per_case_fields).mean(dim=0)
-        scores.update({f"normalized_relative_l2_{label}": float(fields[index])
-                       for index, label in enumerate(labels)})
     if extra_metrics:
         scores.update(extra_metrics(trainer, data, context))
     return EvaluationOutcome(scores, {**{key: np.asarray(value) for key, value in arrays.items()},

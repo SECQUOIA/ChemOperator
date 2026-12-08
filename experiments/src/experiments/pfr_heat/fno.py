@@ -38,6 +38,8 @@ from experiments.pfr_heat.common import (
     make_normalizer,
     fit_normalizers,
     CoupledPFRHeatDataset,
+    CoupledPFRHeatMetrics,
+    coupled_normalized_relative_l2,
     fit_training_normalizers,
     split_factory,
     PROBLEM_ID,
@@ -229,77 +231,50 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
     def metric(p, t, batch):
         pp, tt = physical_predictions(p, pfr, wall), physical_predictions(t, pfr, wall)
         return tuple(torch.cat([v.flatten(1) for v in values], dim=1) for values in (pp,tt))
-    terms = [LossTerm("data_loss", lambda p,t,b: supervised_loss(p,b))]
+    terms = [
+        LossTerm("data_loss", lambda p, t, b: supervised_loss(p, b)),
+        LossTerm(
+            "normalized_relative_l2",
+            lambda p, t, _b: coupled_normalized_relative_l2(p, t),
+            weight=0.0,
+        ),
+    ]
     for name, key in (("species", "lambda_f"), ("gas", "lambda_g"), ("solid", "lambda_s"), ("bc", "lambda_bc")):
         terms.append(LossTerm(name + "_loss", lambda p,t,b,n=name: b["physics_losses"][n], float(config[key]), physics=True))
     return OperatorTrainer(lambda cfg: model_from_config(cfg,pfr,wall,context.device), config,
         batch_adapter=adapt, forward_adapter=forward, loss_terms=terms, metric_adapter=metric,
-        checkpoint_metric="relative_l2",
+        checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
 def evaluate_run(trainer, data, context, pfr, wall, cases=2):
-    scores = StreamingRegressionMetrics()
-    fields = {name: StreamingRegressionMetrics() for name in PFR_OUTPUTS + WALL_OUTPUTS}
-    norm_case_sum = 0.0
-    norm_field_sum = {name: 0.0 for name in PFR_OUTPUTS + WALL_OUTPUTS}
-    norm_count = 0
+    metrics_acc = CoupledPFRHeatMetrics()
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
     started = time.perf_counter()
     with torch.no_grad():
         for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
             prediction = trainer.model(batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
-            pred_pfr_norm = prediction["pfr"].detach().cpu()
-            pred_wall_norm = prediction["wall"].detach().cpu()
-            ref_pfr_norm = batch["pfr_y"].detach().cpu()
-            ref_wall_norm = batch["wall_y"].detach().cpu()
-            bsz = ref_pfr_norm.shape[0]
-            # Per-case overall normalized relative L2 across coupled PFR + wall outputs
-            pred_all_norm = torch.cat((pred_pfr_norm.reshape(bsz, -1), pred_wall_norm.reshape(bsz, -1)), dim=1)
-            ref_all_norm = torch.cat((ref_pfr_norm.reshape(bsz, -1), ref_wall_norm.reshape(bsz, -1)), dim=1)
-            norm_case_sum += float(
-                (
-                    torch.linalg.vector_norm(pred_all_norm - ref_all_norm, dim=1)
-                    / torch.linalg.vector_norm(ref_all_norm, dim=1).clamp_min(1.0e-8)
-                ).sum()
-            )
-            for i, name in enumerate(PFR_OUTPUTS):
-                p_f = pred_pfr_norm[:, i].reshape(bsz, -1)
-                r_f = ref_pfr_norm[:, i].reshape(bsz, -1)
-                norm_field_sum[name] += float(
-                    (
-                        torch.linalg.vector_norm(p_f - r_f, dim=1)
-                        / torch.linalg.vector_norm(r_f, dim=1).clamp_min(1.0e-8)
-                    ).sum()
-                )
-            p_w = pred_wall_norm.reshape(bsz, -1)
-            r_w = ref_wall_norm.reshape(bsz, -1)
-            norm_field_sum["T_solid"] += float(
-                (
-                    torch.linalg.vector_norm(p_w - r_w, dim=1)
-                    / torch.linalg.vector_norm(r_w, dim=1).clamp_min(1.0e-8)
-                ).sum()
-            )
-            norm_count += bsz
             pp = tuple(v.cpu() for v in physical_predictions(prediction, pfr, wall))
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
             ref = torch.cat((tt[0], tt[1][:,None]), dim=1)
-            scores.update(torch.cat([v.flatten(1) for v in pp],dim=1), torch.cat([v.flatten(1) for v in tt],dim=1))
-            for i,name in enumerate(PFR_OUTPUTS): fields[name].update(pred[:,i], ref[:,i])
-            fields["T_solid"].update(pp[2],tt[2])
+            metrics_acc.update(
+                pfr_physical_pred=pred,
+                pfr_physical_ref=ref,
+                wall_physical_pred=pp[2][:, None],
+                wall_physical_ref=tt[2][:, None],
+                pfr_norm_pred=prediction["pfr"].detach().cpu(),
+                pfr_norm_ref=batch["pfr_y"].detach().cpu(),
+                wall_norm_pred=prediction["wall"].detach().cpu(),
+                wall_norm_ref=batch["wall_y"].detach().cpu(),
+            )
             count = max(0,min(cases-len(stored["z"]), len(ref)))
             for i in range(count):
                 for key,value in (("pfr_reference",ref),("pfr_prediction",pred),("wall_reference",tt[2][:,None]),
                                   ("wall_prediction",pp[2][:,None]),("z",batch["z"]),("r",batch["r"])):
                     stored[key].append(value[i].numpy())
     elapsed = time.perf_counter()-started
-    metrics = scores.compute()
-    for name,value in fields.items(): metrics.update({f"{name}/{k}": v for k,v in value.compute().items()})
-    if norm_count > 0:
-        metrics["normalized_relative_l2"] = norm_case_sum / norm_count
-        for name, total in norm_field_sum.items():
-            metrics[f"normalized_relative_l2_{name}"] = total / norm_count
+    metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
     return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
@@ -332,7 +307,7 @@ def main():
             evaluate=lambda trainer,data,context: evaluate_run(
                 trainer,data,context,pfr,wall,args.plot_cases
             ),
-            tune_metric="best_valid_relative_l2",
+            tune_metric="best_valid_normalized_relative_l2",
         ))
 
 if __name__ == "__main__":

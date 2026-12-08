@@ -142,7 +142,10 @@ def make_trainer(
     return OperatorTrainer(
         lambda values: model_from_config(values, context.device, n_species),
         config,
-        loss_terms=(LossTerm("data_loss", relative_l2),),
+        loss_terms=(
+            LossTerm("data_loss", relative_l2),
+            LossTerm("normalized_relative_l2", relative_l2, weight=0.0),
+        ),
         checkpoint_metric="data_loss",
         pin_memory=PIN_MEMORY,
         checkpoint_metadata={

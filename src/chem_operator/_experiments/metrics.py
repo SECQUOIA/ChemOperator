@@ -155,11 +155,19 @@ class StreamingMultiFieldMetrics:
         self._norm_case_count = 0
         self._norm_case_sum = 0.0
         self._norm_field_sum = np.zeros(n_fields, dtype=np.float64)
+        self._has_normalized: bool | None = None
 
-    def _to_channel_second(self, arr: np.ndarray, *, name: str) -> np.ndarray:
+    def _to_channel_second(
+        self, arr: np.ndarray, *, name: str, channel_axis: int
+    ) -> np.ndarray:
         if arr.ndim < 2:
             raise ValueError(f"{name} must have at least 2 dimensions; got {arr.shape}.")
-        axis = self.channel_axis % arr.ndim
+        if channel_axis < -arr.ndim or channel_axis >= arr.ndim:
+            raise ValueError(
+                f"channel_axis {channel_axis} is out of bounds for {name} "
+                f"with {arr.ndim} dimensions."
+            )
+        axis = channel_axis + arr.ndim if channel_axis < 0 else channel_axis
         if axis == 0:
             raise ValueError("channel_axis cannot refer to the batch axis 0.")
         moved = np.moveaxis(arr, axis, 1)
@@ -186,30 +194,40 @@ class StreamingMultiFieldMetrics:
                 "prediction and target must have identical shapes; "
                 f"received {pred_np.shape} and {ref_np.shape}."
             )
-        if pred_np.size == 0:
-            return
-        if not np.isfinite(pred_np).all() or not np.isfinite(ref_np).all():
-            raise ValueError("prediction and target must contain only finite values.")
-
-        self._pooled.update(pred_np, ref_np)
-        pred_c = self._to_channel_second(pred_np, name="prediction")
-        ref_c = self._to_channel_second(ref_np, name="target")
-        err_c = pred_c - ref_c
-        # Flatten batch and all non-channel axes to compute exact vectorized per-field stats
-        reduce_axes = tuple(ax for ax in range(err_c.ndim) if ax != 1)
-        elements_per_field = err_c.size // len(self.labels)
-        self._field_count += elements_per_field
-        self._field_sq_err += np.sum(err_c * err_c, axis=reduce_axes)
-        self._field_ref_sq += np.sum(ref_c * ref_c, axis=reduce_axes)
-        self._field_max_abs = np.maximum(
-            self._field_max_abs, np.max(np.abs(err_c), axis=reduce_axes)
-        )
-
         if (normalized_prediction is None) != (normalized_target is None):
             raise ValueError(
                 "normalized_prediction and normalized_target must both be provided or both None."
             )
-        if normalized_prediction is not None and normalized_target is not None:
+        if pred_np.size == 0:
+            if normalized_prediction is not None:
+                npred = _as_float64_numpy(normalized_prediction)
+                nref = _as_float64_numpy(normalized_target)
+                if npred.shape != nref.shape or npred.size != 0:
+                    raise ValueError(
+                        "Empty physical batch must pair with empty normalized tensors of matching shape."
+                    )
+            return
+        if not np.isfinite(pred_np).all() or not np.isfinite(ref_np).all():
+            raise ValueError("prediction and target must contain only finite values.")
+
+        pred_c = self._to_channel_second(
+            pred_np, name="prediction", channel_axis=self.channel_axis
+        )
+        ref_c = self._to_channel_second(
+            ref_np, name="target", channel_axis=self.channel_axis
+        )
+
+        has_norm = normalized_prediction is not None
+        if self._has_normalized is not None and self._has_normalized != has_norm:
+            raise ValueError(
+                "Cannot mix update() calls with and without normalized tensors "
+                "on the same StreamingMultiFieldMetrics accumulator."
+            )
+
+        norm_case_delta = 0.0
+        norm_field_delta: np.ndarray | None = None
+        norm_batch_size = 0
+        if has_norm:
             npred = _as_float64_numpy(normalized_prediction)
             nref = _as_float64_numpy(normalized_target)
             if npred.shape != nref.shape:
@@ -217,35 +235,64 @@ class StreamingMultiFieldMetrics:
                     "normalized_prediction and normalized_target must have identical shapes; "
                     f"received {npred.shape} and {nref.shape}."
                 )
+            if npred.size == 0:
+                raise ValueError("normalized tensors cannot be empty for a non-empty physical batch.")
             if not np.isfinite(npred).all() or not np.isfinite(nref).all():
                 raise ValueError("normalized tensors must contain only finite values.")
-            saved_axis = self.channel_axis
-            if normalized_channel_axis is not None:
-                self.channel_axis = int(normalized_channel_axis)
-            try:
-                npred_c = self._to_channel_second(npred, name="normalized_prediction")
-                nref_c = self._to_channel_second(nref, name="normalized_target")
-            finally:
-                self.channel_axis = saved_axis
-            batch_size = npred_c.shape[0]
+            norm_axis = (
+                self.channel_axis
+                if normalized_channel_axis is None
+                else int(normalized_channel_axis)
+            )
+            npred_c = self._to_channel_second(
+                npred, name="normalized_prediction", channel_axis=norm_axis
+            )
+            nref_c = self._to_channel_second(
+                nref, name="normalized_target", channel_axis=norm_axis
+            )
+            if npred_c.shape != pred_c.shape:
+                raise ValueError(
+                    "Normalized and physical tensors must match in batch, channel, and spatial "
+                    f"shapes after channel alignment; received {npred_c.shape} and {pred_c.shape}."
+                )
+            norm_batch_size = npred_c.shape[0]
             # Per-case overall normalized relative L2 (matching relative_l2_loss(reduction="none", eps=...))
-            nerr_flat = (npred_c - nref_c).reshape(batch_size, -1)
-            nref_flat = nref_c.reshape(batch_size, -1)
+            nerr_flat = (npred_c - nref_c).reshape(norm_batch_size, -1)
+            nref_flat = nref_c.reshape(norm_batch_size, -1)
             case_err = np.linalg.norm(nerr_flat, axis=1)
             case_ref = np.maximum(np.linalg.norm(nref_flat, axis=1), self.eps)
-            self._norm_case_sum += float(np.sum(case_err / case_ref))
+            norm_case_delta = float(np.sum(case_err / case_ref))
             # Per-case per-field normalized relative L2
-            nerr_f = (npred_c - nref_c).reshape(batch_size, len(self.labels), -1)
-            nref_f = nref_c.reshape(batch_size, len(self.labels), -1)
+            nerr_f = (npred_c - nref_c).reshape(norm_batch_size, len(self.labels), -1)
+            nref_f = nref_c.reshape(norm_batch_size, len(self.labels), -1)
             field_err = np.linalg.norm(nerr_f, axis=2)
             field_ref = np.maximum(np.linalg.norm(nref_f, axis=2), self.eps)
-            self._norm_field_sum += np.sum(field_err / field_ref, axis=0)
-            self._norm_case_count += batch_size
+            norm_field_delta = np.sum(field_err / field_ref, axis=0)
+
+        # Compute physical deltas before committing any accumulator state atomically.
+        err_c = pred_c - ref_c
+        reduce_axes = tuple(ax for ax in range(err_c.ndim) if ax != 1)
+        elements_per_field = err_c.size // len(self.labels)
+        field_sq_err_delta = np.sum(err_c * err_c, axis=reduce_axes)
+        field_ref_sq_delta = np.sum(ref_c * ref_c, axis=reduce_axes)
+        field_max_abs_delta = np.max(np.abs(err_c), axis=reduce_axes)
+
+        self._pooled.update(pred_np, ref_np)
+        self._field_count += elements_per_field
+        self._field_sq_err += field_sq_err_delta
+        self._field_ref_sq += field_ref_sq_delta
+        self._field_max_abs = np.maximum(self._field_max_abs, field_max_abs_delta)
+        self._has_normalized = has_norm
+        if norm_field_delta is not None:
+            self._norm_case_sum += norm_case_delta
+            self._norm_field_sum += norm_field_delta
+            self._norm_case_count += norm_batch_size
 
     def compute(self) -> dict[str, float]:
         if self._pooled.count == 0:
             raise RuntimeError("No observations have been accumulated.")
         scores = self._pooled.compute()
+        scores["pooled_physical_relative_l2"] = scores["relative_l2"]
         for idx, label in enumerate(self.labels):
             scores[f"{label}/rmse"] = math.sqrt(
                 float(self._field_sq_err[idx]) / int(self._field_count[idx])

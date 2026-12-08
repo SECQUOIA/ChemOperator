@@ -21,6 +21,7 @@ from chem_operator.experiments import (
     reader_split,
     run_operator,
 )
+from chem_operator.models import relative_l2_loss
 from experiments.pipe_flow.common import FIELDS, PROBLEM
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
@@ -187,6 +188,11 @@ def make_trainer(
         config,
         loss_terms=(
             LossTerm("data_loss", lambda prediction, target, _: nn.functional.mse_loss(prediction, target)),
+            LossTerm(
+                "normalized_relative_l2",
+                lambda prediction, target, _: relative_l2_loss(prediction, target, eps=1.0e-8),
+                weight=0.0,
+            ),
             LossTerm("pde_loss", pde, weight, physics=True),
             LossTerm("boundary_loss", boundary, weight, physics=True),
         ),

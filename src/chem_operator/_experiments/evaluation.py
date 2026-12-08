@@ -12,7 +12,7 @@ import torch
 from chem_operator._models.deeponet import DeepONetTrainingConfig
 from chem_operator._normalization.base import Normalizer
 
-from .metrics import StreamingMultiFieldMetrics, StreamingRegressionMetrics
+from .metrics import StreamingMultiFieldMetrics
 from .trainers import DeepONetTrainer
 from .types import EvaluationOutcome, RunContext
 
@@ -58,19 +58,30 @@ def evaluate_deeponet(
     reference = normalizer.denormalize_flattened(normalized_reference, "variable")
     first = data[0]
     labels = tuple(str(value) for value in first["labels"])
-    if prediction.ndim >= 2 and prediction.shape[-1] == len(labels):
-        multi = StreamingMultiFieldMetrics(labels, channel_axis=-1)
-        multi.update(
-            prediction,
-            reference,
-            normalized_prediction=normalized_prediction,
-            normalized_target=normalized_reference,
+    metric_prediction = prediction
+    metric_reference = reference
+    metric_norm_prediction = normalized_prediction
+    metric_norm_reference = normalized_reference
+    if len(labels) == 1:
+        if metric_prediction.ndim == 2 and metric_prediction.shape[-1] != 1:
+            metric_prediction = metric_prediction.unsqueeze(-1)
+            metric_reference = metric_reference.unsqueeze(-1)
+        if metric_norm_prediction.ndim == 2 and metric_norm_prediction.shape[-1] != 1:
+            metric_norm_prediction = metric_norm_prediction.unsqueeze(-1)
+            metric_norm_reference = metric_norm_reference.unsqueeze(-1)
+    if metric_prediction.ndim < 2 or metric_prediction.shape[-1] != len(labels):
+        raise ValueError(
+            f"DeepONet output shape {tuple(prediction.shape)} does not match "
+            f"labels {labels!r}."
         )
-        computed_metrics = multi.compute()
-    else:
-        metrics = StreamingRegressionMetrics()
-        metrics.update(prediction, reference)
-        computed_metrics = metrics.compute()
+    multi = StreamingMultiFieldMetrics(labels, channel_axis=-1)
+    multi.update(
+        metric_prediction,
+        metric_reference,
+        normalized_prediction=metric_norm_prediction,
+        normalized_target=metric_norm_reference,
+    )
+    computed_metrics = multi.compute()
     count = min(reconstruction_cases, len(data))
     coordinates = np.stack(
         [np.asarray(data[index]["coordinate"]) for index in range(count)]

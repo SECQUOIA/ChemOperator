@@ -9,7 +9,14 @@ from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import problem_paths
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import OperatorProblem, parse_operator_args, reader_split
+from chem_operator.experiments import (
+    OperatorProblem,
+    StreamingMultiFieldMetrics,
+    StreamingRegressionMetrics,
+    parse_operator_args,
+    reader_split,
+)
+from chem_operator.models import relative_l2_loss
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 
@@ -273,3 +280,86 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
 
 def parse_args(parser=None):
     return parse_operator_args(PROBLEM, parser=parser)
+
+
+def coupled_normalized_relative_l2(
+    prediction: Mapping[str, torch.Tensor],
+    target: Mapping[str, torch.Tensor],
+    *,
+    eps: float = 1.0e-8,
+) -> torch.Tensor:
+    """Domain-balanced mean per-case normalized relative L2 across PFR and wall.
+
+    Weights the 1D reactor domain (``F_A, F_B, F_C, T_gas``) and 2D cylindrical
+    wall domain (``T_solid``) equally (matching ``supervised_loss``) so that the
+    radial grid count ``n_r`` does not dominate the combined scalar.
+    """
+    pfr_err = relative_l2_loss(prediction["pfr"], target["pfr"], eps=eps)
+    wall_err = relative_l2_loss(prediction["wall"], target["wall"], eps=eps)
+    return 0.5 * (pfr_err + wall_err)
+
+
+class CoupledPFRHeatMetrics:
+    """Streaming float64 physical and normalized metrics for coupled PFR-heat runs."""
+
+    def __init__(self, *, eps: float = 1.0e-8) -> None:
+        self._pooled = StreamingRegressionMetrics()
+        self._pfr = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=eps)
+        self._wall = StreamingMultiFieldMetrics(WALL_OUTPUTS, channel_axis=1, eps=eps)
+
+    def update(
+        self,
+        *,
+        pfr_physical_pred: torch.Tensor,
+        pfr_physical_ref: torch.Tensor,
+        wall_physical_pred: torch.Tensor,
+        wall_physical_ref: torch.Tensor,
+        pfr_norm_pred: torch.Tensor,
+        pfr_norm_ref: torch.Tensor,
+        wall_norm_pred: torch.Tensor,
+        wall_norm_ref: torch.Tensor,
+    ) -> None:
+        self._pfr.update(
+            pfr_physical_pred,
+            pfr_physical_ref,
+            normalized_prediction=pfr_norm_pred,
+            normalized_target=pfr_norm_ref,
+        )
+        self._wall.update(
+            wall_physical_pred,
+            wall_physical_ref,
+            normalized_prediction=wall_norm_pred,
+            normalized_target=wall_norm_ref,
+        )
+        self._pooled.update(
+            torch.cat(
+                (pfr_physical_pred.flatten(1), wall_physical_pred.flatten(1)), dim=1
+            ),
+            torch.cat(
+                (pfr_physical_ref.flatten(1), wall_physical_ref.flatten(1)), dim=1
+            ),
+        )
+
+    def compute(self) -> dict[str, float]:
+        scores = self._pooled.compute()
+        scores["pooled_physical_relative_l2"] = scores["relative_l2"]
+        pfr_scores = self._pfr.compute()
+        wall_scores = self._wall.compute()
+        for name in PFR_OUTPUTS:
+            for key in ("rmse", "relative_l2", "max_absolute_error"):
+                scores[f"{name}/{key}"] = pfr_scores[f"{name}/{key}"]
+            scores[f"normalized_relative_l2_{name}"] = pfr_scores[
+                f"normalized_relative_l2_{name}"
+            ]
+        for name in WALL_OUTPUTS:
+            for key in ("rmse", "relative_l2", "max_absolute_error"):
+                scores[f"{name}/{key}"] = wall_scores[f"{name}/{key}"]
+            scores[f"normalized_relative_l2_{name}"] = wall_scores[
+                f"normalized_relative_l2_{name}"
+            ]
+        scores["pfr_normalized_relative_l2"] = pfr_scores["normalized_relative_l2"]
+        scores["wall_normalized_relative_l2"] = wall_scores["normalized_relative_l2"]
+        scores["normalized_relative_l2"] = 0.5 * (
+            pfr_scores["normalized_relative_l2"] + wall_scores["normalized_relative_l2"]
+        )
+        return scores
