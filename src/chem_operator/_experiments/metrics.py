@@ -98,6 +98,14 @@ class StreamingRegressionMetrics:
             float(np.max(np.abs(error))),
         )
 
+    def merge(self, other: StreamingRegressionMetrics) -> None:
+        if other.count == 0:
+            return
+        self.count += other.count
+        self.squared_error += other.squared_error
+        self.reference_squared += other.reference_squared
+        self.max_absolute_error = max(self.max_absolute_error, other.max_absolute_error)
+
     def compute(self) -> dict[str, float]:
         if self.count == 0:
             raise RuntimeError("No observations have been accumulated.")
@@ -120,7 +128,8 @@ class StreamingMultiFieldMetrics:
     """Vectorized physical-space and normalized-space multi-field regression metrics.
 
     Computes three canonical metric families across all fields:
-    - Pooled physical ``rmse``, ``relative_l2``, and ``max_absolute_error``.
+    - Pooled physical ``rmse``, ``pooled_physical_relative_l2`` (with
+      backward-compatible alias ``relative_l2``), and ``max_absolute_error``.
     - Per-field physical ``<label>/rmse``, ``<label>/relative_l2``, and
       ``<label>/max_absolute_error``.
     - Mean per-case ``normalized_relative_l2`` and per-field
@@ -287,6 +296,32 @@ class StreamingMultiFieldMetrics:
             self._norm_case_sum += norm_case_delta
             self._norm_field_sum += norm_field_delta
             self._norm_case_count += norm_batch_size
+
+    def merge(self, other: StreamingMultiFieldMetrics) -> None:
+        if other.labels != self.labels or other.eps != self.eps:
+            raise ValueError(
+                "Cannot merge StreamingMultiFieldMetrics with incompatible configuration."
+            )
+        if other._pooled.count == 0:
+            return
+        if (
+            self._has_normalized is not None
+            and other._has_normalized is not None
+            and self._has_normalized != other._has_normalized
+        ):
+            raise ValueError(
+                "Cannot merge accumulators with mismatched normalized-metric tracking."
+            )
+        self._pooled.merge(other._pooled)
+        self._field_count += other._field_count
+        self._field_sq_err += other._field_sq_err
+        self._field_ref_sq += other._field_ref_sq
+        self._field_max_abs = np.maximum(self._field_max_abs, other._field_max_abs)
+        if other._has_normalized is not None:
+            self._has_normalized = other._has_normalized
+        self._norm_case_sum += other._norm_case_sum
+        self._norm_field_sum += other._norm_field_sum
+        self._norm_case_count += other._norm_case_count
 
     def compute(self) -> dict[str, float]:
         if self._pooled.count == 0:

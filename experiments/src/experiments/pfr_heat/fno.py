@@ -12,7 +12,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, ModelConstants, PlugFlowReactor
-from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics
+from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome
 from chem_operator.experiments import OperatorExperiment, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (

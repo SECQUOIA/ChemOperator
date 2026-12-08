@@ -63,10 +63,16 @@ def evaluate_deeponet(
     metric_norm_prediction = normalized_prediction
     metric_norm_reference = normalized_reference
     if len(labels) == 1:
-        if metric_prediction.ndim == 2 and metric_prediction.shape[-1] != 1:
+        pred_needs_channel = metric_prediction.ndim == 2 and (
+            metric_prediction.shape[-1] != 1 or metric_norm_prediction.ndim == 3
+        )
+        norm_needs_channel = metric_norm_prediction.ndim == 2 and (
+            metric_norm_prediction.shape[-1] != 1 or metric_prediction.ndim == 3
+        )
+        if pred_needs_channel:
             metric_prediction = metric_prediction.unsqueeze(-1)
             metric_reference = metric_reference.unsqueeze(-1)
-        if metric_norm_prediction.ndim == 2 and metric_norm_prediction.shape[-1] != 1:
+        if norm_needs_channel:
             metric_norm_prediction = metric_norm_prediction.unsqueeze(-1)
             metric_norm_reference = metric_norm_reference.unsqueeze(-1)
     if metric_prediction.ndim < 2 or metric_prediction.shape[-1] != len(labels):

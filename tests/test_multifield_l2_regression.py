@@ -254,25 +254,18 @@ def test_streaming_multifield_metrics_validation_and_atomic_rollback():
 
 
 def test_evaluate_deeponet_handles_squeezed_single_field_and_rejects_mismatch(tmp_path):
-    norm = ZScoreNormalizer(
-        stats={
-            "mean": {"u": torch.tensor([0.0], dtype=torch.float32)},
-            "std": {"u": torch.tensor([1.0], dtype=torch.float32)},
-            "mean_delta": {"u": torch.tensor([0.0], dtype=torch.float32)},
-            "std_delta": {"u": torch.tensor([1.0], dtype=torch.float32)},
-        },
-        variable_field_order=("u",),
-    )
-
     class _SqueezedData:
+        def __init__(self, n_points: int = 5):
+            self.n_points = n_points
+
         def __len__(self):
             return 2
 
         def __getitem__(self, idx):
             del idx
             return {
-                "target": torch.ones(5, 1, dtype=torch.float32),
-                "coordinate": np.linspace(0.0, 1.0, 5, dtype=np.float32),
+                "target": torch.ones(self.n_points, 1, dtype=torch.float32),
+                "coordinate": np.linspace(0.0, 1.0, self.n_points, dtype=np.float32),
                 "labels": ("u",),
             }
 
@@ -306,6 +299,17 @@ def test_evaluate_deeponet_handles_squeezed_single_field_and_rejects_mismatch(tm
     assert outcome.metrics["normalized_relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
     assert outcome.metrics["normalized_relative_l2_u"] == pytest.approx(0.5, rel=1.0e-5)
     assert outcome.metrics["u/relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
+
+    # Single-point, single-field case where normalized is (B, 1, 1) and physical is squeezed (B, 1).
+    single_point = evaluate_deeponet(
+        _StubTrainer(torch.ones(2, 1, 1, dtype=torch.float32) * 0.5),
+        _SqueezedData(n_points=1),
+        context,
+        normalizer=squeezed_norm,
+        reconstruction_cases=1,
+    )
+    assert single_point.metrics["normalized_relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
+    assert single_point.metrics["u/relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
 
     class _BadLabelData(_StubDeepONetData):
         def __getitem__(self, index):

@@ -43,8 +43,8 @@ TUNE_EPOCHS = 60
 EVALUATION_BATCH_SIZE = 4
 HISTORY_KEYS = (
     "data_loss", "species_loss", "gas_loss", "solid_loss", "bc_loss",
-    "total_loss", "valid_relative_l2", "valid_species_loss",
-    "valid_gas_loss", "valid_solid_loss", "valid_bc_loss",
+    "total_loss", "valid_normalized_relative_l2", "valid_relative_l2",
+    "valid_species_loss", "valid_gas_loss", "valid_solid_loss", "valid_bc_loss",
 )
 
 PROBLEM = OperatorProblem(
@@ -303,9 +303,10 @@ class CoupledPFRHeatMetrics:
     """Streaming float64 physical and normalized metrics for coupled PFR-heat runs."""
 
     def __init__(self, *, eps: float = 1.0e-8) -> None:
+        self._eps = float(eps)
         self._pooled = StreamingRegressionMetrics()
-        self._pfr = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=eps)
-        self._wall = StreamingMultiFieldMetrics(WALL_OUTPUTS, channel_axis=1, eps=eps)
+        self._pfr = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=self._eps)
+        self._wall = StreamingMultiFieldMetrics(WALL_OUTPUTS, channel_axis=1, eps=self._eps)
 
     def update(
         self,
@@ -319,26 +320,53 @@ class CoupledPFRHeatMetrics:
         wall_norm_pred: torch.Tensor,
         wall_norm_ref: torch.Tensor,
     ) -> None:
-        self._pfr.update(
+        if pfr_physical_pred.ndim < 2 or wall_physical_pred.ndim < 2:
+            raise ValueError(
+                "Coupled PFR-heat physical tensors must include batch and channel axes."
+            )
+        if pfr_physical_pred.shape[0] != wall_physical_pred.shape[0]:
+            raise ValueError(
+                f"PFR batch size ({pfr_physical_pred.shape[0]}) does not match "
+                f"wall batch size ({wall_physical_pred.shape[0]})."
+            )
+        if pfr_physical_ref.shape[0] != wall_physical_ref.shape[0]:
+            raise ValueError(
+                f"PFR reference batch size ({pfr_physical_ref.shape[0]}) does not match "
+                f"wall reference batch size ({wall_physical_ref.shape[0]})."
+            )
+        pfr_stage = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=self._eps)
+        wall_stage = StreamingMultiFieldMetrics(WALL_OUTPUTS, channel_axis=1, eps=self._eps)
+        pooled_stage = StreamingRegressionMetrics()
+        pfr_stage.update(
             pfr_physical_pred,
             pfr_physical_ref,
             normalized_prediction=pfr_norm_pred,
             normalized_target=pfr_norm_ref,
         )
-        self._wall.update(
+        wall_stage.update(
             wall_physical_pred,
             wall_physical_ref,
             normalized_prediction=wall_norm_pred,
             normalized_target=wall_norm_ref,
         )
-        self._pooled.update(
-            torch.cat(
-                (pfr_physical_pred.flatten(1), wall_physical_pred.flatten(1)), dim=1
+        pooled_pred = torch.cat(
+            (
+                pfr_physical_pred.detach().to(device="cpu", dtype=torch.float64).flatten(1),
+                wall_physical_pred.detach().to(device="cpu", dtype=torch.float64).flatten(1),
             ),
-            torch.cat(
-                (pfr_physical_ref.flatten(1), wall_physical_ref.flatten(1)), dim=1
-            ),
+            dim=1,
         )
+        pooled_ref = torch.cat(
+            (
+                pfr_physical_ref.detach().to(device="cpu", dtype=torch.float64).flatten(1),
+                wall_physical_ref.detach().to(device="cpu", dtype=torch.float64).flatten(1),
+            ),
+            dim=1,
+        )
+        pooled_stage.update(pooled_pred, pooled_ref)
+        self._pfr.merge(pfr_stage)
+        self._wall.merge(wall_stage)
+        self._pooled.merge(pooled_stage)
 
     def compute(self) -> dict[str, float]:
         scores = self._pooled.compute()

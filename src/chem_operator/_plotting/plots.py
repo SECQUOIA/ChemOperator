@@ -861,6 +861,8 @@ TUNING_PROGRESS_METRIC = "valid_relative_l2"
 TUNING_METRIC_LABELS = {
     "valid_relative_l2": r"Validation relative $L^2$",
     "best_valid_relative_l2": r"Best validation relative $L^2$",
+    "valid_normalized_relative_l2": r"Validation normalized relative $L^2$",
+    "best_valid_normalized_relative_l2": r"Best validation normalized relative $L^2$",
 }
 
 

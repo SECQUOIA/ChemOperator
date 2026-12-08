@@ -176,7 +176,7 @@ def make_trainer(
             LossTerm("data_loss", relative_l2),
             LossTerm("normalized_relative_l2", relative_l2, weight=0.0),
         ),
-        checkpoint_metric="data_loss",
+        checkpoint_metric="normalized_relative_l2",
         pin_memory=PIN_MEMORY,
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(),
@@ -261,7 +261,7 @@ def main() -> None:
         make_trainer=lambda config, context: make_trainer(config, context, normalizer),
         search_space=search_space(),
         evaluate=evaluate_run,
-        tune_metric="best_valid_data_loss",
+        tune_metric="best_valid_normalized_relative_l2",
     ))
 
 

@@ -268,3 +268,53 @@ def test_transient_pipe_rollout_evaluator_emits_canonical_multifield_metrics(
     )
     _assert_canonical_keys(outcome.metrics, ("velocity",))
     assert "one_step_relative_l2" in outcome.metrics
+
+
+def test_coupled_pfr_heat_metrics_update_is_atomic() -> None:
+    """Failed wall or cross-domain updates leave all CoupledPFRHeatMetrics state unchanged."""
+    acc = CoupledPFRHeatMetrics()
+    pfr_ref = torch.ones(2, 4, 6, dtype=torch.float32)
+    pfr_pred = pfr_ref * 0.75
+    wall_ref = torch.ones(2, 1, 6, 5, dtype=torch.float32)
+    wall_pred = wall_ref * 0.5
+    acc.update(
+        pfr_physical_pred=pfr_pred,
+        pfr_physical_ref=pfr_ref,
+        wall_physical_pred=wall_pred,
+        wall_physical_ref=wall_ref,
+        pfr_norm_pred=pfr_pred,
+        pfr_norm_ref=pfr_ref,
+        wall_norm_pred=wall_pred,
+        wall_norm_ref=wall_ref,
+    )
+    baseline = acc.compute()
+
+    # Non-finite wall tensor must not mutate _pfr or _pooled.
+    bad_wall = wall_pred.clone()
+    bad_wall[0, 0, 0, 0] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        acc.update(
+            pfr_physical_pred=pfr_pred,
+            pfr_physical_ref=pfr_ref,
+            wall_physical_pred=bad_wall,
+            wall_physical_ref=wall_ref,
+            pfr_norm_pred=pfr_pred,
+            pfr_norm_ref=pfr_ref,
+            wall_norm_pred=wall_pred,
+            wall_norm_ref=wall_ref,
+        )
+    assert acc.compute() == pytest.approx(baseline)
+
+    # Mismatched batch sizes across domains must not mutate _pfr, _wall, or _pooled.
+    with pytest.raises(ValueError, match="batch size"):
+        acc.update(
+            pfr_physical_pred=pfr_pred,
+            pfr_physical_ref=pfr_ref,
+            wall_physical_pred=wall_pred[:1],
+            wall_physical_ref=wall_ref[:1],
+            pfr_norm_pred=pfr_pred,
+            pfr_norm_ref=pfr_ref,
+            wall_norm_pred=wall_pred[:1],
+            wall_norm_ref=wall_ref[:1],
+        )
+    assert acc.compute() == pytest.approx(baseline)

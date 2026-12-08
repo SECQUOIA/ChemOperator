@@ -21,7 +21,6 @@ from chem_operator.experiments import (
     OperatorTrainer,
     EvaluationOutcome,
     LossTerm,
-    StreamingRegressionMetrics,
     OperatorExperiment,
     run_operator,
 )

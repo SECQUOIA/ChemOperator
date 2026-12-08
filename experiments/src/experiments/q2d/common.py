@@ -466,7 +466,7 @@ def make_trainer(
                 weight=0.0,
             ),
         ],
-        checkpoint_metric="data_loss",
+        checkpoint_metric="normalized_relative_l2",
         metric_adapter=lambda prediction, target, batch: (
             physical(prediction),
             physical(target),
@@ -508,7 +508,7 @@ def run_model(
         ),
         search_space=search_space,
         evaluate=evaluate_run,
-        tune_metric="best_valid_data_loss",
+        tune_metric="best_valid_normalized_relative_l2",
         after_run=partial(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
             geometry=geometry, shape=shape,
