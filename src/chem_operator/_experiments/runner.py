@@ -77,51 +77,6 @@ class ExperimentResult:
     timings: Mapping[str, float] = field(default_factory=dict)
 
 
-def _merge_provenance(
-    existing: Mapping[str, Any] | None,
-    incoming: Mapping[str, Any] | None,
-    *,
-    requested_seeds: Sequence[int] | None = None,
-    preserve_tuning: bool = False,
-) -> dict[str, Any]:
-    """Merge provenance when reopening an existing run directory across stages."""
-    merged = dict(existing or {})
-    new_vals = dict(incoming or {})
-    prev_loading = merged.get("data_loading")
-    new_loading = new_vals.get("data_loading")
-    if prev_loading is not None and new_loading is not None and prev_loading != new_loading:
-        merged.setdefault("tuning_data_loading", prev_loading)
-    prev_seeds = merged.get("requested_seeds")
-    new_seeds = new_vals.get("requested_seeds")
-    tuning_keys = frozenset({"tune_seed", "tuning_resources"})
-    for key, value in new_vals.items():
-        if key == "requested_seeds":
-            continue
-        if preserve_tuning and key in tuning_keys and key in merged:
-            continue
-        merged[key] = value
-    combined_seeds: list[int] = []
-    for source in (prev_seeds, new_seeds, requested_seeds):
-        if isinstance(source, Sequence) and not isinstance(source, (str, bytes)):
-            for seed in source:
-                seed_int = int(seed)
-                if seed_int not in combined_seeds:
-                    combined_seeds.append(seed_int)
-    if combined_seeds:
-        merged["requested_seeds"] = combined_seeds
-    return merged
-
-
-def _resolve_executed_epochs(training: TrainingOutcome) -> int:
-    explicit = training.metadata.get("executed_epochs")
-    if explicit is not None and not isinstance(explicit, bool):
-        return int(explicit)
-    positive = [int(event.epoch) for event in training.history if int(event.epoch) > 0]
-    if positive:
-        return max(positive)
-    return len({int(event.epoch) for event in training.history})
-
-
 class ExperimentRunner:
     """Own model-independent experiment lifecycle and artifact mechanics."""
 
@@ -262,26 +217,21 @@ class ExperimentRunner:
             parameter_count = int(
                 training.metadata.get("n_params", training.metadata.get("parameter_count", 0))
             )
-            executed_epochs = _resolve_executed_epochs(training)
-            training_metadata = {
-                **dict(training.metadata),
-                "executed_epochs": executed_epochs,
-                "best_epoch": int(training.best_epoch),
-            }
-            existing_provenance = _merge_provenance(
-                self.artifacts.read_manifest().get("provenance"),
-                self.context.provenance,
-                preserve_tuning=tuning is None,
-            )
-            existing_provenance["executed_epochs"] = executed_epochs
             offline_timings = {"tuning_seconds": tuning_seconds, **training.timings}
             if preprocessing_seconds is not None:
                 offline_timings["preprocessing_seconds"] = preprocessing_seconds
             self.artifacts.update_manifest(
                 parameter_count=parameter_count,
                 timings=offline_timings,
-                training_metadata=training_metadata,
-                provenance=existing_provenance,
+                training_metadata={
+                    **dict(training.metadata),
+                    "executed_epochs": (
+                        int(training.metadata["executed_epochs"])
+                        if training.metadata.get("executed_epochs") is not None
+                        else max((event.epoch for event in training.history), default=0)
+                    ),
+                    "best_epoch": int(training.best_epoch),
+                },
             )
             started = time.perf_counter()
             evaluation = evaluator(trainer, test, self.context)
@@ -344,22 +294,17 @@ class ExperimentRunner:
         self.start(allow_completed=True)
         try:
             manifest = self.artifacts.read_manifest()
-            merged_provenance = _merge_provenance(
-                manifest.get("provenance"),
-                self.context.provenance,
-                requested_seeds=requested,
-                preserve_tuning=tuning is None,
+            self.artifacts.update_manifest(
+                tuning_seed=(
+                    self.context.seed
+                    if tuning is not None
+                    else manifest.get("tuning_seed", manifest["random_seed"])
+                ),
+                provenance={
+                    **manifest.get("provenance", {}),
+                    "train_config_source": train_config_source,
+                },
             )
-            merged_provenance["train_config_source"] = train_config_source
-            manifest_updates: dict[str, Any] = {"provenance": merged_provenance}
-            if tuning is not None or manifest.get("tuning_seed") is None:
-                resolved_tuning_seed = (
-                    merged_provenance.get("tune_seed", self.context.seed)
-                    if tuning is None
-                    else self.context.seed
-                )
-                manifest_updates["tuning_seed"] = int(resolved_tuning_seed)
-            self.artifacts.update_manifest(**manifest_updates)
             self.artifacts.write_best_config(config)
             if tuning is None:
                 if not self.artifacts.paths.tuning_trials.is_file():
@@ -391,29 +336,12 @@ class ExperimentRunner:
             training_seconds = 0.0
             inference_seconds = 0.0
             evaluation_seconds = 0.0
-            executed_epochs_by_seed: dict[str, int] = {}
             for seed in completed:
-                child_manifest = ArtifactStore(self.context.seed_child(seed)).read_manifest()
-                timings = child_manifest["timings"]
+                timings = ArtifactStore(self.context.seed_child(seed)).read_manifest()["timings"]
                 training_seconds += float(timings.get("final_training_seconds") or 0.0)
                 inference_seconds += float(timings.get("inference_seconds") or 0.0)
                 evaluation_seconds += float(timings.get("evaluation_seconds") or 0.0)
-                child_executed = (child_manifest.get("training_metadata") or {}).get(
-                    "executed_epochs"
-                )
-                if child_executed is None:
-                    child_executed = (child_manifest.get("provenance") or {}).get(
-                        "executed_epochs"
-                    )
-                if child_executed is not None:
-                    executed_epochs_by_seed[str(seed)] = int(child_executed)
-            updated_provenance = dict(self.artifacts.read_manifest().get("provenance") or {})
-            if executed_epochs_by_seed:
-                updated_provenance["executed_epochs_by_seed"] = executed_epochs_by_seed
-            self.artifacts.update_manifest(
-                seeds=list(completed),
-                provenance=updated_provenance,
-            )
+            self.artifacts.update_manifest(seeds=list(completed))
             self.artifacts.mark_completed(
                 timings={
                     "data_generation_seconds": float(manifest["timings"].get("data_generation_seconds") or 0.0),

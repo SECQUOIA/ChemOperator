@@ -294,32 +294,21 @@ def run_context_from_namespace(
         "%Y%m%dT%H%M%SZ"
     )
     tune_seed = getattr(namespace, "tune_seed", None)
-    resolved_seed = seed if tune_seed is None else int(tune_seed)
-    requested_seeds = getattr(namespace, "seeds", None)
-    run_tune = bool(getattr(namespace, "tune", True))
-    run_train = bool(getattr(namespace, "train", True))
     provenance = dict(provenance or {})
-    if run_tune:
-        provenance.setdefault("tune_seed", resolved_seed)
-    if run_train:
-        provenance.setdefault(
-            "requested_seeds",
-            [int(s) for s in requested_seeds] if requested_seeds is not None else [resolved_seed],
-        )
     if hasattr(namespace, "num_workers"):
         provenance.setdefault("data_loading", data_loading_provenance(namespace))
     if hasattr(namespace, "tune_epochs"):
         for key, value in final_epochs_provenance(namespace).items():
             provenance.setdefault(key, value)
     device = resolve_device(namespace.device)
-    if run_tune and hasattr(namespace, "cpus_per_trial"):
+    if hasattr(namespace, "cpus_per_trial"):
         provenance.setdefault("tuning_resources", tuning_resources_provenance(namespace, device))
     return RunContext.create(
         namespace.runs_root,
         problem=problem,
         model=model,
         run_id=run_id,
-        seed=resolved_seed,
+        seed=seed if tune_seed is None else int(tune_seed),
         dtype=dtype,
         device=device,
         num_workers=int(getattr(namespace, "num_workers", 0)),

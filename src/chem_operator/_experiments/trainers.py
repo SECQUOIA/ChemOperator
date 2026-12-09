@@ -220,8 +220,7 @@ class DeepONetTrainer:
             if metrics["is_best"]:
                 best_normalized = float(metrics["valid_relative_l2"])
             epoch = int(metrics["epoch"])
-            if epoch > executed_epochs:
-                executed_epochs = epoch
+            executed_epochs = max(executed_epochs, epoch)
             history.record(epoch, "train", "objective", float(metrics["train_loss"]))
             history.record(epoch, "val", "objective", float(metrics["valid_loss"]))
             history.record(

@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 import platform
 import random
+import subprocess
 import time
 from collections.abc import Callable
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +101,20 @@ def _cpu_model_name() -> str:
     """Return a human-readable CPU model string across Linux, macOS, and Windows."""
     machine = platform.machine().strip()
     processor = platform.processor().strip()
+    if platform.system() == "Darwin":
+        try:
+            completed = subprocess.run(
+                ("sysctl", "-n", "machdep.cpu.brand_string"),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            candidate = completed.stdout.strip()
+            if completed.returncode == 0 and candidate:
+                return candidate
+        except (OSError, subprocess.SubprocessError):
+            pass
     if processor and processor != machine:
         return processor
     if platform.system() == "Linux":
@@ -118,20 +132,6 @@ def _cpu_model_name() -> str:
                             return candidate
             except OSError:
                 pass
-    elif platform.system() == "Darwin":
-        try:
-            completed = subprocess.run(
-                ("sysctl", "-n", "machdep.cpu.brand_string"),
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            candidate = completed.stdout.strip()
-            if completed.returncode == 0 and candidate:
-                return candidate
-        except (OSError, subprocess.SubprocessError):
-            pass
     return processor or machine or "unavailable"
 
 

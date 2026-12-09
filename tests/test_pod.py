@@ -65,6 +65,7 @@ def test_deeponet_checkpoint_preserves_predictions(tmp_path, legacy_pod_state, u
     pod = PODTransform.from_state_dict(legacy_pod_state) if use_pod else None
     trainer = DeepONetTrainer(config, pod=pod)
     outcome = trainer.fit(data, data, context)
+    assert outcome.metadata["executed_epochs"] == 2
     assert outcome.metadata["checkpoint_reload_verified"]
     elapsed = [(event.epoch, event.value) for event in outcome.history
                if event.split == "train" and event.metric == "elapsed_seconds"]

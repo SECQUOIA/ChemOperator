@@ -248,38 +248,18 @@ For a preprocessing diagnostic on configured reactor datasets, run
 no options, checks a processed batch and reconstruction round trip, and writes
 `experiments/src/experiments/diagnostics/processing.png`.
 
-## Run provenance and dataset inspection
+## Run provenance
 
-Every canonical run writes a validated `manifest.json` recording:
+Every canonical run writes a validated `manifest.json` recording the Git commit,
+worktree state, dependency lock hash, and hardware. Hardware includes the CPU
+model, logical CPU count, system RAM (`total_ram_bytes`, `available_ram_bytes`),
+and GPU details when CUDA is active.
 
-- `git_commit`, `dirty_worktree`, and `dependency_lock_hash`
-- `hardware`: OS platform, CPU model, logical CPU count, system RAM
-  (`total_ram_bytes`, `available_ram_bytes`), and GPU device details when CUDA
-  is active
-- `provenance.data_loading`: requested `--data-cache` mode, resolved
-  `cache_data` flag, estimated cache bytes, and `--num-workers`
-- `provenance.tuning_resources`: `cpus_per_trial`, `gpus_per_trial`, and
-  `concurrent_trials` (alongside `tuning_budget.time_budget_s`)
-- `provenance.tune_seed`, `provenance.requested_seeds`, and (for multi-seed
-  runs) top-level `seeds`
-- `training_metadata.executed_epochs` and `provenance.executed_epochs` (plus
-  `provenance.executed_epochs_by_seed` on multi-seed parents)
-
-To inspect HDF5 split statistics (including species-activity variation for
-large mechanisms such as CSTR `n-heptane`), extract exact plotted test-case
-parameters (`case_00`, etc.), or summarize a run manifest alongside its test
-split, run:
-
-```bash
-uv run python -m experiments.inspect_provenance \
-  --split datasets/cstr/cstr_non_isothermal_test.h5 \
-  --case-ids 0 1 \
-  --out artifacts/provenance/cstr_test_summary.json
-
-uv run python -m experiments.inspect_provenance \
-  --run-dir artifacts/runs/pfr_chain/fno/<run-id> \
-  --split datasets/pfr/pfr_chain_test.h5
-```
+`training_metadata.executed_epochs` records the number of epochs actually run,
+including early stopping; `training_metadata.best_epoch` identifies the selected
+checkpoint. For multi-seed runs, read these fields from each `seeds/<seed>/manifest.json`.
+The existing `random_seed`, `tuning_seed`, and `seeds` fields identify the runs;
+`provenance.data_loading` and `provenance.tuning_resources` describe their resources.
 
 ### Archival datasets and checkpoints (external publication gate)
 
