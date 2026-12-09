@@ -23,6 +23,7 @@ from chem_operator.experiments import (
     parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
 from experiments.pipe_flow.common import PROBLEM
@@ -241,11 +242,12 @@ def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
     verify_exact_residual()
-    statistics = fit_physics_normalization(load_physics_split(args.data_dir, "train", args.max_cases))
+    statistics = fit_physics_normalization(
+        load_physics_split(args.data_dir, "train", split_max_cases(args, "train")))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
-            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda: raw_split(args.data_dir, split, max_cases=split_max_cases(args, split), preload=cache),
             lambda reader: PhysicsPipeDataset(PipeCases(reader), statistics),
             cache=cache,
         )

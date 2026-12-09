@@ -22,6 +22,7 @@ from chem_operator.experiments import (
     evaluate_deeponet,
     parse_operator_args,
     run_operator,
+    split_max_cases,
 )
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer
@@ -47,7 +48,7 @@ def search_space(pod_components: int) -> dict[str, Any]:
 
 def prepare_pod(normalizer: ZScoreNormalizer, args: argparse.Namespace) -> PODTransform:
     """Fit the POD basis on the selected training cases (``--max-cases``)."""
-    raw = raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
+    raw = raw_dataset(args.data_dir, "train", max_cases=split_max_cases(args, "train"))
     try:
         pod = fit_incremental_pod_dataset(
             adapter(raw, normalizer),

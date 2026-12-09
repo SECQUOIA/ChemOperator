@@ -9,7 +9,7 @@ from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import problem_paths
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import OperatorProblem, reader_split
+from chem_operator.experiments import OperatorProblem, reader_split, split_max_cases
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 
@@ -21,7 +21,7 @@ PFR_OUTPUTS = ("F_A", "F_B", "F_C", "T_gas")
 WALL_CONDITIONS = ("outer_temperature",)
 WALL_GAS = "wall_T_gas"
 WALL_OUTPUTS = ("T_solid",)
-# Order matters: fno.physics_losses and InformerCache index these by position.
+# Stacked in this order as "physics_constants"; fno.physics_losses reads them by name.
 PHYSICS_CONSTANTS = (
     "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",
     "outer_temperature", "volumetric_heat_transfer", "wall_aspect_ratio_sq",
@@ -266,6 +266,6 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
     """Return the run's ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
     def factory(split, cache):
         return open_split(args.data_dir, split, pfr_normalizer, wall_normalizer, shape,
-                          max_cases=args.max_cases, cache=cache)
+                          max_cases=split_max_cases(args, split), cache=cache)
 
     return factory

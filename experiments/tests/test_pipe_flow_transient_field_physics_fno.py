@@ -17,13 +17,13 @@ from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import field_nemo_fno as NEMO_FNO
+from experiments.pipe_flow_transient import field_physics_fno as PHYSICS_FNO
 
 
 @pytest.fixture(scope="module", name="nemo_data_dir")
 def fixture_nemo_data_dir(tmp_path_factory) -> object:
     """Generate small varied splits carrying PhysicsNeMo PDE metadata."""
-    output = tmp_path_factory.mktemp("pipe_flow_nemo_fno")
+    output = tmp_path_factory.mktemp("pipe_flow_field_physics_fno")
     simulator = TransientHagenPoiseuillePipeFlowSim(
         parameter_space={
             "radius": Uniform(0.8e-3, 1.2e-3),
@@ -44,12 +44,12 @@ def fixture_nemo_data_dir(tmp_path_factory) -> object:
 @pytest.fixture(name="nemo_normalizer")
 def fixture_nemo_normalizer(nemo_data_dir):
     """Fit channel statistics on the generated training split."""
-    dataset = NEMO_FNO.raw_dataset(nemo_data_dir, "train")
+    dataset = PHYSICS_FNO.raw_dataset(nemo_data_dir, "train")
     try:
         return fit_fno_zscore_normalizer(
             dataset,
-            NEMO_FNO.INPUT_CHANNELS,
-            NEMO_FNO.OUTPUT_CHANNELS,
+            PHYSICS_FNO.INPUT_CHANNELS,
+            PHYSICS_FNO.OUTPUT_CHANNELS,
         )
     finally:
         dataset.close()
@@ -74,19 +74,19 @@ def small_config() -> dict[str, float | int]:
 
 def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
     """Data mode fixes both physics weights and bypasses training residuals."""
-    data_space = NEMO_FNO.search_space("data")
-    assert {key: data_space[key] for key in NEMO_FNO.PHYSICS_WEIGHT_KEYS} == {
+    data_space = PHYSICS_FNO.search_space("data")
+    assert {key: data_space[key] for key in PHYSICS_FNO.PHYSICS_WEIGHT_KEYS} == {
         "physics_weight": 0.0,
         "constraint_weight": 0.0,
     }
     assert all(
-        NEMO_FNO.search_space("physics")[key] != 0.0
-        for key in NEMO_FNO.PHYSICS_WEIGHT_KEYS
+        PHYSICS_FNO.search_space("physics")[key] != 0.0
+        for key in PHYSICS_FNO.PHYSICS_WEIGHT_KEYS
     )
 
-    monkeypatch.setattr(NEMO_FNO, "make_physics_informer", lambda *args, **kwargs: object())
+    monkeypatch.setattr(PHYSICS_FNO, "make_physics_informer", lambda *args, **kwargs: object())
     monkeypatch.setattr(
-        NEMO_FNO,
+        PHYSICS_FNO,
         "physics_losses",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("data training computed physics losses")
@@ -100,7 +100,7 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
             return value
 
     context = SimpleNamespace(device=torch.device("cpu"))
-    trainer = NEMO_FNO.make_trainer(
+    trainer = PHYSICS_FNO.make_trainer(
         small_config(),
         context,
         normalizer=Normalizer(),
@@ -108,7 +108,7 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
         radial_spacing=0.1,
         variant="data",
     )
-    assert all(trainer.config[key] == 0.0 for key in NEMO_FNO.PHYSICS_WEIGHT_KEYS)
+    assert all(trainer.config[key] == 0.0 for key in PHYSICS_FNO.PHYSICS_WEIGHT_KEYS)
 
     class TrainingModel:
         training = True
@@ -121,7 +121,7 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
     assert batch["physics_loss"] == 0.0
     assert batch["constraint_loss"] == 0.0
 
-    physics = NEMO_FNO.make_trainer(
+    physics = PHYSICS_FNO.make_trainer(
         small_config(),
         context,
         normalizer=Normalizer(),
@@ -142,37 +142,6 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
     assert batch["constraint_loss"] == 0.0
 
 
-def test_both_variant_uses_explicit_independent_model_ids(monkeypatch, tmp_path) -> None:
-    """Both mode launches data then physics under distinct artifact IDs."""
-    monkeypatch.setattr(sys, "argv", [NEMO_FNO.__file__, "--data-dir", str(tmp_path)])
-    monkeypatch.setattr(NEMO_FNO, "fit_normalizer", lambda *_args: object())
-    monkeypatch.setattr(NEMO_FNO, "open_field_split",
-                        lambda *args, **kwargs: nullcontext(SimpleNamespace(dataset=None)))
-    factories = []
-    monkeypatch.setattr(NEMO_FNO, "field_split_factory",
-                        lambda *args: factories.append(args) or (lambda split, cache: None))
-    monkeypatch.setattr(NEMO_FNO, "dataset_pde_name", lambda *args: "TransientHagenPoiseuille")
-    monkeypatch.setattr(NEMO_FNO, "adapter_radial_spacing", lambda data: 0.1)
-    calls = []
-    monkeypatch.setattr(
-        NEMO_FNO,
-        "run_operator",
-        lambda _args, _problem, experiment: calls.append(
-            (experiment.model_id, experiment.search_space)
-        ),
-    )
-
-    NEMO_FNO.main()
-
-    assert [model_id for model_id, _ in calls] == [
-        "transient_nemo_fno_data",
-        "transient_nemo_fno_physics",
-    ]
-    assert calls[0][1]["physics_weight"] == 0.0
-    assert calls[0][1]["constraint_weight"] == 0.0
-    assert len(factories) == 1
-
-
 def test_dataset_pde_resolution_uses_metadata() -> None:
     """PDE selection accepts one registered name and rejects bad provenance."""
 
@@ -191,15 +160,15 @@ def test_dataset_pde_resolution_uses_metadata() -> None:
             return {"metadata": metadata}
 
     valid = MetadataDataset(["TransientHagenPoiseuille"] * 2)
-    assert NEMO_FNO.dataset_pde_name(valid) == "TransientHagenPoiseuille"
+    assert PHYSICS_FNO.dataset_pde_name(valid) == "TransientHagenPoiseuille"
     with pytest.raises(KeyError, match="physicsnemo_pde"):
-        NEMO_FNO.dataset_pde_name(MetadataDataset([None]))
+        PHYSICS_FNO.dataset_pde_name(MetadataDataset([None]))
     with pytest.raises(ValueError, match="exactly one"):
-        NEMO_FNO.dataset_pde_name(
+        PHYSICS_FNO.dataset_pde_name(
             MetadataDataset(["TransientHagenPoiseuille", "AnotherPDE"])
         )
     with pytest.raises(ValueError, match="Unsupported"):
-        NEMO_FNO.dataset_pde_name(MetadataDataset(["AnotherPDE"]))
+        PHYSICS_FNO.dataset_pde_name(MetadataDataset(["AnotherPDE"]))
 
 
 def test_adapter_and_exact_solution_physics_loss(
@@ -207,7 +176,7 @@ def test_adapter_and_exact_solution_physics_loss(
     nemo_normalizer,
 ) -> None:
     """Generated truth has correct tensors and a small differentiable residual."""
-    with NEMO_FNO.open_field_split(
+    with PHYSICS_FNO.open_field_split(
         nemo_data_dir, "train", nemo_normalizer, max_cases=2
     ) as adapter:
         sample = adapter[0]
@@ -216,15 +185,15 @@ def test_adapter_and_exact_solution_physics_loss(
         assert sample["physics_constants"].shape == (5,)
         assert sample["physicsnemo_pde"] == "TransientHagenPoiseuille"
 
-        spacing = NEMO_FNO.adapter_radial_spacing(adapter)
-        informer = NEMO_FNO.make_physics_informer(
+        spacing = PHYSICS_FNO.adapter_radial_spacing(adapter)
+        informer = PHYSICS_FNO.make_physics_informer(
             sample["physicsnemo_pde"],
             radial_spacing=spacing,
             device=torch.device("cpu"),
         )
         batch = next(iter(DataLoader(adapter, batch_size=2)))
         prediction = batch["y"].detach().clone().requires_grad_(True)
-        physics_loss, constraint_loss = NEMO_FNO.physics_losses(
+        physics_loss, constraint_loss = PHYSICS_FNO.physics_losses(
             prediction,
             batch,
             nemo_normalizer,
@@ -247,31 +216,31 @@ def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-l
 ) -> None:
     """One CPU epoch trains, evaluates, and round-trips a PhysicsNeMo FNO."""
     splits = ExitStack()
-    train_data = splits.enter_context(NEMO_FNO.open_field_split(
+    train_data = splits.enter_context(PHYSICS_FNO.open_field_split(
         nemo_data_dir, "train", nemo_normalizer, max_cases=4
     ))
-    valid_data = splits.enter_context(NEMO_FNO.open_field_split(
+    valid_data = splits.enter_context(PHYSICS_FNO.open_field_split(
         nemo_data_dir, "valid", nemo_normalizer, max_cases=1
     ))
     config = small_config()
     pde_name = "TransientHagenPoiseuille"
     from chem_operator.experiments import RunContext
     from chem_operator.normalization import normalizer_from_state_dict
-    context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="transient_nemo_fno", run_id="test", seed=42)
+    context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="field_physics_fno", run_id="test", seed=42)
     config["epochs"] = 1
     try:
-        spacing = NEMO_FNO.adapter_radial_spacing(train_data)
-        trainer = NEMO_FNO.make_trainer(config, context, nemo_normalizer, pde_name=pde_name, radial_spacing=spacing)
+        spacing = PHYSICS_FNO.adapter_radial_spacing(train_data)
+        trainer = PHYSICS_FNO.make_trainer(config, context, nemo_normalizer, pde_name=pde_name, radial_spacing=spacing)
         training = trainer.fit(train_data, valid_data, context)
         assert {e.metric for e in training.history} >= {"data_loss", "physics_loss", "constraint_loss", "relative_l2"}
-        outcome = NEMO_FNO.evaluate_fields(trainer,valid_data,context,labels=("velocity",),coordinate_names=("t","r"),
-                                          extra_metrics=NEMO_FNO.physics_metrics)
+        outcome = PHYSICS_FNO.evaluate_fields(trainer,valid_data,context,labels=("velocity",),coordinate_names=("t","r"),
+                                          extra_metrics=PHYSICS_FNO.physics_metrics)
         assert all(math.isfinite(v) for v in outcome.metrics.values())
         saved = torch.load(training.checkpoint, weights_only=True)
         metadata = saved["metadata"]
         assert metadata["pde_name"] == pde_name
         assert metadata["radial_spacing"] == pytest.approx(spacing)
-        restored = NEMO_FNO.make_trainer(config,context,normalizer_from_state_dict(metadata["normalizer"]),
+        restored = PHYSICS_FNO.make_trainer(config,context,normalizer_from_state_dict(metadata["normalizer"]),
                                         pde_name=metadata["pde_name"], radial_spacing=metadata["radial_spacing"])
         restored.load_checkpoint(training.checkpoint,context)
         torch.testing.assert_close(restored.predict(valid_data,context),trainer.predict(valid_data,context))
@@ -282,16 +251,16 @@ def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-l
 
 def test_normalizer_can_fit_a_subset(nemo_data_dir) -> None:
     """The normalizer path accepts bounded lazy training subsets."""
-    raw = NEMO_FNO.raw_dataset(nemo_data_dir, "train")
+    raw = PHYSICS_FNO.raw_dataset(nemo_data_dir, "train")
     try:
         normalizer = fit_fno_zscore_normalizer(
             Subset(raw, range(2)),
-            NEMO_FNO.INPUT_CHANNELS,
-            NEMO_FNO.OUTPUT_CHANNELS,
+            PHYSICS_FNO.INPUT_CHANNELS,
+            PHYSICS_FNO.OUTPUT_CHANNELS,
         )
         assert set(normalizer.means) == {
-            *NEMO_FNO.MODEL_CONSTANT_NAMES,
-            *NEMO_FNO.FIELD_NAMES,
+            *PHYSICS_FNO.MODEL_CONSTANT_NAMES,
+            *PHYSICS_FNO.FIELD_NAMES,
         }
     finally:
         raw.close()

@@ -19,6 +19,7 @@ from chem_operator.experiments import (
     parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
 from experiments.pipe_flow.common import FIELDS, PROBLEM
 from experiments.pipe_flow.physics_data import (
@@ -206,12 +207,12 @@ def make_trainer(
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
-    training = load_physics_split(args.data_dir, "train", args.max_cases)
+    training = load_physics_split(args.data_dir, "train", split_max_cases(args, "train"))
     statistics = fit_physics_normalization(training)
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
-            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda: raw_split(args.data_dir, split, max_cases=split_max_cases(args, split), preload=cache),
             lambda reader: PipeFNODataset(PipeCases(reader), statistics),
             cache=cache,
         )

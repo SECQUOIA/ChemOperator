@@ -33,6 +33,7 @@ from chem_operator.experiments import (
     reader_split,
     run_operator,
     unwrap_dataset,
+    split_max_cases,
 )
 from ray import tune
 
@@ -467,12 +468,13 @@ def run_model(
     ``after_run`` receives the trainer and result, plus the prepared data
     directory, normalizer, geometry, and training shape as keyword arguments.
     """
-    normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5", args.max_cases)
+    normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5",
+                                                 split_max_cases(args, "train"))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
             lambda: raw_dataset(args.data_dir / f"{PROBLEM_ID}_{split}.h5",
-                                preload=cache, max_cases=args.max_cases),
+                                preload=cache, max_cases=split_max_cases(args, split)),
             lambda raw: domain_adapter(raw, normalizer, geometry, shape),
             cache=cache,
         )
@@ -693,7 +695,7 @@ def run_deeponet(
     def dataset_factory(split: str, cache: bool):
         return deeponet_split(
             args.data_dir / f"{PROBLEM_ID}_{split}.h5", normalizer, geometry, coordinates,
-            max_cases=args.max_cases, cache=cache,
+            max_cases=split_max_cases(args, split), cache=cache,
         )
 
     def trainer_factory(config: Mapping[str, Any], context: RunContext) -> DeepONetTrainer:

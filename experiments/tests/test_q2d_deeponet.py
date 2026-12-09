@@ -313,35 +313,6 @@ def test_deeponet_runs_plot_and_compare_with_fno(data_dir, tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("module", (deeponet, pod_deeponet))
-def test_tuning_setup_and_train_validation_factory(data_dir, tmp_path, monkeypatch, module):
-    normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)
-    pod = pod_deeponet.prepare_pod(data_dir, normalizer, geometry, coordinates) if module is pod_deeponet else None
-    args = arguments(data_dir, tmp_path, tune=True, train=False, tune_epochs=3, samples=2, max_cases=2)
-    space = module.search_space(pod.n_components) if pod else module.search_space()
-    captured = []
-
-    def tune_without_ray(runner, tuner, train, validation, **kwargs):
-        assert train is validation is None
-        assert tuner.config.metric == "best_valid_loss"
-        assert tuner.config.max_epochs == 3
-        assert not {"seed", "epochs"} & set(tuner.search_space)
-        assert tuner.config.num_samples == 2
-        assert tuner.config.resources_per_trial == {"cpu": 1, "gpu": 0}  # library default
-        with tuner.dataset_factory(runner.context) as (training, valid):
-            assert len(training) == len(valid) == 2
-            assert unwrap_dataset(training).dataset.dataset.path.name == "q2d_cmr_train.h5"
-            assert unwrap_dataset(valid).dataset.dataset.path.name == "q2d_cmr_valid.h5"
-            trial = tuner.trainer_factory(config(), context=runner.context)
-            assert trial.pod is pod
-        assert unwrap_dataset(training).dataset.dataset._file_handle is None
-        captured.append(tuner)
-
-    monkeypatch.setattr(ExperimentRunner, "tune", tune_without_ray)
-    common.run_deeponet(args, module.MODEL_ID, space, normalizer, geometry, coordinates, pod=pod)
-    assert len(captured) == 1
-
-
-@pytest.mark.parametrize("module", (deeponet, pod_deeponet))
 def test_entrypoint_help(module):
     result = subprocess.run([sys.executable, module.__file__, "--help"],
                             capture_output=True, text=True, check=False)

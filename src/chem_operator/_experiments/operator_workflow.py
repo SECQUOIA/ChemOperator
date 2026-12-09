@@ -6,6 +6,7 @@ identity, trial readers, CLI overrides, and portable evaluation arrays.
 from __future__ import annotations
 
 import argparse
+import math
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +27,7 @@ from .workflow import (
 from .metrics import StreamingRegressionMetrics
 from .problem import OperatorExperiment, OperatorProblem
 from .data_loading import resolve_data_cache
+from chem_operator._datasets.operator import case_count
 from chem_operator._models.deeponet import relative_l2_loss
 
 
@@ -38,6 +40,11 @@ def parse_operator_args(problem: OperatorProblem, *, description=None, parser=No
     ``--data-dir``, ``--runs-root``, ``--tune-epochs`` and ``--samples`` default to
     the problem's values. ``--epochs`` is an optional override of final-training
     epochs; read the resolved value with :func:`final_epochs`.
+
+    ``--max-cases`` limits every split; ``--train-fraction`` (exclusive with it)
+    limits only the training split, to ``args.train_cases`` cases counted from
+    the problem's training file. Scripts read either limit with
+    :func:`split_max_cases`.
 
     ``parser`` lets a script add its own flags first. ``variants=True`` adds
     ``--variant {data,physics,both}`` (default ``both``) for a script that trains
@@ -52,7 +59,12 @@ def parse_operator_args(problem: OperatorProblem, *, description=None, parser=No
                         help="Final-training epochs (default: 2 x --tune-epochs).")
     parser.add_argument("--tune-epochs", type=int, default=problem.tune_epochs)
     parser.add_argument("--samples", type=int, default=problem.samples)
-    parser.add_argument("--max-cases", type=int, default=None)
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--max-cases", type=int, default=None, metavar="N",
+                       help="Read only the first N cases of every split.")
+    cases.add_argument("--train-fraction", type=float, default=None, metavar="F",
+                       help="Train on the first ceil(F x N) of the N training cases, 0 < F <= 1; "
+                            "validation and test stay whole.")
     if variants:
         parser.add_argument("--variant", choices=(*VARIANTS, "both"), default="both",
                             help="Train the data-only model, the physics-informed one, or both "
@@ -62,9 +74,49 @@ def parse_operator_args(problem: OperatorProblem, *, description=None, parser=No
         parser.error("Epochs and samples must be positive.")
     if args.max_cases is not None and args.max_cases < 1:
         parser.error("--max-cases must be positive.")
+    args.train_cases = None
+    if args.train_fraction is not None:
+        if not 0 < args.train_fraction <= 1:  # also rejects nan
+            parser.error("--train-fraction must be in (0, 1].")
+        path = problem.split_path(args.data_dir, "train")
+        try:
+            total = case_count(path)
+        except (OSError, KeyError) as error:
+            parser.error(f"--train-fraction cannot count the training cases in {path}: {error}")
+        args.train_cases = train_case_count(args.train_fraction, total)
     if variants:
         args.variants = VARIANTS if args.variant == "both" else (args.variant,)
     return args
+
+
+def train_case_count(fraction, total):
+    """Return ceil(*fraction* x *total*), at least 1, ignoring float noise (0.1 x 240 is 24)."""
+    return max(1, math.ceil(round(fraction * total, 9)))
+
+
+def split_max_cases(args, split):
+    """Return how many cases of *split* a script should read (``None`` for all).
+
+    ``--max-cases`` limits every split. ``--train-fraction`` limits only
+    ``"train"``, to the count :func:`parse_operator_args` resolved into
+    ``args.train_cases``. Pass the split being opened; training-only reads
+    such as normalizer or POD fits pass ``"train"``.
+    """
+    if split == "train" and getattr(args, "train_cases", None) is not None:
+        return args.train_cases
+    return args.max_cases
+
+
+def case_provenance(args):
+    """Return the manifest provenance of the case limits.
+
+    ``max_cases`` is always recorded. ``train_fraction`` and ``train_cases`` are
+    recorded only for ``--train-fraction`` runs, so other manifests are unchanged.
+    """
+    provenance = {"max_cases": args.max_cases}
+    if getattr(args, "train_fraction", None) is not None:
+        provenance.update(train_fraction=args.train_fraction, train_cases=args.train_cases)
+    return provenance
 
 
 def operator_spec(args, problem: OperatorProblem, model_id, *, protocol=None):
@@ -221,7 +273,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
     stages = WorkflowStages.from_namespace(args)
     spec = operator_spec(args, problem, experiment.model_id, protocol=experiment.protocol)
     context = run_context_from_namespace(args, problem=problem.problem_id, model=experiment.model_id,
-                                         seed=seed, provenance={"max_cases": args.max_cases})
+                                         seed=seed, provenance=case_provenance(args))
     # Only the length is needed, so the test split is opened without caching.
     with opened_datasets(lambda split: experiment.open_split(split, False), ("test",)) as (test,):
         spec = replace(spec, selected_test_case_ids=range(min(args.plot_cases, len(test))))
@@ -235,6 +287,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
 
     tuning = None
     if stages.tune:
+        print("Tuning...")
         tuner = Tuner(trial_trainer, experiment.search_space, dataset_factory=trial_data,
                       config=build_tuning_config(
                           metric=experiment.tune_metric, samples=args.samples, epochs=args.tune_epochs,
@@ -242,6 +295,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
                           temp_dir=problem.ray_dir, runtime_env=runtime_env))
         tuning = runner.tune(tuner, None, None)
     if stages.train:
+        print("Training...")
         config, source = resolve_train_config(stages.train_config, runner, tuning=tuning)
         config["epochs"] = final_epochs(args)
 

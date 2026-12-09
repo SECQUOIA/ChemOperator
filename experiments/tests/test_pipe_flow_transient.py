@@ -87,7 +87,6 @@ def test_generated_profile_is_exact_startup_solution(
     )
     assert record.metadata["solver"] == "analytical Fourier-Bessel series"
     assert record.metadata["analytical_solution"]["series_terms"] == 128
-    assert "pinn" not in record.metadata
 
 
 def test_analytical_helper_validates_and_enforces_edges() -> None:

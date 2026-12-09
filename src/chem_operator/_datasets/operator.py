@@ -29,6 +29,15 @@ def raw_steps_to_possible_sample_t0s(
     )
     return max(0, total_steps - required_steps + 1)
 
+
+def case_count(path: str | Path) -> int:
+    """Return the number of cases in one HDF5 file, without reading any of them."""
+    with h5py.File(path, "r") as file:
+        if "cases" not in file:
+            raise KeyError(f"{path} does not contain a 'cases' group.")
+        return len(file["cases"])
+
+
 class ChemOperatorDataset(
     _HDF5Mixin,
     _IndexingMixin,

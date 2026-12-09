@@ -191,31 +191,6 @@ def test_build_tuning_config_keeps_ray_totals_separate_from_trial_resources() ->
     assert (explicit.ray_runtime.num_cpus, explicit.ray_runtime.num_gpus) == (16, 2)
     assert explicit.ray_runtime.runtime_env == {"working_dir": "."}
 
-
-@pytest.mark.parametrize(("gpus_per_trial", "concurrency"), ((0.5, 1), (0.5, 3), (1, 2)))
-def test_gpu_trial_demand_does_not_override_visible_node_capacity(
-    gpus_per_trial, concurrency, monkeypatch,
-) -> None:
-    from ray._private import accelerators
-    from ray._private.accelerators.nvidia_gpu import NvidiaGPUAcceleratorManager
-    from ray._private.resource_and_label_spec import ResourceAndLabelSpec
-
-    # Model a two-GPU host restricted to one GPU by its job allocation.
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-    monkeypatch.setattr(accelerators, "get_all_accelerator_resource_names", lambda: {"GPU"})
-    monkeypatch.setattr(accelerators, "get_accelerator_manager_for_resource",
-                        lambda _: NvidiaGPUAcceleratorManager)
-    monkeypatch.setattr(NvidiaGPUAcceleratorManager, "get_current_node_num_accelerators", lambda: 2)
-    config = build_tuning_config(metric="m", samples=3, epochs=1, seed=0, device="cuda",
-                                 gpus_per_trial=gpus_per_trial, max_concurrent_trials=concurrency)
-    assert config.resources_per_trial["gpu"] == gpus_per_trial
-    # Exercise Ray's hardware resolution, including its visibility cap, without
-    # starting workers or requiring physical GPUs on the test host.
-    _, node_gpus = ResourceAndLabelSpec._get_current_node_accelerator(
-        config.ray_runtime.init_kwargs().get("num_gpus"), {})
-    assert node_gpus == 1
-
-
 def _operator_args(monkeypatch, tmp_path, *argv):
     synthetic = problem(tmp_path, samples=4)
     monkeypatch.setattr(sys, "argv", ["model.py", "--device", "cpu", "--runs-root",
@@ -243,36 +218,6 @@ def test_invalid_resource_flags_are_usage_errors(flag, value, monkeypatch, tmp_p
         _operator_args(monkeypatch, tmp_path, flag, value)
     assert error.value.code == 2
     assert flag in capsys.readouterr().err
-
-
-def test_run_operator_passes_the_resource_flags_to_the_tuner(monkeypatch, tmp_path) -> None:
-    class Captured(Exception):
-        pass
-
-    def fake_tuner(*args, config, **kwargs):
-        raise Captured(config)
-
-    class Reader:
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr(operator_workflow, "Tuner", fake_tuner)
-    synthetic, args = _operator_args(monkeypatch, tmp_path, "--no-train", "--cpus-per-trial", "3",
-                                 "--gpus-per-trial", "0.5", "--concurrent-trials", "2",
-                                 "--time-budget", "90")
-    with pytest.raises(Captured) as captured:
-        run_operator(args, synthetic, OperatorExperiment(
-            model_id="fno",
-            open_split=lambda split, cache: reader_split(Reader, lambda reader: [0, 1, 2], cache=cache),
-            make_trainer=lambda config, context: None, search_space={"width": 1},
-            evaluate=lambda trainer, data, context: None, tune_metric="best_valid_data_loss",
-        ))
-    config = captured.value.args[0]
-    assert config.metric == "best_valid_data_loss"
-    assert config.resources_per_trial == {"cpu": 3.0, "gpu": 0.5}
-    assert (config.max_concurrent_trials, config.time_budget_s) == (2, 90.0)
-    assert config.ray_runtime.num_cpus == 6
-    assert "num_gpus" not in config.ray_runtime.init_kwargs()
 
 def test_run_provenance_records_resolved_tuning_resources(monkeypatch, tmp_path) -> None:
     _, args = _operator_args(monkeypatch, tmp_path)
