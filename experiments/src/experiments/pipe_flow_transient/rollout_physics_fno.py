@@ -26,6 +26,7 @@ from experiments.pipe_flow_transient.common import (
     PROBLEM,
     ROLLOUT_FNO_CHANNELS,
     ROLLOUT_PROTOCOL,
+    ROLLOUT_TUNE_METRIC,
     evaluate_rollout_run as evaluate_run,
     fit_rollout_normalizer as fit_normalizer,
     make_physics_informer,
@@ -36,6 +37,7 @@ from experiments.pipe_flow_transient.common import (
     rollout_physics_trainer,
     rollout_search_space,
     rollout_split_factory,
+    validation_trajectories,
 )
 
 MODEL_IDS = {
@@ -89,7 +91,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
 
 
 def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
-                 radial_spacing: float, variant: str = "physics"):
+                 radial_spacing: float, variant: str = "physics", validation=None):
     return rollout_physics_trainer(
         lambda cfg: model_from_config(cfg, n_radial, context.device), config, normalizer,
         informer=make_physics_informer(pde_name, radial_spacing, context.device),
@@ -101,6 +103,7 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
             "branch_time_features": ["fourier_time", "fourier_step"],
             "variant": variant,
         },
+        validation=validation,
     )
 
 
@@ -111,6 +114,7 @@ def main():
     prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
     pde_name, n_radial, radial_spacing = rollout_grid(args)
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)
+    validation = validation_trajectories(args, n_radial)
 
     def experiment(variant):
         return OperatorExperiment(
@@ -118,14 +122,14 @@ def main():
             open_split=dataset_factory,
             make_trainer=lambda config, context: make_trainer(
                 config, context, normalizer, n_radial, pde_name=pde_name,
-                radial_spacing=radial_spacing, variant=variant,
+                radial_spacing=radial_spacing, variant=variant, validation=validation,
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer, data, context: evaluate_run(
                 trainer, data, context, normalizer, args.data_dir, n_radial,
                 cases=args.plot_cases, max_cases=args.max_cases,
             ),
-            tune_metric="best_valid_relative_l2",
+            tune_metric=ROLLOUT_TUNE_METRIC,
             protocol=ROLLOUT_PROTOCOL,
         )
 

@@ -9,7 +9,14 @@ from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.paths import problem_paths
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import OperatorProblem, reader_split, split_max_cases
+from chem_operator.experiments import (
+    OperatorProblem,
+    StreamingMultiFieldMetrics,
+    StreamingRegressionMetrics,
+    reader_split,
+    split_max_cases,
+)
+from chem_operator.models import relative_l2_loss
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 
@@ -34,11 +41,6 @@ TUNE_SAMPLES = 15
 # Default for --tune-epochs; final training runs 2 x --tune-epochs unless --epochs is given.
 TUNE_EPOCHS = 60
 EVALUATION_BATCH_SIZE = 4
-HISTORY_KEYS = (
-    "data_loss", "species_loss", "gas_loss", "solid_loss", "bc_loss",
-    "total_loss", "valid_relative_l2", "valid_species_loss",
-    "valid_gas_loss", "valid_solid_loss", "valid_bc_loss",
-)
 
 PROBLEM = OperatorProblem(
     problem_id=PROBLEM_ID,
@@ -269,3 +271,114 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
                           max_cases=split_max_cases(args, split), cache=cache)
 
     return factory
+
+
+def coupled_normalized_relative_l2(
+    prediction: Mapping[str, torch.Tensor],
+    target: Mapping[str, torch.Tensor],
+    *,
+    eps: float = 1.0e-8,
+) -> torch.Tensor:
+    """Domain-balanced mean per-case normalized relative L2 across PFR and wall.
+
+    Weights the 1D reactor domain (``F_A, F_B, F_C, T_gas``) and 2D cylindrical
+    wall domain (``T_solid``) equally (matching ``supervised_loss``) so that the
+    radial grid count ``n_r`` does not dominate the combined scalar.
+    """
+    pfr_err = relative_l2_loss(prediction["pfr"], target["pfr"], eps=eps)
+    wall_err = relative_l2_loss(prediction["wall"], target["wall"], eps=eps)
+    return 0.5 * (pfr_err + wall_err)
+
+
+class CoupledPFRHeatMetrics:
+    """Streaming float64 physical and normalized metrics for coupled PFR-heat runs."""
+
+    def __init__(self, *, eps: float = 1.0e-8) -> None:
+        self._eps = float(eps)
+        self._pooled = StreamingRegressionMetrics()
+        self._pfr = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=self._eps)
+        self._wall = StreamingMultiFieldMetrics(WALL_OUTPUTS, channel_axis=1, eps=self._eps)
+
+    def update(
+        self,
+        *,
+        pfr_physical_pred: torch.Tensor,
+        pfr_physical_ref: torch.Tensor,
+        wall_physical_pred: torch.Tensor,
+        wall_physical_ref: torch.Tensor,
+        pfr_norm_pred: torch.Tensor,
+        pfr_norm_ref: torch.Tensor,
+        wall_norm_pred: torch.Tensor,
+        wall_norm_ref: torch.Tensor,
+    ) -> None:
+        if pfr_physical_pred.ndim < 2 or wall_physical_pred.ndim < 2:
+            raise ValueError(
+                "Coupled PFR-heat physical tensors must include batch and channel axes."
+            )
+        if pfr_physical_pred.shape[0] != wall_physical_pred.shape[0]:
+            raise ValueError(
+                f"PFR batch size ({pfr_physical_pred.shape[0]}) does not match "
+                f"wall batch size ({wall_physical_pred.shape[0]})."
+            )
+        if pfr_physical_ref.shape[0] != wall_physical_ref.shape[0]:
+            raise ValueError(
+                f"PFR reference batch size ({pfr_physical_ref.shape[0]}) does not match "
+                f"wall reference batch size ({wall_physical_ref.shape[0]})."
+            )
+        pfr_stage = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=self._eps)
+        wall_stage = StreamingMultiFieldMetrics(WALL_OUTPUTS, channel_axis=1, eps=self._eps)
+        pooled_stage = StreamingRegressionMetrics()
+        pfr_stage.update(
+            pfr_physical_pred,
+            pfr_physical_ref,
+            normalized_prediction=pfr_norm_pred,
+            normalized_target=pfr_norm_ref,
+        )
+        wall_stage.update(
+            wall_physical_pred,
+            wall_physical_ref,
+            normalized_prediction=wall_norm_pred,
+            normalized_target=wall_norm_ref,
+        )
+        pooled_pred = torch.cat(
+            (
+                pfr_physical_pred.detach().to(device="cpu", dtype=torch.float64).flatten(1),
+                wall_physical_pred.detach().to(device="cpu", dtype=torch.float64).flatten(1),
+            ),
+            dim=1,
+        )
+        pooled_ref = torch.cat(
+            (
+                pfr_physical_ref.detach().to(device="cpu", dtype=torch.float64).flatten(1),
+                wall_physical_ref.detach().to(device="cpu", dtype=torch.float64).flatten(1),
+            ),
+            dim=1,
+        )
+        pooled_stage.update(pooled_pred, pooled_ref)
+        self._pfr.merge(pfr_stage)
+        self._wall.merge(wall_stage)
+        self._pooled.merge(pooled_stage)
+
+    def compute(self) -> dict[str, float]:
+        scores = self._pooled.compute()
+        scores["pooled_physical_relative_l2"] = scores["relative_l2"]
+        pfr_scores = self._pfr.compute()
+        wall_scores = self._wall.compute()
+        for name in PFR_OUTPUTS:
+            for key in ("rmse", "relative_l2", "max_absolute_error"):
+                scores[f"{name}/{key}"] = pfr_scores[f"{name}/{key}"]
+            scores[f"normalized_relative_l2_{name}"] = pfr_scores[
+                f"normalized_relative_l2_{name}"
+            ]
+        for name in WALL_OUTPUTS:
+            for key in ("rmse", "relative_l2", "max_absolute_error"):
+                scores[f"{name}/{key}"] = wall_scores[f"{name}/{key}"]
+            scores[f"normalized_relative_l2_{name}"] = wall_scores[
+                f"normalized_relative_l2_{name}"
+            ]
+        scores["pfr_normalized_relative_l2"] = pfr_scores["normalized_relative_l2"]
+        scores["wall_normalized_relative_l2"] = wall_scores["normalized_relative_l2"]
+        scores["normalized_relative_l2"] = 0.5 * (
+            pfr_scores["normalized_relative_l2"] + wall_scores["normalized_relative_l2"]
+        )
+        return scores

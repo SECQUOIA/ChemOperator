@@ -53,13 +53,14 @@ from .evaluation import (
     validate_non_negative_timing,
     validate_positive_batch_size,
 )
-from .metrics import History, MetricEvent, StreamingRegressionMetrics, TimingRecorder
+from .metrics import History, MetricEvent, StreamingMultiFieldMetrics, StreamingRegressionMetrics, TimingRecorder
 from .runner import ExperimentResult, ExperimentRunner, ExperimentSpec, SeedTrainer
 from .seeds import recent_tuned_run, resolve_train_config, train_final
 from .trainers import (
     OperatorTrainer,
     DeepONetTrainer,
     LossTerm,
+    ValidationHook,
     count_parameters,
     default_batch_size,
     default_fno_batch_adapter,
@@ -112,12 +113,14 @@ __all__ = [
     "ExperimentSpec",
     "History",
     "LossTerm",
+    "ValidationHook",
     "MetricEvent",
     "RunArtifacts",
     "RunContext",
     "RunPaths",
     "RayRuntimeConfig",
     "SeedTrainer",
+    "StreamingMultiFieldMetrics",
     "StreamingRegressionMetrics",
     "TimingRecorder",
     "Trainer",

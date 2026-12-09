@@ -17,13 +17,19 @@ from chem_operator.models import PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient import common, rollout_physics_fno, rollout_physics_pod_deeponet
-from experiments.pipe_flow_transient.common import ROLLOUT_TARGETS, fit_rollout_pod
+from experiments.pipe_flow_transient.common import (
+    ROLLOUT_SELECTION_METRIC,
+    ROLLOUT_TARGETS,
+    ROLLOUT_TUNE_METRIC,
+    fit_rollout_pod,
+    load_rollout_trajectories,
+)
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
 
 PDE = "TransientHagenPoiseuille"
 SPACING = 1 / 7
 COMMON = {"learning_rate": 1e-3, "weight_decay": 0.0, "batch_size": 2, "epochs": 1,
-          "physics_weight": 1e-4, "constraint_weight": 1e-4}
+          "pde_weight": 1e-4, "boundary_weight": 1e-4}
 SCRIPTS = {
     "pod_deeponet": (rollout_physics_pod_deeponet,
                      {"branch_width": 16, "depth": 2, "activation": "tanh", **COMMON}),
@@ -51,12 +57,13 @@ def data_dir(tmp_path_factory) -> Path:
     return directory
 
 
-def trainer_for(kind, config, context, normalizer, *, pod=None, variant="physics"):
+def trainer_for(kind, config, context, normalizer, *, pod=None, variant="physics", validation=None):
     """``pod`` is the basis for ``config``'s target; POD-DeepONets get it under that target."""
     script, _ = SCRIPTS[kind]
     extra = ({config.get("target", "state"): pod},) if kind == "pod_deeponet" else ()
     return script.make_trainer(config, context, normalizer, 8, *extra,
-                               pde_name=PDE, radial_spacing=SPACING, variant=variant)
+                               pde_name=PDE, radial_spacing=SPACING, variant=variant,
+                               validation=validation)
 
 
 @pytest.mark.parametrize("target", ROLLOUT_TARGETS)
@@ -72,10 +79,14 @@ def test_training_checkpoint_and_recursive_evaluation(kind, target, data_dir, tm
     context = RunContext.create(tmp_path, problem="pipe_flow_transient",
                                 model=script.MODEL_IDS["physics"], run_id="test", seed=42)
     try:
-        trainer = trainer_for(kind, config, context, normalizer, pod=pod)
+        trainer = trainer_for(kind, config, context, normalizer, pod=pod,
+                              validation=load_rollout_trajectories(data_dir, "valid", 8))
+        assert ROLLOUT_TUNE_METRIC in trainer.reported_metrics()
         outcome = trainer.fit(train, valid, context)
         assert outcome.metadata["checkpoint_reload_verified"]
-        assert {event.metric for event in outcome.history} >= {"physics_loss", "constraint_loss"}
+        assert outcome.metadata["checkpoint_metric"] == ROLLOUT_SELECTION_METRIC
+        assert {event.metric for event in outcome.history} >= {
+            "one_step_mse_loss", "pde_loss", "boundary_loss", ROLLOUT_SELECTION_METRIC}
         evaluation = script.evaluate_run(trainer, valid, context, normalizer, data_dir, 8,
                                          cases=1, max_cases=1)
         assert all(math.isfinite(value) for value in evaluation.metrics.values())
@@ -107,5 +118,5 @@ def test_data_variant_skips_training_physics(kind, data_dir, monkeypatch):
     batch = {}
     prediction = trainer.forward_adapter(model, (torch.zeros(2, 15), torch.linspace(0, 1, 8).expand(2, 8)), batch)
     assert prediction.shape == (2, 8)
-    assert batch["physics_loss"] == 0.0 and batch["constraint_loss"] == 0.0
+    assert batch["pde_loss"] == 0.0 and batch["boundary_loss"] == 0.0
 

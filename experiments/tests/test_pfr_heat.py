@@ -65,10 +65,10 @@ def _small_config() -> dict[str, float | int]:
         "learning_rate": 1.0e-3,
         "weight_decay": 0.0,
         "batch_size": 1,
-        "lambda_f": 0.0,
-        "lambda_g": 0.0,
-        "lambda_s": 0.0,
-        "lambda_bc": 0.0,
+        "species_pde_weight": 0.0,
+        "gas_energy_pde_weight": 0.0,
+        "wall_energy_pde_weight": 0.0,
+        "boundary_weight": 0.0,
     }
 
 
@@ -89,10 +89,10 @@ def _small_hybrid_config() -> dict[str, float | int | str]:
         "learning_rate": 1.0e-3,
         "weight_decay": 0.0,
         "batch_size": 1,
-        "lambda_f": 0.0,
-        "lambda_g": 0.0,
-        "lambda_s": 0.0,
-        "lambda_bc": 0.0,
+        "species_pde_weight": 0.0,
+        "gas_energy_pde_weight": 0.0,
+        "wall_energy_pde_weight": 0.0,
+        "boundary_weight": 0.0,
     }
 
 
@@ -200,7 +200,7 @@ def test_trainers_skip_validation_residuals_when_told(monkeypatch, variant) -> N
             config, context, Normalizer(), Normalizer(), (9, 7), variant=variant
         )
         assert [term.name for term in trainer.loss_terms if term.physics] == [
-            "species_loss", "gas_loss", "solid_loss", "bc_loss",
+            "species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss",
         ]
         batch = {}
         trainer.forward_adapter(EvalModel(), (), batch, compute_physics=False)
@@ -434,7 +434,7 @@ def test_coupled_deeponet_fno_shapes_physics_and_wall_gradient(tmp_path) -> None
             wall_normalizer,
             InformerCache(torch.device("cpu")),
         )
-        assert set(losses) == {"species", "gas", "solid", "bc"}
+        assert set(losses) == {"species_pde", "gas_energy_pde", "wall_energy_pde", "boundary"}
         assert all(torch.isfinite(value) for value in losses.values())
 
         prediction["wall"].square().mean().backward()
@@ -468,7 +468,7 @@ def test_coupled_fno_checkpoint_round_trip(tmp_path) -> None:
         from chem_operator.experiments import RunContext
         context = RunContext.create(tmp_path,problem="pfr_heat",model="fno",run_id="test",seed=42)
         config.update(epochs=1,batch_size=1,learning_rate=1e-3,weight_decay=0,
-                      lambda_f=1e-4,lambda_g=1e-4,lambda_s=1e-4,lambda_bc=1e-4)
+                      species_pde_weight=1e-4,gas_energy_pde_weight=1e-4,wall_energy_pde_weight=1e-4,boundary_weight=1e-4)
         trainer = FNO_SCRIPT.make_trainer(config,context,pfr_normalizer,wall_normalizer,shape)
         training = trainer.fit(dataset,dataset,context)
         model = trainer.model
@@ -478,7 +478,7 @@ def test_coupled_fno_checkpoint_round_trip(tmp_path) -> None:
         restored_shape = tuple(restored_trainer.checkpoint_metadata["shape"])
         outcome = FNO_SCRIPT.evaluate_run(trainer,dataset,context,pfr_normalizer,wall_normalizer,cases=1)
         assert outcome.reconstructions["wall_prediction"].shape == (1,1,9,7)
-        assert "solid_loss" in outcome.metrics
+        assert "wall_energy_pde_loss" in outcome.metrics
         with torch.no_grad():
             expected = model(
                 sample["pfr_x"].unsqueeze(0),
@@ -542,11 +542,11 @@ def test_coupled_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         assert outcome.reconstructions["pfr_prediction"].shape == (1, 4, 9)
         assert outcome.reconstructions["wall_prediction"].shape == (1, 1, 9, 7)
         assert {
-            "data_loss",
-            "species_loss",
-            "gas_loss",
-            "solid_loss",
-            "bc_loss",
+            "domain_balanced_mse_loss",
+            "species_pde_loss",
+            "gas_energy_pde_loss",
+            "wall_energy_pde_loss",
+            "boundary_loss",
         }.issubset(outcome.metrics)
         with torch.no_grad():
             inputs = (
@@ -614,7 +614,7 @@ def test_coupled_pod_deeponet_fno_shapes_physics_and_wall_gradient(tmp_path) -> 
             wall_normalizer,
             InformerCache(torch.device("cpu")),
         )
-        assert set(losses) == {"species", "gas", "solid", "bc"}
+        assert set(losses) == {"species_pde", "gas_energy_pde", "wall_energy_pde", "boundary"}
         assert all(torch.isfinite(value) for value in losses.values())
 
         prediction["wall"].square().mean().backward()
@@ -655,8 +655,8 @@ def test_coupled_pod_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         )
         sample = dataset[0]
         config = _small_pod_hybrid_config()
-        config.update(epochs=1, lambda_f=1e-4, lambda_g=1e-4,
-                      lambda_s=1e-4, lambda_bc=1e-4)
+        config.update(epochs=1, species_pde_weight=1e-4, gas_energy_pde_weight=1e-4,
+                      wall_energy_pde_weight=1e-4, boundary_weight=1e-4)
         from chem_operator.experiments import RunContext
 
         context = RunContext.create(
@@ -693,7 +693,7 @@ def test_coupled_pod_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         assert outcome.reconstructions["pfr_prediction"].shape == (1, 4, 9)
         assert outcome.reconstructions["wall_prediction"].shape == (1, 1, 9, 7)
         assert {
-            "data_loss", "species_loss", "gas_loss", "solid_loss", "bc_loss",
+            "domain_balanced_mse_loss", "species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss",
         }.issubset(outcome.metrics)
         with torch.no_grad():
             inputs = (

@@ -448,10 +448,19 @@ def make_trainer(
     return OperatorTrainer(
         lambda cfg: model_factory(cfg, context.device),
         config,
-        loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: relative_l2_loss(
-            prediction, target, eps=RELATIVE_L2_EPS,
-        ))],
-        checkpoint_metric="data_loss",
+        loss_terms=[
+            LossTerm("normalized_relative_l2_loss", lambda prediction, target, batch: relative_l2_loss(
+                prediction, target, eps=RELATIVE_L2_EPS,
+            )),
+            LossTerm(
+                "normalized_relative_l2",
+                lambda prediction, target, batch: relative_l2_loss(
+                    prediction, target, eps=RELATIVE_L2_EPS,
+                ),
+                weight=0.0,
+            ),
+        ],
+        checkpoint_metric="normalized_relative_l2",
         metric_adapter=lambda prediction, target, batch: (
             physical(prediction),
             physical(target),
@@ -489,17 +498,6 @@ def run_model(
             cases=args.plot_cases, normalized_relative_l2=True,
         )
 
-    bound_after_run = None
-    if after_run is not None:
-        after_kwargs: dict[str, Any] = {
-            "data_dir": args.data_dir,
-            "normalizer": normalizer,
-            "geometry": geometry,
-            "shape": shape,
-        }
-        after_kwargs["preprocessing_seconds"] = normalizer_seconds
-        bound_after_run = partial(after_run, **after_kwargs)
-
     run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
         model_id=model_id,
         open_split=dataset_factory,
@@ -508,8 +506,11 @@ def run_model(
         ),
         search_space=search_space,
         evaluate=evaluate_run,
-        tune_metric="best_valid_data_loss",
-        after_run=bound_after_run,
+        tune_metric="best_valid_normalized_relative_l2",
+        after_run=partial(
+            after_run, data_dir=args.data_dir, normalizer=normalizer,
+            geometry=geometry, shape=shape, preprocessing_seconds=normalizer_seconds,
+        ) if after_run is not None else None,
     ))
 
 
@@ -730,5 +731,5 @@ def run_deeponet(
         make_trainer=trainer_factory,
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
-        tune_metric="best_valid_loss",
+        tune_metric="best_valid_normalized_relative_l2",
     ))

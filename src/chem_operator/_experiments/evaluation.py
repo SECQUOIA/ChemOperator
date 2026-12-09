@@ -13,7 +13,7 @@ import torch
 from .._models.deeponet import DeepONetTrainingConfig
 from .._normalization.base import Normalizer
 from .device import synchronize_device
-from .metrics import StreamingRegressionMetrics
+from .metrics import StreamingMultiFieldMetrics
 from .trainers import DeepONetTrainer, validate_positive_batch_size
 from .types import EvaluationOutcome, RunContext
 
@@ -119,22 +119,51 @@ def evaluate_deeponet(
     )
     prediction = normalizer.denormalize_flattened(normalized_prediction, "variable")
     reference = normalizer.denormalize_flattened(normalized_reference, "variable")
-    metrics = StreamingRegressionMetrics()
-    metrics.update(prediction, reference)
-    count = min(reconstruction_cases, len(data))
     first = data[0]
+    labels = tuple(str(value) for value in first["labels"])
+    metric_prediction = prediction
+    metric_reference = reference
+    metric_norm_prediction = normalized_prediction
+    metric_norm_reference = normalized_reference
+    if len(labels) == 1:
+        pred_needs_channel = metric_prediction.ndim == 2 and (
+            metric_prediction.shape[-1] != 1 or metric_norm_prediction.ndim == 3
+        )
+        norm_needs_channel = metric_norm_prediction.ndim == 2 and (
+            metric_norm_prediction.shape[-1] != 1 or metric_prediction.ndim == 3
+        )
+        if pred_needs_channel:
+            metric_prediction = metric_prediction.unsqueeze(-1)
+            metric_reference = metric_reference.unsqueeze(-1)
+        if norm_needs_channel:
+            metric_norm_prediction = metric_norm_prediction.unsqueeze(-1)
+            metric_norm_reference = metric_norm_reference.unsqueeze(-1)
+    if metric_prediction.ndim < 2 or metric_prediction.shape[-1] != len(labels):
+        raise ValueError(
+            f"DeepONet output shape {tuple(prediction.shape)} does not match "
+            f"labels {labels!r}."
+        )
+    multi = StreamingMultiFieldMetrics(labels, channel_axis=-1)
+    multi.update(
+        metric_prediction,
+        metric_reference,
+        normalized_prediction=metric_norm_prediction,
+        normalized_target=metric_norm_reference,
+    )
+    computed_metrics = multi.compute()
+    count = min(reconstruction_cases, len(data))
     coordinates = np.stack(
         [np.asarray(data[index]["coordinate"]) for index in range(count)]
     )
     evaluation_seconds = time.perf_counter() - eval_started
     return EvaluationOutcome(
-        metrics=metrics.compute(),
+        metrics=computed_metrics,
         reconstructions={
             "case_ids": np.arange(count),
             "coordinates": coordinates,
             "reference": reference[:count].detach().cpu().numpy(),
             "prediction": prediction[:count].detach().cpu().numpy(),
-            "labels": np.asarray(tuple(str(value) for value in first["labels"])),
+            "labels": np.asarray(labels),
         },
         inference_seconds=inference_seconds,
         metadata={

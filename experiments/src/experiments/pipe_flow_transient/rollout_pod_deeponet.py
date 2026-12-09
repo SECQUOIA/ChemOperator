@@ -21,6 +21,7 @@ from experiments.pipe_flow_transient.common import (
     rollout_architecture,
     rollout_search_space,
     run_rollout_experiment,
+    validation_trajectories,
 )
 
 MODEL_ID = "rollout_pod_deeponet"
@@ -40,12 +41,12 @@ class PODRolloutDeepXDE(RolloutDeepXDEGrid):
 
 
 class PODRolloutDeepXDETrainer(RolloutTrainerBase):
-    def __init__(self, config, normalizer, n_radial: int, pod: PODTransform):
+    def __init__(self, config, normalizer, n_radial: int, pod: PODTransform, *, validation=None):
         self.pod = pod
         super().__init__(
             config, normalizer, n_radial, model_id=MODEL_ID,
             model_builder=lambda cfg, radial: PODRolloutDeepXDE(cfg, radial, self.pod),
-            pod_metadata=pod.state_dict(),
+            pod_metadata=pod.state_dict(), validation=validation,
         )
 
     def _restore_model_metadata(self, metadata: Mapping[str, Any]) -> None:
@@ -76,9 +77,11 @@ def main() -> None:
     pod_started = time.perf_counter()
     pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, split_max_cases(args, "train"))
     pod_seconds = time.perf_counter() - pod_started
+    validation = validation_trajectories(args, n_radial)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
-        lambda config, context: PODRolloutDeepXDETrainer(config, normalizer, n_radial, pod),
+        lambda config, context: PODRolloutDeepXDETrainer(config, normalizer, n_radial, pod,
+                                                         validation=validation),
         search_space(pod),
         prep_timings={"pod_seconds": pod_seconds},
     )

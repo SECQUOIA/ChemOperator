@@ -67,8 +67,8 @@ def small_config() -> dict[str, float | int]:
         "learning_rate": 1.0e-3,
         "weight_decay": 1.0e-8,
         "batch_size": 2,
-        "physics_weight": 1.0e-4,
-        "constraint_weight": 1.0e-4,
+        "pde_weight": 1.0e-4,
+        "boundary_weight": 1.0e-4,
     }
 
 
@@ -76,8 +76,8 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
     """Data mode fixes both physics weights and bypasses training residuals."""
     data_space = PHYSICS_FNO.search_space("data")
     assert {key: data_space[key] for key in PHYSICS_FNO.PHYSICS_WEIGHT_KEYS} == {
-        "physics_weight": 0.0,
-        "constraint_weight": 0.0,
+        "pde_weight": 0.0,
+        "boundary_weight": 0.0,
     }
     assert all(
         PHYSICS_FNO.search_space("physics")[key] != 0.0
@@ -118,8 +118,8 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
 
     batch = {}
     trainer.forward_adapter(TrainingModel(), torch.ones(1), batch)
-    assert batch["physics_loss"] == 0.0
-    assert batch["constraint_loss"] == 0.0
+    assert batch["pde_loss"] == 0.0
+    assert batch["boundary_loss"] == 0.0
 
     physics = PHYSICS_FNO.make_trainer(
         small_config(),
@@ -130,7 +130,7 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
         variant="physics",
     )
     assert [t.name for t in physics.loss_terms if t.physics] == [
-        "physics_loss", "constraint_loss",
+        "pde_loss", "boundary_loss",
     ]
 
     class EvalModel(TrainingModel):
@@ -138,8 +138,8 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
 
     batch = {}
     physics.forward_adapter(EvalModel(), torch.ones(1), batch, compute_physics=False)
-    assert batch["physics_loss"] == 0.0
-    assert batch["constraint_loss"] == 0.0
+    assert batch["pde_loss"] == 0.0
+    assert batch["boundary_loss"] == 0.0
 
 
 def test_dataset_pde_resolution_uses_metadata() -> None:
@@ -193,7 +193,7 @@ def test_adapter_and_exact_solution_physics_loss(
         )
         batch = next(iter(DataLoader(adapter, batch_size=2)))
         prediction = batch["y"].detach().clone().requires_grad_(True)
-        physics_loss, constraint_loss = PHYSICS_FNO.physics_losses(
+        pde_loss, boundary_loss = PHYSICS_FNO.physics_losses(
             prediction,
             batch,
             nemo_normalizer,
@@ -201,10 +201,10 @@ def test_adapter_and_exact_solution_physics_loss(
             pde_name=sample["physicsnemo_pde"],
             radial_spacing=spacing,
         )
-        assert math.isfinite(float(physics_loss.detach()))
-        assert float(physics_loss.detach()) < 0.1
-        assert float(constraint_loss.detach()) < 1.0e-6
-        (physics_loss + constraint_loss).backward()
+        assert math.isfinite(float(pde_loss.detach()))
+        assert float(pde_loss.detach()) < 0.1
+        assert float(boundary_loss.detach()) < 1.0e-6
+        (pde_loss + boundary_loss).backward()
         assert prediction.grad is not None
         assert torch.isfinite(prediction.grad).all()
 
@@ -232,7 +232,7 @@ def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-l
         spacing = PHYSICS_FNO.adapter_radial_spacing(train_data)
         trainer = PHYSICS_FNO.make_trainer(config, context, nemo_normalizer, pde_name=pde_name, radial_spacing=spacing)
         training = trainer.fit(train_data, valid_data, context)
-        assert {e.metric for e in training.history} >= {"data_loss", "physics_loss", "constraint_loss", "relative_l2"}
+        assert {e.metric for e in training.history} >= {"normalized_mse_loss", "pde_loss", "boundary_loss", "relative_l2"}
         outcome = PHYSICS_FNO.evaluate_fields(trainer,valid_data,context,labels=("velocity",),coordinate_names=("t","r"),
                                           extra_metrics=PHYSICS_FNO.physics_metrics)
         assert all(math.isfinite(v) for v in outcome.metrics.values())

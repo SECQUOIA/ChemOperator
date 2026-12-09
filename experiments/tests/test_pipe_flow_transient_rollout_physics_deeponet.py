@@ -44,7 +44,7 @@ def config():
         "branch_width": 16, "trunk_width": 16, "latent_width": 8,
         "depth": 2, "activation": "tanh", "learning_rate": 1e-3,
         "weight_decay": 0.0, "batch_size": 2, "epochs": 1,
-        "physics_weight": 1e-4, "constraint_weight": 1e-4,
+        "pde_weight": 1e-4, "boundary_weight": 1e-4,
     }
 
 
@@ -64,14 +64,14 @@ def test_rollout_windows_and_physics(data_dir):
         batch = next(iter(DataLoader(data, batch_size=2)))
         prediction = batch["y"].clone().requires_grad_(True)
         informer = script.make_physics_informer("TransientHagenPoiseuille", 1 / 7, torch.device("cpu"))
-        physics, constraint = script.physics_losses(
+        pde, boundary = script.physics_losses(
             prediction, batch, normalizer, informer,
             pde_name="TransientHagenPoiseuille", radial_spacing=1 / 7,
         )
-        assert math.isfinite(float(physics.detach()))
-        assert math.isfinite(float(constraint.detach()))
-        assert float(constraint.detach()) < 1e-5
-        (physics + constraint).backward()
+        assert math.isfinite(float(pde.detach()))
+        assert math.isfinite(float(boundary.detach()))
+        assert float(boundary.detach()) < 1e-5
+        (pde + boundary).backward()
         assert torch.isfinite(prediction.grad).all()
 
 
@@ -96,13 +96,13 @@ def test_tuning_validation_skips_physics(data_dir, monkeypatch):
     trainer = script.make_trainer(config(), context, normalizer, 8,
                                   pde_name="TransientHagenPoiseuille",
                                   radial_spacing=1 / 7, variant="physics")
-    assert [t.name for t in trainer.loss_terms if t.physics] == ["physics_loss", "constraint_loss"]
+    assert [t.name for t in trainer.loss_terms if t.physics] == ["pde_loss", "boundary_loss"]
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.eval()
     batch = {}
     trainer.forward_adapter(model, (torch.zeros(1, 15), torch.linspace(0, 1, 8).unsqueeze(0)), batch,
                             compute_physics=False)
-    assert batch["physics_loss"] == 0.0 and batch["constraint_loss"] == 0.0
+    assert batch["pde_loss"] == 0.0 and batch["boundary_loss"] == 0.0
 
 
 @pytest.mark.parametrize("target", common.ROLLOUT_TARGETS)

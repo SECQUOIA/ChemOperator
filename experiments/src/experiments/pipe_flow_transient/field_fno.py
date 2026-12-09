@@ -38,8 +38,8 @@ def search_space():
         "modes": tune.choice([8, 12]), 
         "hidden_channels": tune.choice([8, 16]), 
         "n_layers": 3, 
-        "learning_rate": tune.loguniform(0.0001, 0.003), 
-        "weight_decay": tune.loguniform(1e-08, 0.0001), 
+        "learning_rate": tune.loguniform(1e-4, 5e-3),
+        "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([2, 4, 8, 16, 32]),
     }
 
@@ -48,7 +48,11 @@ MODEL_ID = "field_fno"
 def make_trainer(config, context, normalizer):
     loss = LpLoss(d=2, p=2, reduction="mean")
     return OperatorTrainer(lambda cfg: model_from_config(cfg, context.device), config,
-        loss_terms=[LossTerm("data_loss", lambda p,t,b: loss(p,t))], checkpoint_metric="data_loss",
+        loss_terms=[
+            LossTerm("normalized_relative_l2_loss", lambda p,t,b: loss(p,t)),
+            LossTerm("normalized_relative_l2", lambda p,t,b: loss(p,t), weight=0.0),
+        ],
+        checkpoint_metric="normalized_relative_l2",
         metric_adapter=lambda p,t,b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),
         checkpoint_metadata={"normalizer": normalizer.state_dict(), "input_channels": list(CONSTANT_NAMES),
                              "output_channels": list(FIELD_NAMES)})
@@ -65,7 +69,7 @@ def main():
         search_space=search_space(),
         evaluate=lambda trainer, data, context: evaluate_fields(trainer, data, context,
             labels=FIELD_NAMES, coordinate_names=("t", "r"), cases=args.plot_cases),
-        tune_metric="best_valid_data_loss"))
+        tune_metric="best_valid_normalized_relative_l2"))
 
 if __name__ == "__main__":
     main()

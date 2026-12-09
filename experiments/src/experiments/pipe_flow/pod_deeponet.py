@@ -91,7 +91,7 @@ def main() -> None:
         make_trainer=make_trainer,
         search_space=search_space(pod.n_components),
         evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
-        tune_metric="best_valid_loss",
+        tune_metric="best_valid_normalized_relative_l2",
     ))
 
 

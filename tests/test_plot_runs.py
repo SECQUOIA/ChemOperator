@@ -185,7 +185,7 @@ def test_plot_selected_runs_adds_tuning_progress_when_available(tmp_path: Path) 
     tuned = _run(root, "model_a", "tuned", stamp="2026-01-01T00:00:00+00:00")
     untuned = _run(root, "model_b", "untuned", stamp="2026-01-01T00:00:00+00:00")
     with (tuned / "tuning_progress.csv").open("w", encoding="utf-8") as stream:
-        stream.write("trial_id,training_iteration,timestamp,valid_relative_l2\n"
+        stream.write("trial_id,training_iteration,timestamp,valid_normalized_relative_l2\n"
                      "t1,1,1795000000,0.2\nt1,2,1795000060,0.1\n")
     parser = _parser(root)
     runs = select_plot_runs(parser.parse_args(["--run", str(tuned), "--run", str(untuned)]),

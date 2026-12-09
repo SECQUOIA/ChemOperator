@@ -22,7 +22,7 @@ from experiments.pipe_flow_transient.dataset_generator import TransientHagenPois
 
 PDE = "TransientHagenPoiseuille"
 COMMON = {"depth": 2, "activation": "tanh", "learning_rate": 1e-3, "weight_decay": 0.0,
-          "batch_size": 2, "epochs": 1, "physics_weight": 1e-4, "constraint_weight": 1e-4}
+          "batch_size": 2, "epochs": 1, "pde_weight": 1e-4, "boundary_weight": 1e-4}
 SCRIPTS = {
     "deeponet": (field_physics_deeponet,
                  {"branch_width": 16, "trunk_width": 16, "latent_width": 8, **COMMON}),
@@ -80,11 +80,15 @@ def test_training_evaluation_and_checkpoint(kind, data_dir, tmp_path):
         spacing = script.adapter_radial_spacing(train)
         trainer = trainer_for(kind, config, context, normalizer, spacing, pod=pod)
         outcome = trainer.fit(train, valid, context)
-        assert {event.metric for event in outcome.history} >= {"data_loss", "physics_loss", "constraint_loss"}
+        assert {event.metric for event in outcome.history} >= {"normalized_mse_loss", "pde_loss", "boundary_loss"}
         evaluation = script.evaluate_fields(trainer, valid, context, labels=("velocity",),
                                             coordinate_names=("t", "r"),
                                             extra_metrics=script.physics_metrics)
         assert all(math.isfinite(value) for value in evaluation.metrics.values())
+        # Selection and the reported headline are the same per-case normalized quantity.
+        assert trainer.checkpoint_metric == "normalized_relative_l2"
+        assert evaluation.metrics["normalized_relative_l2"] == pytest.approx(
+            outcome.metrics["validation_normalized_relative_l2"], rel=1e-5)
         assert trainer.predict(valid, context).shape == (1, 1, 8, 8)
 
         metadata = torch.load(outcome.checkpoint, weights_only=True)["metadata"]
@@ -111,4 +115,4 @@ def test_data_variant_skips_training_physics(kind, data_dir, monkeypatch):
     batch = {}
     prediction = trainer.forward_adapter(model, torch.zeros(2, 4, 8, 8), batch)
     assert prediction.shape == (2, 1, 8, 8)
-    assert batch["physics_loss"] == 0.0 and batch["constraint_loss"] == 0.0
+    assert batch["pde_loss"] == 0.0 and batch["boundary_loss"] == 0.0

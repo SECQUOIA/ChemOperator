@@ -237,8 +237,9 @@ def test_evaluate_rollout_run_isolates_rollout_timer(
         cases=2,
     )
 
-    # The timing-only change retains the current recursive evaluator.
-    assert rollout_batch_sizes == [2] + [1] * 16
+    # The shared #57 loop batches trajectories for both selection and evaluation.
+    assert rollout_batch_sizes == [2] + [4] * 4
+    assert "normalized_relative_l2" in outcome.metrics
     assert outcome.metadata["inference_scope"] == "recursive_rollout_forward"
     assert outcome.metadata["evaluation_seconds"] >= 0.11
     assert outcome.inference_seconds < 0.04
@@ -276,18 +277,18 @@ def test_pfr_heat_controlled_data_vs_physics_inference_and_preload_invariance(
         "latent_channels": 8, "n_layers": 2, "padding": 2,
         "decoder_layers": 1, "decoder_layer_size": 16,
         "learning_rate": 1e-3, "weight_decay": 0.0, "batch_size": 2,
-        "lambda_f": 0.0, "lambda_g": 0.0, "lambda_s": 0.0, "lambda_bc": 0.0,
+        **dict.fromkeys(pfr_heat_fno.PHYSICS_WEIGHT_KEYS, 0.0),
     }
-    fno_phys_cfg = {**fno_data_cfg, "lambda_f": 1e-2, "lambda_g": 1e-2, "lambda_s": 1e-2, "lambda_bc": 1e-2}
+    fno_phys_cfg = {**fno_data_cfg, **dict.fromkeys(pfr_heat_fno.PHYSICS_WEIGHT_KEYS, 1e-2)}
     don_data_cfg = {
         "branch_width": 16, "trunk_width": 16, "depth": 2, "latent_width": 8,
         "activation": "gelu", "wall_modes_z": 6, "wall_modes_r": 4,
         "wall_latent_channels": 8, "wall_n_layers": 2, "wall_padding": 2,
         "wall_decoder_layers": 1, "wall_decoder_layer_size": 16,
         "learning_rate": 1e-3, "weight_decay": 0.0, "batch_size": 2,
-        "lambda_f": 0.0, "lambda_g": 0.0, "lambda_s": 0.0, "lambda_bc": 0.0,
+        **dict.fromkeys(pfr_heat_fno.PHYSICS_WEIGHT_KEYS, 0.0),
     }
-    don_phys_cfg = {**don_data_cfg, "lambda_f": 1e-2, "lambda_g": 1e-2, "lambda_s": 1e-2, "lambda_bc": 1e-2}
+    don_phys_cfg = {**don_data_cfg, **dict.fromkeys(pfr_heat_fno.PHYSICS_WEIGHT_KEYS, 1e-2)}
 
     ctx = RunContext(paths=RunPaths(tmp_path / "pfr_ctrl"), seed=0, dtype=torch.float32, device=torch.device("cpu"))
     raw_cached = pfr_heat_common.raw_dataset(tmp_path, "test", preload=True)
@@ -763,7 +764,7 @@ def test_multi_seed_q2d_save_benchmarks_includes_shared_preprocessing_and_tuning
             return dict(self.config)
 
         def reported_metrics(self) -> frozenset[str]:
-            return frozenset({"best_valid_data_loss"})
+            return frozenset({"best_valid_normalized_relative_l2"})
 
     monkeypatch.setattr(q2d_common, "fit_normalizer", _fake_fit_normalizer)
     monkeypatch.setattr(
@@ -942,6 +943,7 @@ def test_transient_physics_entry_points_record_all_preprocessing(
         if pod_calls:
             monkeypatch.setattr(module, "fit_field_pod", fit_pod)
     else:
+        monkeypatch.setattr(module, "validation_trajectories", lambda *a: ())
         monkeypatch.setattr(module, "rollout_grid", lambda *a: ("TransientHagenPoiseuille", 8, 0.1))
         monkeypatch.setattr(module, "rollout_split_factory", lambda *a: (lambda *args: None))
         if pod_calls:

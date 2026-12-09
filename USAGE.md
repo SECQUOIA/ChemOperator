@@ -244,7 +244,9 @@ Canonical runs separate wall-clock durations into explicit manifest stages:
   fixed evaluation batch size (`evaluation_metadata.inference_batch_size`) so
   tuned training batch sizes do not confound latency comparisons. Custom
   prediction callbacks own their batch sizing and record `null` when it is not
-  known to the evaluator. These forward-only measurements are not comparable
+  known to the evaluator. Recursive rollouts use the shared trajectory groups
+  and record their sizes in `inference_batch_sizes`. These forward-only
+  measurements are not comparable
   with legacy runs that included data loading, transfers, or metric computation;
   manuscript timing tables must use the planned common rerun.
 - `timings.evaluation_seconds`: full held-out evaluation wall time including

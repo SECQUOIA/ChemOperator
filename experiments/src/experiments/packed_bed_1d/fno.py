@@ -18,7 +18,7 @@ from chem_operator.experiments import (
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
-    StreamingRegressionMetrics,
+    StreamingMultiFieldMetrics,
     parse_operator_args,
     measure_prediction_forward,
     reader_split,
@@ -180,8 +180,11 @@ def make_trainer(
     return OperatorTrainer(
         lambda values: model_from_config(values, context.device, output_channels),
         config,
-        loss_terms=(LossTerm("data_loss", relative_l2),),
-        checkpoint_metric="data_loss",
+        loss_terms=(
+            LossTerm("normalized_relative_l2_loss", relative_l2),
+            LossTerm("normalized_relative_l2", relative_l2, weight=0.0),
+        ),
+        checkpoint_metric="normalized_relative_l2",
         pin_memory=PIN_MEMORY,
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(),
@@ -212,7 +215,7 @@ def evaluate(
 
     raw_batch_size = trainer.config["batch_size"] if batch_size is None else batch_size
     resolved_batch_size = validate_positive_batch_size(raw_batch_size)
-    metrics = StreamingRegressionMetrics()
+    metrics = StreamingMultiFieldMetrics(data.labels, channel_axis=-1)
     arrays: dict[str, list[Any]] = {
         "case_ids": [],
         "coordinates": [],
@@ -223,7 +226,7 @@ def evaluate(
     predicted, inference_seconds, predict_seconds, inference_scope = (
         measure_prediction_forward(
             trainer,
-                data,
+            data,
             context,
             batch_size=resolved_batch_size,
         )
@@ -232,9 +235,17 @@ def evaluate(
     offset = 0
     for batch in loader:
         count = len(batch["y"])
-        prediction = data.denormalize_output(predicted[offset : offset + count])
-        reference = data.denormalize_output(batch["y"])
-        metrics.update(prediction, reference)
+        pred_norm = predicted[offset : offset + count]
+        ref_norm = batch["y"]
+        prediction = data.denormalize_output(pred_norm)
+        reference = data.denormalize_output(ref_norm)
+        metrics.update(
+            prediction,
+            reference,
+            normalized_prediction=pred_norm,
+            normalized_target=ref_norm,
+            normalized_channel_axis=1,
+        )
         take = min(reconstruction_cases - len(arrays["case_ids"]), count)
         for index in range(max(0, take)):
             arrays["case_ids"].append(offset + index)
@@ -281,7 +292,7 @@ def main() -> None:
         make_trainer=lambda config, context: make_trainer(config, context, normalizer),
         search_space=search_space(),
         evaluate=evaluate_run,
-        tune_metric="best_valid_data_loss",
+        tune_metric="best_valid_normalized_relative_l2",
     ))
 
 
