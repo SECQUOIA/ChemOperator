@@ -30,17 +30,18 @@ from chem_operator.normalization import ZScoreNormalizer
 
 PROBLEM_ID = "pfr_chain"
 FIELDS = ("T", "P", "X", "velocity")
-CONSTANTS = (
-    "length",
-    "area",
-    "inlet_velocity",
-    "pressure_controller_K",
-    "phi",
-    "ar_o2_ratio",
-)
+# The models also get the z=0 inlet state, which already carries T0, P0 and u0,
+# so only the mixture parameters are added as constants. length, area and
+# pressure_controller_K are fixed in generate_dataset.py, so they are left out.
+# The generator still stores them in every file. If a dataset varies any of
+# them, add it back here. The FNO sees z only as a [0, 1] grid, so a varied
+# length must be a constant for it to learn the reactor's scale.
+CONSTANTS = ("phi", "ar_o2_ratio")
 UNITS = {"T": "K", "P": "Pa", "X": "-", "velocity": "m/s"}
 
-COORDINATE_STRIDE = 4
+# Models use every 2nd of the 201 stored points (z=0 plus 200 reactors).
+# The stride must divide n_steps (200), or the grid stops short of z=L.
+COORDINATE_STRIDE = 2
 
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
