@@ -128,8 +128,7 @@ class StreamingMultiFieldMetrics:
     """Vectorized physical-space and normalized-space multi-field regression metrics.
 
     Computes three canonical metric families across all fields:
-    - Pooled physical ``rmse``, ``pooled_physical_relative_l2`` (with
-      backward-compatible alias ``relative_l2``), and ``max_absolute_error``.
+    - Pooled physical ``rmse``, ``relative_l2`` and ``max_absolute_error``.
     - Per-field physical ``<label>/rmse``, ``<label>/relative_l2``, and
       ``<label>/max_absolute_error``.
     - Mean per-case ``normalized_relative_l2`` and per-field
@@ -327,7 +326,6 @@ class StreamingMultiFieldMetrics:
         if self._pooled.count == 0:
             raise RuntimeError("No observations have been accumulated.")
         scores = self._pooled.compute()
-        scores["pooled_physical_relative_l2"] = scores["relative_l2"]
         for idx, label in enumerate(self.labels):
             scores[f"{label}/rmse"] = math.sqrt(
                 float(self._field_sq_err[idx]) / int(self._field_count[idx])

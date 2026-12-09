@@ -361,7 +361,6 @@ class CoupledPFRHeatMetrics:
 
     def compute(self) -> dict[str, float]:
         scores = self._pooled.compute()
-        scores["pooled_physical_relative_l2"] = scores["relative_l2"]
         pfr_scores = self._pfr.compute()
         wall_scores = self._wall.compute()
         for name in PFR_OUTPUTS:

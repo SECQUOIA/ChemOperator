@@ -35,8 +35,6 @@ from experiments.pipe_flow_transient.dataset_generator import (
 
 def _assert_canonical_keys(metrics: dict[str, float], labels: tuple[str, ...]) -> None:
     assert "relative_l2" in metrics
-    assert "pooled_physical_relative_l2" in metrics
-    assert metrics["pooled_physical_relative_l2"] == pytest.approx(metrics["relative_l2"])
     assert "normalized_relative_l2" in metrics
     for label in labels:
         assert f"{label}/relative_l2" in metrics
@@ -187,7 +185,7 @@ def test_pfr_heat_validation_and_test_normalized_relative_l2_align(
         assert outcome.metrics["normalized_relative_l2"] == pytest.approx(val_metric, rel=1.0e-5)
         assert outcome.metrics["pfr_normalized_relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
         assert outcome.metrics["wall_normalized_relative_l2"] == pytest.approx(0.0, abs=1.0e-6)
-        assert outcome.metrics["pooled_physical_relative_l2"] != pytest.approx(
+        assert outcome.metrics["relative_l2"] != pytest.approx(
             outcome.metrics["normalized_relative_l2"]
         )
 

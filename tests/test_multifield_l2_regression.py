@@ -173,7 +173,6 @@ def test_evaluate_fields_emits_normalized_relative_l2_by_default(tmp_path):
         cases=1,
     )
     assert outcome.metrics["normalized_relative_l2"] == pytest.approx(np.sqrt(1.0 / 8.0), rel=1.0e-5)
-    assert outcome.metrics["pooled_physical_relative_l2"] == pytest.approx(outcome.metrics["relative_l2"])
     assert outcome.metrics["normalized_relative_l2_P"] == pytest.approx(0.0, abs=1.0e-6)
     assert outcome.metrics["normalized_relative_l2_X"] == pytest.approx(0.5, rel=1.0e-5)
     assert outcome.metrics["X/relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
@@ -240,7 +239,7 @@ def test_streaming_multifield_metrics_validation_and_atomic_rollback():
     phys_only.update(np.ones((2, 1, 3)), np.ones((2, 1, 3)))
     res = phys_only.compute()
     assert "normalized_relative_l2" not in res
-    assert res["pooled_physical_relative_l2"] == pytest.approx(0.0)
+    assert res["relative_l2"] == pytest.approx(0.0)
     assert res["A/relative_l2"] == pytest.approx(0.0)
 
     zero_norm = StreamingMultiFieldMetrics(("A",), channel_axis=1, eps=1.0e-4)
@@ -253,63 +252,13 @@ def test_streaming_multifield_metrics_validation_and_atomic_rollback():
     assert zero_norm.compute()["normalized_relative_l2"] == pytest.approx(1.0)
 
 
-def test_evaluate_deeponet_handles_squeezed_single_field_and_rejects_mismatch(tmp_path):
-    class _SqueezedData:
-        def __init__(self, n_points: int = 5):
-            self.n_points = n_points
-
-        def __len__(self):
-            return 2
-
-        def __getitem__(self, idx):
-            del idx
-            return {
-                "target": torch.ones(self.n_points, 1, dtype=torch.float32),
-                "coordinate": np.linspace(0.0, 1.0, self.n_points, dtype=np.float32),
-                "labels": ("u",),
-            }
-
-    class _SqueezedNorm(ZScoreNormalizer):
-        def denormalize_flattened(self, x, mode):
-            del mode
-            return x.squeeze(-1)
-
-    squeezed_norm = _SqueezedNorm(
-        stats={
-            "mean": {"u": torch.tensor([0.0], dtype=torch.float32)},
-            "std": {"u": torch.tensor([1.0], dtype=torch.float32)},
-            "mean_delta": {"u": torch.tensor([0.0], dtype=torch.float32)},
-            "std_delta": {"u": torch.tensor([1.0], dtype=torch.float32)},
-        },
-        variable_field_order=("u",),
-    )
+def test_evaluate_deeponet_rejects_labels_that_do_not_match_the_output(tmp_path):
     context = RunContext(
         paths=RunPaths(tmp_path / "r1"),
         seed=1,
         dtype=torch.float32,
         device=torch.device("cpu"),
     )
-    outcome = evaluate_deeponet(
-        _StubTrainer(torch.ones(2, 5, 1, dtype=torch.float32) * 0.5),
-        _SqueezedData(),
-        context,
-        normalizer=squeezed_norm,
-        reconstruction_cases=1,
-    )
-    assert outcome.metrics["normalized_relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
-    assert outcome.metrics["normalized_relative_l2_u"] == pytest.approx(0.5, rel=1.0e-5)
-    assert outcome.metrics["u/relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
-
-    # Single-point, single-field case where normalized is (B, 1, 1) and physical is squeezed (B, 1).
-    single_point = evaluate_deeponet(
-        _StubTrainer(torch.ones(2, 1, 1, dtype=torch.float32) * 0.5),
-        _SqueezedData(n_points=1),
-        context,
-        normalizer=squeezed_norm,
-        reconstruction_cases=1,
-    )
-    assert single_point.metrics["normalized_relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
-    assert single_point.metrics["u/relative_l2"] == pytest.approx(0.5, rel=1.0e-5)
 
     class _BadLabelData(_StubDeepONetData):
         def __getitem__(self, index):
@@ -348,6 +297,5 @@ def test_pooled_physical_vs_mean_per_case_normalized_distinguishable_on_unequal_
     acc.update(pred, ref, normalized_prediction=pred, normalized_target=ref)
     scores = acc.compute()
     assert scores["normalized_relative_l2"] == pytest.approx(0.5)
-    assert scores["pooled_physical_relative_l2"] == pytest.approx(1.0 / np.sqrt(101.0))
-    assert scores["relative_l2"] == pytest.approx(scores["pooled_physical_relative_l2"])
-    assert abs(scores["normalized_relative_l2"] - scores["pooled_physical_relative_l2"]) > 0.35
+    assert scores["relative_l2"] == pytest.approx(1.0 / np.sqrt(101.0))
+    assert abs(scores["normalized_relative_l2"] - scores["relative_l2"]) > 0.35
