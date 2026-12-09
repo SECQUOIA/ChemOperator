@@ -10,6 +10,8 @@ physics-informed losses.
 
 from __future__ import annotations
 
+import time
+
 from typing import Any, Mapping
 
 import torch
@@ -93,13 +95,17 @@ def make_trainer(config, context, normalizer, n_radial: int,
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     train_cases = split_max_cases(args, "train")
+    norm_started = time.perf_counter()
     normalizer = fit_normalizer(args.data_dir, train_cases)
+    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
     pde_name, n_radial, radial_spacing = rollout_grid(args)
+    pod_started = time.perf_counter()
     pods = {}
     for target in ROLLOUT_TARGETS:
         pods[target] = fit_rollout_pod(args.data_dir, normalizer, n_radial, train_cases, target=target)
         print(f"Rollout POD ({target}): {pods[target].n_components} components explain "
               f"{pods[target].cumulative_explained_variance:.6f} of the variance.")
+    prep_timings["pod_seconds"] = time.perf_counter() - pod_started
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)
 
     def experiment(variant):
@@ -120,7 +126,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

@@ -212,6 +212,7 @@ def test_evaluate_rollout_run_batches_trajectories_and_isolates_rollout_timer(
                 "branch": torch.ones(6 + 5 + 2, dtype=torch.float32),
                 "x": torch.linspace(0.0, 1.0, 6, dtype=torch.float32),
                 "y": torch.ones(6, dtype=torch.float32),
+                "current": torch.ones(6, dtype=torch.float32),
             }
 
     trainer = SimpleNamespace(
@@ -246,8 +247,9 @@ def test_evaluate_rollout_run_batches_trajectories_and_isolates_rollout_timer(
     assert outcome.metadata["teacher_forced_inference_seconds"] >= 0.0
 
 
+@pytest.mark.parametrize("target_mode", ["state", "delta"])
 def test_evaluate_rollout_run_matches_serial_with_mixed_lengths_and_distinct_params(
-    tmp_path: Path,
+    tmp_path: Path, target_mode: str,
 ) -> None:
     """Batched rollout equals serial rollout across distinct parameters, incomplete batches, and mixed lengths."""
     sim = TransientHagenPoiseuillePipeFlowSim(series_terms=15)
@@ -327,12 +329,15 @@ def test_evaluate_rollout_run_matches_serial_with_mixed_lengths_and_distinct_par
                 "branch": torch.linspace(-0.5, 0.5, 6 + 5 + 2, dtype=torch.float32),
                 "x": torch.linspace(0.0, 1.0, 6, dtype=torch.float32),
                 "y": torch.linspace(0.1, 0.6, 6, dtype=torch.float32),
+                "current": normalizer.denormalize(
+                    torch.linspace(-0.5, 0.5, 13)[:6], "velocity"
+                ),
             }
 
     model = _EvolvingRolloutModel()
     trainer = SimpleNamespace(
         model=model,
-        config={"batch_size": 4},
+        config={"batch_size": 4, "target": target_mode},
         evaluate_losses=lambda *_a: {"data_loss": 0.0},
     )
     ctx = RunContext(
@@ -995,3 +1000,65 @@ def test_multi_seed_q2d_save_benchmarks_includes_shared_preprocessing_and_tuning
             expected_break_even
         )
 
+
+
+@pytest.mark.parametrize("module_name, pod_calls", [
+    ("field_physics_deeponet", 0),
+    ("field_physics_pod_deeponet", 1),
+    ("rollout_physics_fno", 0),
+    ("rollout_physics_pod_deeponet", 2),
+])
+def test_transient_physics_entry_points_record_all_preprocessing(
+    module_name, pod_calls, monkeypatch, tmp_path,
+):
+    """Each variant receives one normalizer cost and every basis fitted before tuning."""
+    import importlib
+    from contextlib import nullcontext
+
+    module = importlib.import_module(f"experiments.pipe_flow_transient.{module_name}")
+    args = SimpleNamespace(data_dir=tmp_path, train_cases=2, max_cases=None,
+                           variants=("data", "physics"), plot_cases=1)
+    monkeypatch.setattr(module, "parse_operator_args", lambda *a, **kw: args)
+    elapsed = [0.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: elapsed[0])
+
+    def fit_normalizer(*a):
+        elapsed[0] += 2.0
+        return object()
+
+    targets = []
+    def fit_pod(*a, **kw):
+        targets.append(kw.get("target", "state"))
+        elapsed[0] += 3.0
+        return SimpleNamespace(n_components=2, cumulative_explained_variance=0.999)
+
+    monkeypatch.setattr(module, "fit_normalizer", fit_normalizer)
+    monkeypatch.setattr(module, "search_space", lambda *a: {})
+    if module_name.startswith("field"):
+        class FieldData:
+            dataset = None
+
+            def __getitem__(self, index):
+                return {"y": torch.zeros(1, 5, 8)}
+
+        monkeypatch.setattr(module, "open_field_split", lambda *a, **kw: nullcontext(FieldData()))
+        monkeypatch.setattr(module, "dataset_pde_name", lambda *a: "TransientHagenPoiseuille")
+        monkeypatch.setattr(module, "adapter_radial_spacing", lambda *a: 0.1)
+        monkeypatch.setattr(module, "field_split_factory", lambda *a: (lambda *args: None))
+        if pod_calls:
+            monkeypatch.setattr(module, "fit_field_pod", fit_pod)
+    else:
+        monkeypatch.setattr(module, "rollout_grid", lambda *a: ("TransientHagenPoiseuille", 8, 0.1))
+        monkeypatch.setattr(module, "rollout_split_factory", lambda *a: (lambda *args: None))
+        if pod_calls:
+            monkeypatch.setattr(module, "fit_rollout_pod", fit_pod)
+    recorded = []
+    monkeypatch.setattr(module, "run_operator", lambda *a, **kw: recorded.append(kw.get("prep_timings")))
+    module.main()
+    expected = {"normalizer_seconds": 2.0}
+    if pod_calls:
+        expected["pod_seconds"] = 3.0 * pod_calls
+    assert recorded == [expected, expected]
+    assert len(targets) == pod_calls
+    if pod_calls == 2:
+        assert set(targets) == {"state", "delta"}
