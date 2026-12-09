@@ -35,6 +35,17 @@ MEMBER_MANIFEST_FIELDS = ("model_id", *COMPARABLE_MANIFEST_FIELDS)
 PER_SEED_CONFIG_KEYS = ("seed", "epochs")
 
 
+def manifest_train_fraction(manifest: Mapping[str, Any]) -> float:
+    """Return the fraction of training cases a run trained on (``--train-fraction``).
+
+    Runs without the flag, including those written before it existed, trained
+    on every training case and return 1.0. ``--max-cases`` is not a fraction
+    and is ignored here.
+    """
+    fraction = (manifest.get("provenance") or {}).get("train_fraction")
+    return 1.0 if fraction is None else float(fraction)
+
+
 def config_differences(
     expected: Mapping[str, Any], actual: Mapping[str, Any], *, require_same_keys: bool = False,
 ) -> list[str]:
@@ -152,6 +163,7 @@ class ComparisonRecord:
     metric: str
     value: float
     seed: int = 0
+    train_fraction: float = 1.0
 
 
 def _summarize(values: Sequence[float]) -> MetricSummary:
@@ -478,10 +490,12 @@ def comparison_records(
     """Return artifact metrics in one model/problem-neutral tidy schema.
 
     Multi-seed runs contribute one record per member, sharing the parent
-    ``run_id`` and differing by ``seed``.
+    ``run_id`` and differing by ``seed``. ``train_fraction`` is the run's
+    ``--train-fraction`` (1.0 for full training data), for data-efficiency tables.
     """
     records: list[ComparisonRecord] = []
     for run in _load_all(runs):
+        fraction = manifest_train_fraction(run.manifest)
         for member in run.seed_members:
             for row in member.metrics:
                 row_metric = str(row["metric"])
@@ -500,6 +514,7 @@ def comparison_records(
                         metric=row_metric,
                         value=float(row["value"]),
                         seed=member.seed,
+                        train_fraction=fraction,
                     )
                 )
     return tuple(records)
@@ -551,7 +566,12 @@ def metric_matrix(
 def validate_model_comparison(
     runs: Iterable[RunArtifacts | str | Path],
 ) -> tuple[RunArtifacts, ...]:
-    """Validate that runs differ only by model for a fair within-problem test."""
+    """Validate that runs differ only by model for a fair within-problem test.
+
+    Besides :data:`COMPARABLE_MANIFEST_FIELDS`, which pin the test set, the runs
+    must have trained on the same fraction of the training cases
+    (:func:`manifest_train_fraction`).
+    """
     loaded = _load_all(runs)
     if len(loaded) < 2:
         raise ValueError("At least two runs are required for a comparison.")
@@ -562,6 +582,8 @@ def validate_model_comparison(
             for name in COMPARABLE_MANIFEST_FIELDS
             if run.manifest.get(name) != first.get(name)
         ]
+        if manifest_train_fraction(run.manifest) != manifest_train_fraction(first):
+            mismatches.append("train_fraction")
         if mismatches:
             raise ValueError(
                 f"Run {run.label} is not directly comparable; mismatched "

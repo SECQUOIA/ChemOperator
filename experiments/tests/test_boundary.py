@@ -10,13 +10,9 @@ import experiments
 PACKAGE = Path(experiments.__file__).resolve().parent
 TESTS = Path(__file__).resolve().parent
 
-# Private names the pipe_flow_transient rollout scripts still import, until chem_operator
-# gets public builders for these networks; remove an entry once it is fixed.
-ALLOWED = {
-    ("pipe_flow_transient/rollout_deeponet.py", "chem_operator._models.deeponet._network"),
-    ("pipe_flow_transient/rollout_pod_deeponet.py",
-     "chem_operator._models.deeponet._PODOnlyDeepONet"),
-}
+# (file, private name) pairs that experiments may still import until chem_operator
+# exposes a public equivalent; remove an entry once it is fixed.
+ALLOWED: set[tuple[str, str]] = set()
 
 
 def _is_private(dotted: str) -> bool:

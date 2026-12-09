@@ -18,17 +18,19 @@ from ray import tune
 from torch import nn
 
 from chem_operator.normalization import normalizer_from_state_dict
+from chem_operator.experiments import parse_operator_args
 from experiments.pipe_flow_transient.common import (
-    BRANCH_CONSTANT_NAMES,
+    PROBLEM,
+    ROLLOUT_FNO_CHANNELS,
     RolloutTrainerBase,
+    rollout_fno_channels,
     prepare_rollout_run,
     rollout_search_space,
     run_rollout_experiment,
 )
 
 MODEL_ID = "rollout_fno"
-# Current profile, branch constants, Fourier time and step, and r/R.
-IN_CHANNELS = 1 + len(BRANCH_CONSTANT_NAMES) + 2 + 1
+IN_CHANNELS = ROLLOUT_FNO_CHANNELS
 
 
 class RolloutFNO(nn.Module):
@@ -47,15 +49,7 @@ class RolloutFNO(nn.Module):
         )
 
     def forward(self, branch: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-        if branch.ndim != 2 or x.ndim != 2 or branch.shape[0] != x.shape[0]:
-            raise ValueError("Expected branch [batch, features] and x [batch, radius].")
-        if x.shape[1] != self.n_radial or branch.shape[1] != self.n_radial + IN_CHANNELS - 2:
-            raise ValueError("Rollout inputs differ from the model resolution.")
-        profile = branch[:, : self.n_radial].unsqueeze(1)
-        scalars = branch[:, self.n_radial:].unsqueeze(-1).expand(-1, -1, self.n_radial)
-        coordinate = (2.0 * x - 1.0).unsqueeze(1)
-        channels = torch.cat((profile, scalars, coordinate), dim=1)
-        return self.fno(channels).squeeze(1)
+        return self.fno(rollout_fno_channels(branch, x, self.n_radial)).squeeze(1)
 
 
 class RolloutFNOTrainer(RolloutTrainerBase):
@@ -91,7 +85,8 @@ def search_space() -> dict[str, Any]:
 
 
 def main() -> None:
-    args, normalizer, n_radial = prepare_rollout_run()
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    normalizer, n_radial = prepare_rollout_run(args)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: RolloutFNOTrainer(config, normalizer, n_radial),

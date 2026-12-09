@@ -179,11 +179,11 @@ def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
     config = dict(modes=2, hidden_channels=4, n_layers=2, learning_rate=1e-3,
                   weight_decay=1e-8, batch_size=2, epochs=1)
     context = RunContext.create(tmp_path / "runs", problem="pipe_flow_transient",
-                               model="transient_fno", run_id="smoke", seed=42)
+                               model="field_fno", run_id="smoke", seed=42)
     args = Namespace(data_dir=fno_data_dir, samples=1, tune_epochs=1, plot_cases=1, max_cases=1)
     try:
         trainer = FNO_SCRIPT.make_trainer(config, context, fno_normalizer)
-        result = ExperimentRunner(context, operator_spec(args, FNO_SCRIPT.PROBLEM, "transient_fno")).run(
+        result = ExperimentRunner(context, operator_spec(args, FNO_SCRIPT.PROBLEM, "field_fno")).run(
             trainer, train, valid, valid, config=config,
             evaluator=lambda t,d,c: FNO_SCRIPT.evaluate_fields(t,d,c,labels=("velocity",),coordinate_names=("t","r"),cases=1))
         assert all(math.isfinite(v) for v in result.evaluation.metrics.values())

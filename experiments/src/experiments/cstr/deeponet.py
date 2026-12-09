@@ -6,7 +6,6 @@ from typing import Any
 from experiments.cstr.common import (
     PIN_MEMORY,
     PROBLEM,
-    parse_args,
     prepare_normalizer,
     split_factory,
 )
@@ -17,6 +16,7 @@ from chem_operator.experiments import (
     OperatorExperiment,
     deeponet_training_config,
     evaluate_deeponet,
+    parse_operator_args,
     run_operator,
 )
 
@@ -39,7 +39,7 @@ def search_space() -> dict[str, Any]:
 
 
 def main() -> None:
-    args = parse_args()
+    args = parse_operator_args(PROBLEM, description=__doc__)
     normalizer = prepare_normalizer(args)
 
     def make_trainer(config, context):

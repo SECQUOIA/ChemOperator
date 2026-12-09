@@ -7,23 +7,22 @@ from typing import Any, Mapping
 
 import torch
 
-from chem_operator._models.deeponet import _PODOnlyDeepONet
-from chem_operator.models import PODTransform, fit_incremental_pod_dataset
+from chem_operator.models import DeepXDEPODDeepONet, PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
+from chem_operator.experiments import parse_operator_args, split_max_cases
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
-    RolloutAdapter,
+    PROBLEM,
     RolloutDeepXDEGrid,
     RolloutTrainerBase,
+    fit_rollout_pod,
     prepare_rollout_run,
     rollout_architecture,
-    rollout_raw_dataset,
     rollout_search_space,
     run_rollout_experiment,
 )
 
-MODEL_ID = "pod_deeponet"
-POD_VARIANCE_THRESHOLD = 0.999
+MODEL_ID = "rollout_pod_deeponet"
 
 
 class PODRolloutDeepXDE(RolloutDeepXDEGrid):
@@ -34,7 +33,7 @@ class PODRolloutDeepXDE(RolloutDeepXDEGrid):
             raise ValueError("POD basis must represent one radial profile.")
         branch_width = n_radial + len(BRANCH_CONSTANT_NAMES) + 2
         super().__init__(
-            _PODOnlyDeepONet(branch_width, pod, rollout_architecture(config)),
+            DeepXDEPODDeepONet(branch_width, pod, rollout_architecture(config)),
             n_radial,
         )
 
@@ -64,18 +63,6 @@ class PODRolloutDeepXDETrainer(RolloutTrainerBase):
         return trainer
 
 
-def fit_rollout_pod(data_dir: Path, normalizer, n_radial: int,
-                    max_cases: int | None = None, *, preload: bool = False) -> PODTransform:
-    """Fit the POD basis on every one-step pair of the first ``max_cases`` training trajectories."""
-    raw = rollout_raw_dataset(data_dir, "train", preload=preload, max_cases=max_cases)
-    try:
-        return fit_incremental_pod_dataset(
-            RolloutAdapter(raw, normalizer, n_radial), variance_threshold=POD_VARIANCE_THRESHOLD
-        )
-    finally:
-        raw.close()
-
-
 def search_space(pod: PODTransform) -> dict[str, Any]:
     space = rollout_search_space()
     space.update({"latent_width": pod.n_components, "trunk_hidden_layers": 0})
@@ -83,8 +70,9 @@ def search_space(pod: PODTransform) -> dict[str, Any]:
 
 
 def main() -> None:
-    args, normalizer, n_radial = prepare_rollout_run()
-    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, args.max_cases)
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    normalizer, n_radial = prepare_rollout_run(args)
+    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, split_max_cases(args, "train"))
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: PODRolloutDeepXDETrainer(config, normalizer, n_radial, pod),

@@ -77,11 +77,15 @@ class OperatorProblem:
         for name in ("project_root", "data_dir", "runs_root", "ray_dir"):
             object.__setattr__(self, name, Path(getattr(self, name)))
 
+    def split_path(self, data_dir: Path, split: str) -> Path:
+        """Return the file of one split (``train``, ``valid`` or ``test``) in *data_dir*."""
+        return Path(data_dir) / f"{self.problem_id}_{split}.h5"
+
     def dataset_fingerprints(self, data_dir: Path) -> dict[str, str]:
         """Return the train, validation and test fingerprints of the files in *data_dir*."""
         data_dir = Path(data_dir)
         fingerprint = self.fingerprint or (
-            lambda directory, split: fingerprint_path(directory / f"{self.problem_id}_{split}.h5")
+            lambda directory, split: fingerprint_path(self.split_path(directory, split))
         )
         return {name: fingerprint(data_dir, split) for name, split in FINGERPRINT_SPLITS}
 
