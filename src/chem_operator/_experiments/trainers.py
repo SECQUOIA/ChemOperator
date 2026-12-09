@@ -111,31 +111,20 @@ def _resolve_num_workers(explicit: int | None, context: RunContext) -> int:
 class DeepONetTrainer:
     """DeepONet epoch loop, early stopping, checkpointing, and prediction.
 
-    The kept checkpoint is the epoch with the lowest validation loss
-    (``config.loss``), so :attr:`checkpoint_metric` is always ``"loss"``.
-
-    ``valid_relative_l2`` is the mean per-case relative L2 on the normalized
-    targets: the quantity :func:`evaluate_deeponet` reports as
-    ``normalized_relative_l2`` (its norm clamp is the dtype epsilon instead of
-    1e-8, which matters only for near-zero targets). It is also reported as
-    ``valid_normalized_relative_l2``, with ``best_valid_normalized_relative_l2``
-    its value at the kept epoch, so DeepONets tune under the same name as the
-    other operators.
+    The trained objective is ``config.loss`` on the normalized targets, named
+    :attr:`loss_term` (``normalized_relative_l2_loss`` or ``normalized_mse_loss``);
+    the kept checkpoint is the epoch with its lowest validation value. Every
+    epoch reports ``train_``, ``valid_`` and ``best_valid_<loss_term>`` (the
+    running minimum), plus ``valid_normalized_relative_l2`` and
+    ``best_valid_normalized_relative_l2`` (its value at the kept epoch): the
+    mean per-case relative L2 on the normalized targets, which
+    :func:`evaluate_deeponet` reports as ``normalized_relative_l2`` (the norm
+    clamp here is the dtype epsilon instead of 1e-8, which matters only for
+    near-zero targets). History records it as ``normalized_relative_l2``, the
+    name every operator uses, so DeepONets tune and plot like the others.
     """
 
     CHECKPOINT_VERSION = 1
-    # Every epoch's report to the tuner holds these; best_valid_loss is the running
-    # minimum, and best_valid_normalized_relative_l2 is the value at the kept epoch.
-    REPORTED_METRICS = frozenset(
-        {
-            "train_loss",
-            "valid_loss",
-            "valid_relative_l2",
-            "best_valid_loss",
-            "valid_normalized_relative_l2",
-            "best_valid_normalized_relative_l2",
-        }
-    )
 
     def __init__(
         self,
@@ -164,13 +153,25 @@ class DeepONetTrainer:
         self._history: tuple[MetricEvent, ...] = ()
 
     @property
+    def loss_term(self) -> str:
+        """Name of the trained objective: ``normalized_<config.loss>_loss``."""
+        return f"normalized_{self.config.loss}_loss"
+
+    @property
     def checkpoint_metric(self) -> str:
-        """The validation metric that picks the kept epoch: the loss being trained (``config.loss``)."""
-        return "loss"
+        """The validation metric that picks the kept epoch: the trained :attr:`loss_term`."""
+        return self.loss_term
 
     def reported_metrics(self) -> frozenset[str]:
         """Metric names in every epoch's report, any of which can be the tuning metric."""
-        return self.REPORTED_METRICS
+        term = self.loss_term
+        return frozenset({
+            f"train_{term}",
+            f"valid_{term}",
+            f"best_valid_{term}",
+            "valid_normalized_relative_l2",
+            "best_valid_normalized_relative_l2",
+        })
 
     def fit(
         self,
@@ -203,31 +204,36 @@ class DeepONetTrainer:
         }
 
         history = History()
+        term = self.loss_term
+        # train_deeponet_lazy's generic names, renamed for the report.
+        report_names = {
+            "train_loss": f"train_{term}",
+            "valid_loss": f"valid_{term}",
+            "best_valid_loss": f"best_valid_{term}",
+            "valid_relative_l2": "valid_normalized_relative_l2",
+        }
         best_normalized = float("inf")
 
         def record(metrics: Mapping[str, float | int]) -> None:
             nonlocal best_normalized
             if metrics["is_best"]:
                 best_normalized = float(metrics["valid_relative_l2"])
-            metrics = {
-                **metrics,
-                "valid_normalized_relative_l2": metrics["valid_relative_l2"],
-                "best_valid_normalized_relative_l2": best_normalized,
-            }
             epoch = int(metrics["epoch"])
             history.record(epoch, "train", "objective", float(metrics["train_loss"]))
             history.record(epoch, "val", "objective", float(metrics["valid_loss"]))
             history.record(
                 epoch,
                 "val",
-                "relative_l2",
+                "normalized_relative_l2",
                 float(metrics["valid_relative_l2"]),
             )
             history.record(
                 epoch, "train", "elapsed_seconds", float(metrics["elapsed_seconds"])
             )
             if self.reporter is not None:
-                self.reporter(metrics)
+                report = {report_names.get(key, key): value for key, value in metrics.items()}
+                report["best_valid_normalized_relative_l2"] = best_normalized
+                self.reporter(report)
 
         started = time.perf_counter()
         model, legacy_history = train_deeponet_lazy(
@@ -259,12 +265,12 @@ class DeepONetTrainer:
         best_epoch = legacy_history.best_epoch
         if best_epoch is None:
             raise RuntimeError("DeepONet training did not select a best epoch.")
-        validation_relative_l2 = next(
+        validation_normalized = next(
             event.value
             for event in reversed(self._history)
             if event.epoch == best_epoch
             and event.split == "val"
-            and event.metric == "relative_l2"
+            and event.metric == "normalized_relative_l2"
         )
         return TrainingOutcome(
             history=self._history,
@@ -278,8 +284,8 @@ class DeepONetTrainer:
                 "checkpoint_reload_verified": True,
             },
             metrics={
-                "validation_relative_l2": validation_relative_l2,
-                "validation_normalized_relative_l2": validation_relative_l2,
+                f"validation_{term}": legacy_history.best_valid_loss,
+                "validation_normalized_relative_l2": validation_normalized,
             },
         )
 

@@ -431,8 +431,7 @@ def plot_deeponet_run_set(
         runs,
         output=output / "training_validation_loss.png",
         panels=(HistoryPanel(
-            ("relative_l2",), "Validation mean per-case relative L2", ("val",),
-            metrics_by_model={"fno": ("data_loss",)},
+            ("normalized_relative_l2",), "Validation mean per-case relative L2", ("val",),
         ),),
     )
     reconstruction = _plot_deeponet_run_reconstructions(
@@ -804,7 +803,7 @@ def plot_operator_runs(run_paths, output_dir, *, cases=2, labels=None, xlog=Fals
             (run,),
             output=path,
             panels=(
-                HistoryPanel(("relative_l2",), "Relative L2", yscale="auto"),
+                HistoryPanel(("relative_l2", "normalized_relative_l2"), "Relative L2", yscale="auto"),
                 HistoryPanel(
                     ("objective", "*_loss"), "Model objectives", yscale="auto",
                     symlog_fallback=True,
@@ -869,7 +868,7 @@ def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases:
     return saved
 
 
-TUNING_PROGRESS_METRIC = "valid_relative_l2"
+TUNING_PROGRESS_METRIC = "valid_normalized_relative_l2"
 TUNING_METRIC_LABELS = {
     "valid_relative_l2": r"Validation relative $L^2$",
     "best_valid_relative_l2": r"Best validation relative $L^2$",
@@ -931,14 +930,14 @@ def plot_tuning_comparison(
     runs: Iterable[RunArtifacts],
     output: str | Path,
     *,
-    metric: str = "valid_relative_l2",
+    metric: str = TUNING_PROGRESS_METRIC,
 ) -> Path | None:
     """Overlay several models' tuning studies against elapsed study time.
 
     Each trial is a faint line in its model's color and each study's running
-    best is a bold step line. ``metric`` defaults to the validation relative
-    L2, the one validation value every model reports on a common scale (the
-    tuning objectives themselves are model-specific). Runs whose study is
+    best is a bold step line. ``metric`` defaults to the validation mean
+    per-case normalized relative L2, which every non-rollout model reports on
+    the same scale (the tuning objectives themselves are model-specific). Runs whose study is
     missing or lacks ``metric`` are skipped, and runs that share a study are
     drawn once. Returns ``None`` when fewer than two studies remain.
     """

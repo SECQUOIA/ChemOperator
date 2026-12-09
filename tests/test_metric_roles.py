@@ -109,27 +109,34 @@ def test_deeponet_trainer_reports_every_declared_metric(tmp_path: Path, loss: st
         DeepONetTrainingConfig(epochs=3, width=8, latent_width=2, batch_size=2, seed=7, loss=loss)
     )
     assert isinstance(trainer, Trainer)
-    assert trainer.checkpoint_metric == "loss"
+    term = f"normalized_{loss}_loss"
+    assert trainer.checkpoint_metric == term
     declared = trainer.reported_metrics()
-    assert {"valid_loss", "best_valid_loss", "valid_relative_l2",
-            "valid_normalized_relative_l2", "best_valid_normalized_relative_l2"} <= declared
+    assert declared == {f"train_{term}", f"valid_{term}", f"best_valid_{term}",
+                        "valid_normalized_relative_l2", "best_valid_normalized_relative_l2"}
     data = trajectories()
     reports, outcome = fit_and_collect_reports(trainer, data, data, context(tmp_path, "deeponet"))
     for report in reports:
         assert declared <= set(report), declared - set(report)
-    best = min(reports, key=lambda report: report["valid_loss"])
+        # The training loop's generic names don't leak into the report.
+        assert not {"train_loss", "valid_loss", "best_valid_loss", "valid_relative_l2"} & set(report)
+    best = min(reports, key=lambda report: report[f"valid_{term}"])
     assert outcome.best_epoch == best["epoch"]
-    assert reports[-1]["best_valid_loss"] == best["valid_loss"]
-    assert outcome.metadata["checkpoint_metric"] == "loss"
-    # The normalized name is the per-case relative L2, taken at the kept epoch.
+    assert reports[-1][f"best_valid_{term}"] == best[f"valid_{term}"]
+    assert outcome.metadata["checkpoint_metric"] == term
+    # best_valid_normalized_relative_l2 is the normalized error at the kept epoch.
     by_epoch = {report["epoch"]: report for report in reports}
     for report in reports:
-        assert report["valid_normalized_relative_l2"] == report["valid_relative_l2"]
         kept = by_epoch[report["best_epoch"]]
-        assert report["best_valid_normalized_relative_l2"] == kept["valid_relative_l2"]
+        assert report["best_valid_normalized_relative_l2"] == kept["valid_normalized_relative_l2"]
         if loss == "relative_l2":
-            assert report["best_valid_normalized_relative_l2"] == report["best_valid_loss"]
-    assert outcome.metrics["validation_normalized_relative_l2"] == best["valid_relative_l2"]
+            assert report["valid_normalized_relative_l2"] == report[f"valid_{term}"]
+    assert outcome.metrics == {
+        f"validation_{term}": best[f"valid_{term}"],
+        "validation_normalized_relative_l2": best["valid_normalized_relative_l2"],
+    }
+    assert {event.metric for event in outcome.history if event.split == "val"} == {
+        "objective", "normalized_relative_l2"}
 
 
 def tuning_config(metric: str) -> TuningConfig:

@@ -546,7 +546,8 @@ to plot raw training-set CO histories, with optional `--dataset` and
 `--co-output` paths; this diagnostic can also run without `--run`. Publication
 plots use Matplotlib's built-in text rendering unless `--use-tex` is selected
 (which requires an external LaTeX installation). CSTR validation comparisons
-select FNO's `data_loss` and DeepONet's `relative_l2`, both mean per-case errors.
+plot `normalized_relative_l2` for both FNO and DeepONet: the mean per-case error
+on normalized outputs.
 
 `chem_operator.models.relative_l2_loss` averages per-case norm ratios by
 default; `reduction="none"` returns the individual ratios, and `eps` controls

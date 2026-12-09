@@ -12,8 +12,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from chem_operator._experiments.comparison import (
-    RunArtifacts, load_run, manifest_train_fraction, read_reconstructions, validate_complete_run,
-    validate_model_comparison,
+    RunArtifacts, final_validation_value, load_run, manifest_train_fraction, read_reconstructions,
+    validate_complete_run, validate_model_comparison,
 )
 from chem_operator._plotting.plots import (
     plot_experiment_histories, plot_operator_runs, plot_tuning_comparison, plot_tuning_progress,
@@ -279,13 +279,27 @@ def _run_plot_name(run: RunArtifacts) -> Path:
     return Path(run.path.name)
 
 
+# Validation curves compared across models, most preferred first: every
+# non-rollout model records the normalized one, rollouts only the pooled one.
+COMPARISON_HISTORY_METRICS = ("normalized_relative_l2", "relative_l2")
+
+
+def _comparison_history_metric(runs: Sequence[RunArtifacts]) -> str:
+    """The first comparison metric that every seed member of every run records in validation."""
+    for metric in COMPARISON_HISTORY_METRICS:
+        if all(final_validation_value(member, metric) is not None
+               for run in runs for member in run.seed_members):
+            return metric
+    return COMPARISON_HISTORY_METRICS[-1]
+
+
 def _plot_comparison(runs: tuple[RunArtifacts, ...], destination: Path, *, cases: int,
                      labels: Sequence[str] | None, xlog: bool,
                      overlay: bool) -> list[Path]:
     """Write validation history, tuning, and (optionally) overlay comparisons."""
     saved = [plot_experiment_histories(
         runs, output=destination / "validation_history.png",
-        metric="relative_l2", split="val")]
+        metric=_comparison_history_metric(runs), split="val")]
     tuning = plot_tuning_comparison(runs, destination / "tuning_progress.png")
     if tuning is not None:
         saved.append(tuning)

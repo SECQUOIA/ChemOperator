@@ -34,7 +34,7 @@ def _ray_progress(run_dir: Path, trial_id: str, values: list[float], *,
     rows = []
     for iteration, value in enumerate(values, start=1):
         row: dict[str, object] = {
-            "valid_relative_l2": value,
+            "valid_normalized_relative_l2": value,
             "timestamp": 1_795_000_000 + 60 * iteration,
             "training_iteration": iteration,
             "hostname": "host",
@@ -49,9 +49,9 @@ def _ray_progress(run_dir: Path, trial_id: str, values: list[float], *,
 def _portable_progress(run_dir: Path) -> None:
     _write_csv(run_dir / "tuning_progress.csv", [
         {"trial_id": "aa", "training_iteration": 1, "timestamp": 1_795_000_000,
-         "valid_relative_l2": 0.2},
+         "valid_normalized_relative_l2": 0.2},
         {"trial_id": "aa", "training_iteration": 2, "timestamp": 1_795_000_060,
-         "valid_relative_l2": 0.1},
+         "valid_normalized_relative_l2": 0.1},
     ])
 
 
@@ -64,7 +64,7 @@ def test_read_prefers_run_folder_progress_over_ray_results(tmp_path: Path) -> No
 
     assert rows is not None
     assert {row["trial_id"] for row in rows} == {"aa"}
-    assert [float(row["valid_relative_l2"]) for row in rows] == [0.2, 0.1]
+    assert [float(row["valid_normalized_relative_l2"]) for row in rows] == [0.2, 0.1]
 
 
 def test_read_falls_back_to_ray_progress_files(tmp_path: Path) -> None:
