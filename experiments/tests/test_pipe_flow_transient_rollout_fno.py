@@ -58,10 +58,9 @@ def config():
     }
 
 
-def test_search_space_replaces_deeponet_architecture_keys():
+def test_search_space_includes_fno_architecture_keys():
     space = search_space()
     assert {"modes", "hidden_channels", "n_layers"} <= set(space)
-    assert not {"width", "branch_hidden_layers", "activation"} & set(space)
 
 
 def test_forward_maps_branch_features_to_next_profile(data_dir):

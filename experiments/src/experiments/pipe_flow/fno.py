@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Mapping
 from typing import Any
 
@@ -20,6 +19,7 @@ from chem_operator.experiments import (
     parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
 from experiments.pipe_flow.common import FIELDS, PROBLEM
 from experiments.pipe_flow.physics_data import (
@@ -205,31 +205,24 @@ def make_trainer(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--variant", choices=("data", "physics", "both"), default="both")
-    args = parse_operator_args(
-        PROBLEM, parser=parser
-    )
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
-    training = load_physics_split(args.data_dir, "train", args.max_cases)
+    training = load_physics_split(args.data_dir, "train", split_max_cases(args, "train"))
     statistics = fit_physics_normalization(training)
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
-            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda: raw_split(args.data_dir, split, max_cases=split_max_cases(args, split), preload=cache),
             lambda reader: PipeFNODataset(PipeCases(reader), statistics),
             cache=cache,
         )
 
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        model_id = MODEL_IDS[variant]
-        space = search_space(variant)
-        run_operator(args, PROBLEM, OperatorExperiment(
-            model_id=model_id,
+    def experiment(variant: str) -> OperatorExperiment:
+        return OperatorExperiment(
+            model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
             make_trainer=lambda config, run_context: make_trainer(config, run_context, statistics),
-            search_space=space,
+            search_space=search_space(variant),
             evaluate=lambda trainer, data, run_context: evaluate_fields(
                 trainer, data, run_context,
                 labels=FIELDS, coordinate_names=("r",), cases=args.plot_cases,
@@ -239,7 +232,10 @@ def main() -> None:
                 },
             ),
             tune_metric="best_valid_data_loss",
-        ))
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant))
 
 
 if __name__ == "__main__":

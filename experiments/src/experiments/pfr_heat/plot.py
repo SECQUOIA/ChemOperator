@@ -117,7 +117,7 @@ def plot_wall_field_profiles(run_path, output_dir, *, cases=2):
             axes[1, column].imshow(
                 to_colour(profiles[gas_channel], "gas")[None, :],
                 cmap=cmap, norm=norm,
-                alpha=0.3, aspect="auto", interpolation="bilinear",
+                alpha=0.7, aspect="auto", interpolation="bilinear",
                 extent=(z[0], z[-1], low, high), origin="lower", zorder=0,
             )
         axes[1, 0].set_ylim(low, high)

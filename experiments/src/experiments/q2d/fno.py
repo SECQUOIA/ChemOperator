@@ -1,6 +1,7 @@
-"""Model definition, scientific losses, and canonical experiment entry point."""
+"""Tune, train, and evaluate a NeuralOperator FNO on Q2D data, with optional mesh-sweep benchmarks."""
 
 from __future__ import annotations
+import argparse
 from pathlib import Path
 from collections.abc import Mapping, Sequence
 import json
@@ -12,9 +13,11 @@ import numpy as np
 import pandas as pd
 from ray import tune
 import torch
+from chem_operator.experiments import parse_operator_args
 from chem_operator.models import FNOAdapter
 from chem_operator.normalization import ZScoreNormalizer
 from experiments.q2d.common import (
+    PROBLEM,
     PROBLEM_ID,
     LATENCY_WARMUPS,
     LATENCY_REPEATS,
@@ -29,7 +32,6 @@ from experiments.q2d.common import (
     make_adapter,
     discover_mesh_files,
     find_superresolution_pair,
-    parse_args,
     relative_l2_per_case,
     run_model,
 )
@@ -367,8 +369,18 @@ def build_cost_model(
         ],
         "resolutions": records,
     }
+
 def search_space():
-    return {'modes_z': tune.choice([4, 5, 6]), 'modes_r': tune.choice([2, 3, 4]), 'hidden_channels': tune.choice([16, 32]), 'n_layers': tune.choice([3, 4, 5]), 'learning_rate': tune.loguniform(1e-4, 5e-3), 'weight_decay': tune.loguniform(1e-08, 0.0001), 'batch_size': tune.choice([4, 8, 16]), 'domain_padding': tune.choice([0.0, 0.05, 0.1, 0.15])}
+    return {
+        "modes_z": tune.choice([4, 5, 6]), 
+        "modes_r": tune.choice([2, 3, 4]), 
+        "hidden_channels": tune.choice([16, 32]), 
+        "n_layers": tune.choice([3, 4, 5]), 
+        "learning_rate": tune.loguniform(1e-4, 5e-3), 
+        "weight_decay": tune.loguniform(1e-08, 0.0001), 
+        "batch_size": tune.choice([4, 8, 16]), 
+        "domain_padding": tune.choice([0.0, 0.05, 0.1, 0.15])
+    }
 
 MODEL_ID = "fno"
 
@@ -402,7 +414,10 @@ def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
                           "coarse_case": [coarse.path.name,ci], "fine_case": [fine.path.name,fi]})
 
 def main():
-    args = parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--benchmark", action=argparse.BooleanOptionalAction, default=True,
+                        help="Evaluate available mesh-sweep files and save cost and superresolution artifacts.")
+    args = parse_operator_args(PROBLEM, parser=parser)
     run_model(
         args, MODEL_ID, model_from_config, search_space(),
         after_run=save_benchmarks if args.benchmark else None,

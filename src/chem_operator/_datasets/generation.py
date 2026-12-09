@@ -37,6 +37,8 @@ class SimulationDatasetGenerator:
         self.simulator = simulator
         self.output_path = Path(output_path)
         self.seed = seed
+        self.rejections: dict[str, list[dict]] = {}
+        self._generated_counts: dict[str, int] = {}
         # self.overwrite = overwrite
 
         # if self.output_path.exists() and not self.overwrite:
@@ -85,6 +87,7 @@ class SimulationDatasetGenerator:
         )
 
         record_idx = 0
+        split_rejections: list[dict] = []
 
         print(f"{split = }")
 
@@ -99,12 +102,29 @@ class SimulationDatasetGenerator:
             ):
                 params = sampled_params | grid_params
 
-                case = self.simulator.make_case(params)
+                stage = "make_case"
                 try:
+                    case = self.simulator.make_case(params)
+                    stage = "run_case"
                     record = self.simulator.run_case(case)
                 except Exception as e:
-                    print(f"Simulation case [{base_case_idx = },{record_idx = }] failed")
+                    print(
+                        f"Simulation case [{base_case_idx = },{record_idx = }] "
+                        f"failed during {stage}"
+                    )
                     print(e)
+                    split_rejections.append(
+                        {
+                            "split": split,
+                            "stage": stage,
+                            "base_case_idx": base_case_idx,
+                            "grid_idx": grid_idx,
+                            "seed": seed,
+                            "params": deepcopy(params),
+                            "exception_type": type(e).__name__,
+                            "reason": str(e),
+                        }
+                    )
                     continue
 
                 record.metadata.update(
@@ -122,6 +142,8 @@ class SimulationDatasetGenerator:
                 records.append(record)
                 record_idx += 1
 
+        self.rejections[split] = split_rejections
+        self._generated_counts[split] = len(records)
         return records
 
     def generate_splits(
@@ -184,11 +206,25 @@ class SimulationDatasetGenerator:
         records: list[SimulationRecord],
         overwrite: bool = False,
     ) -> None:
+        """Write *records* to ``<simulator>_<split>.h5``.
+
+        If this generator produced *split*, its rejection ledger is written too and
+        then cleared, so it cannot be attached to a later save of the same split.
+        """
         self.output_path.mkdir(parents=True, exist_ok=True)
         path = self.output_path / f"{self.simulator.name}_{split}.h5"
 
         if path.exists() and not overwrite:
             raise FileExistsError(f"{path} already exists. Use overwrite = True.")
+
+        ledger = self.rejections.get(split)
+        if ledger is not None and len(records) != self._generated_counts[split]:
+            raise ValueError(
+                f"generate_split({split!r}) returned {self._generated_counts[split]} "
+                f"records but {len(records)} were passed to save_split, so its "
+                "rejection ledger would not describe this file. Call "
+                f"generator.rejections.pop({split!r}) first to save without a ledger."
+            )
 
         mode = "w" if overwrite else "x"
 
@@ -197,6 +233,14 @@ class SimulationDatasetGenerator:
             h5.attrs["simulator"] = self.simulator.name
             h5.attrs["split"] = split
             h5.attrs["n_cases"] = len(records)
+            if ledger is not None:
+                h5.attrs["n_attempted"] = len(records) + len(ledger)
+                h5.attrs["n_rejected"] = len(ledger)
+                h5.create_dataset(
+                    "rejections",
+                    data=json.dumps(ledger, default=self._json_default),
+                    dtype=h5py.string_dtype(),
+                )
 
             if records:
                 h5.create_dataset(
@@ -213,6 +257,10 @@ class SimulationDatasetGenerator:
             for i, record in enumerate(records):
                 case_group = cases_group.create_group(f"{i:06d}")
                 self._save_record(case_group, record)
+
+        if ledger is not None:
+            del self.rejections[split]
+            del self._generated_counts[split]
 
     def save_splits(
             self, 
