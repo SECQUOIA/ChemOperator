@@ -48,7 +48,7 @@ def make_trainer(config, context, normalizer):
     loss = LpLoss(d=2, p=2, reduction="mean")
     return OperatorTrainer(lambda cfg: model_from_config(cfg, context.device), config,
         loss_terms=[
-            LossTerm("data_loss", lambda p,t,b: loss(p,t)),
+            LossTerm("normalized_relative_l2_loss", lambda p,t,b: loss(p,t)),
             LossTerm("normalized_relative_l2", lambda p,t,b: loss(p,t), weight=0.0),
         ],
         checkpoint_metric="normalized_relative_l2",

@@ -97,7 +97,7 @@ def test_tuning_validation_skips_pde_terms(tmp_path) -> None:
     )
     config = {
         "modes": 4, "hidden_channels": 4, "n_layers": 2, "learning_rate": 1e-3,
-        "weight_decay": 1e-6, "batch_size": 2, "epochs": 1, "physics_weight": 0.01,
+        "weight_decay": 1e-6, "batch_size": 2, "epochs": 1, "pde_weight": 0.01, "boundary_weight": 0.01,
     }
     trainer = fno.make_trainer(config, context, statistics)
     assert [t.name for t in trainer.loss_terms if t.physics] == ["pde_loss", "boundary_loss"]
@@ -139,7 +139,7 @@ def test_canonical_run_and_plot_arrays(tmp_path) -> None:
         "weight_decay": 1e-6,
         "batch_size": 2,
         "epochs": 1,
-        "physics_weight": 0.01,
+        "pde_weight": 0.01, "boundary_weight": 0.01,
     }
     trainer = fno.make_trainer(config, context, statistics)
     result = ExperimentRunner(context, spec).run(

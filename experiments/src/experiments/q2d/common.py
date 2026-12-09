@@ -448,7 +448,7 @@ def make_trainer(
         lambda cfg: model_factory(cfg, context.device),
         config,
         loss_terms=[
-            LossTerm("data_loss", lambda prediction, target, batch: relative_l2_loss(
+            LossTerm("normalized_relative_l2_loss", lambda prediction, target, batch: relative_l2_loss(
                 prediction, target, eps=RELATIVE_L2_EPS,
             )),
             LossTerm(

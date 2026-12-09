@@ -180,7 +180,7 @@ def test_pfr_heat_validation_and_test_normalized_relative_l2_align(
         trainer = SimpleNamespace(
             model=model,
             config={"batch_size": 2},
-            evaluate_losses=lambda *_a: {"data_loss": 0.0},
+            evaluate_losses=lambda *_a: {"domain_balanced_mse_loss": 0.0},
         )
         outcome = module.evaluate_run(trainer, _StubDataset(), context, pfr, wall, cases=1)
         _assert_canonical_keys(outcome.metrics, PFR_OUTPUTS + WALL_OUTPUTS)
@@ -256,7 +256,7 @@ def test_transient_pipe_rollout_evaluator_emits_canonical_multifield_metrics(
     trainer = SimpleNamespace(
         model=_StubModel(),
         config={"batch_size": 2},
-        evaluate_losses=lambda *_a: {"data_loss": 0.0},
+        evaluate_losses=lambda *_a: {"one_step_mse_loss": 0.0},
     )
     context = RunContext(
         paths=RunPaths(tmp_path / "rollout_eval"),

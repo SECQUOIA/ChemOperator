@@ -179,7 +179,7 @@ def make_trainer(
         lambda values: model_from_config(values, context.device, output_channels),
         config,
         loss_terms=(
-            LossTerm("data_loss", relative_l2),
+            LossTerm("normalized_relative_l2_loss", relative_l2),
             LossTerm("normalized_relative_l2", relative_l2, weight=0.0),
         ),
         checkpoint_metric="normalized_relative_l2",

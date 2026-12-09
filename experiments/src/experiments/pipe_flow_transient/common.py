@@ -533,7 +533,7 @@ class RolloutTrainerBase(OperatorTrainer):
             lambda cfg: self.model_builder(cfg, self.n_radial),
             config,
             batch_adapter=rollout_batch,
-            loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: F.mse_loss(prediction, target))],
+            loss_terms=[LossTerm("one_step_mse_loss", lambda prediction, target, batch: F.mse_loss(prediction, target))],
             checkpoint_metric="relative_l2",
             metric_adapter=lambda prediction, target, batch: (
                 self.normalizer.denormalize(prediction, "velocity"),
@@ -606,7 +606,7 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
 # ---------------------------------------------------------------------------
 # PhysicsNeMo data/physics variants shared by the ``*_physics_*`` scripts.
 
-PHYSICS_WEIGHT_KEYS = ("physics_weight", "constraint_weight")
+PHYSICS_WEIGHT_KEYS = ("pde_weight", "boundary_weight")
 
 
 def make_physics_informer(pde_name: str, radial_spacing: float,
@@ -645,7 +645,10 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
     pde_name: str,
     radial_spacing: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return nondimensional PDE-residual and condition losses for whole fields.
+    """Return the nondimensional ``pde_loss`` and ``boundary_loss`` of whole fields.
+
+    ``boundary_loss`` averages the wall no-slip, centreline symmetry and t=0
+    conditions: t=0 is a boundary of the space-time field.
 
     ``TransientHagenPoiseuille`` uses ``x=r/R`` and
     ``tau=nu*t/R**2``. PhysicsInformer computes the radial derivatives from
@@ -713,7 +716,7 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
             "x": radial_coordinate,
         }
     )["momentum"]
-    physics_loss = residual.square().mean()
+    pde_loss = residual.square().mean()
 
     initial_loss = dimensionless_velocity[:, 0, :].square().mean()
     wall_loss = dimensionless_velocity[:, :, -1].square().mean()
@@ -722,17 +725,17 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
         + 4.0 * dimensionless_velocity[:, :, 1]
         - dimensionless_velocity[:, :, 2]
     ) / (2.0 * expected_dx)
-    constraint_loss = (
+    boundary_loss = (
         initial_loss + wall_loss + center_gradient.square().mean()
     ) / 3.0
-    return physics_loss, constraint_loss
+    return pde_loss, boundary_loss
 
 
 def rollout_physics_losses(prediction: torch.Tensor, batch: Mapping[str, Any],
                            normalizer, informer: PhysicsInformer, *, pde_name: str,
                            radial_spacing: float,
                            target: RolloutTarget | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """Backward-time momentum residual and next-profile boundary conditions.
+    """Return the backward-time momentum ``pde_loss`` and the next profile's ``boundary_loss``.
 
     ``target`` turns the model output into the next profile (default: the
     output is the normalized next profile).
@@ -787,11 +790,13 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
                     config: Mapping[str, Any], normalizer, *, losses, informer: PhysicsInformer,
                     pde_name: str, radial_spacing: float, variant: str,
                     checkpoint_metadata: Mapping[str, Any], batch_adapter=None,
-                    metric_adapter=None, checkpoint_metric: str = "relative_l2") -> OperatorTrainer:
+                    metric_adapter=None, checkpoint_metric: str = "relative_l2",
+                    data_term: str = "normalized_mse_loss") -> OperatorTrainer:
     """Build the data/physics trainer shared by the PhysicsNeMo scripts.
 
+    ``data_term`` names the MSE between the model output and its target.
     ``losses(prediction, batch, normalizer, informer, pde_name=, radial_spacing=)``
-    returns the physics and constraint losses. The ``data`` variant zeroes both
+    returns ``pde_loss`` and ``boundary_loss``. The ``data`` variant zeroes both
     weights and skips the residuals while training; validation still reports them.
     ``metric_adapter(prediction, target, batch)`` defaults to denormalizing both
     as velocity states. ``checkpoint_metric="normalized_relative_l2"`` adds that
@@ -807,23 +812,23 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
     def forward(model, inputs, batch, *, compute_physics=True):
         prediction = model(*inputs) if isinstance(inputs, tuple) else model(inputs)
         if compute_physics and (active or not model.training):
-            batch["physics_loss"], batch["constraint_loss"] = losses(
+            batch["pde_loss"], batch["boundary_loss"] = losses(
                 prediction, batch, normalizer, informer,
                 pde_name=pde_name, radial_spacing=radial_spacing,
             )
         else:
             zero = prediction.new_zeros(())
-            batch["physics_loss"], batch["constraint_loss"] = zero, zero
+            batch["pde_loss"], batch["boundary_loss"] = zero, zero
         return prediction
 
     options = {} if batch_adapter is None else {"batch_adapter": batch_adapter}
-    terms = [LossTerm("data_loss", lambda p, t, b: F.mse_loss(p, t))]
+    terms = [LossTerm(data_term, lambda p, t, b: F.mse_loss(p, t))]
     if checkpoint_metric == "normalized_relative_l2":
         terms.append(LossTerm("normalized_relative_l2",
                               lambda p, t, b: relative_l2_loss(p, t, eps=1.0e-8), weight=0.0))
     terms += [
-        LossTerm("physics_loss", lambda p, t, b: b["physics_loss"], float(config["physics_weight"]), physics=True),
-        LossTerm("constraint_loss", lambda p, t, b: b["constraint_loss"], float(config["constraint_weight"]), physics=True),
+        LossTerm("pde_loss", lambda p, t, b: b["pde_loss"], float(config["pde_weight"]), physics=True),
+        LossTerm("boundary_loss", lambda p, t, b: b["boundary_loss"], float(config["boundary_weight"]), physics=True),
     ]
     return OperatorTrainer(
         build_model, config,
@@ -844,7 +849,7 @@ def rollout_physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module
                             variant: str, checkpoint_metadata: Mapping[str, Any]) -> OperatorTrainer:
     """Build a rollout physics trainer for the config's ``target`` (``"state"`` or ``"delta"``).
 
-    The data loss compares the model output with the encoded target (the
+    ``one_step_mse_loss`` compares the model output with the encoded target (the
     normalized next profile, or the normalized one-step change). The physics
     losses and the metrics, including ``relative_l2`` that picks the kept epoch
     and ranks tuning trials, always use the decoded next profile, so state and
@@ -872,15 +877,15 @@ def rollout_physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module
         build_model, config, normalizer, losses=losses, informer=informer,
         pde_name=pde_name, radial_spacing=radial_spacing, variant=variant,
         checkpoint_metadata=checkpoint_metadata, batch_adapter=batch_adapter,
-        metric_adapter=metric_adapter,
+        metric_adapter=metric_adapter, data_term="one_step_mse_loss",
     )
     return trainer
 
 
 def physics_metrics(trainer, data, context):
-    """Report the physics and constraint losses of a field evaluation."""
+    """Report the PDE and boundary losses of a field evaluation."""
     losses = trainer.evaluate_losses(data, context)
-    return {name: losses[name] for name in ("physics_loss", "constraint_loss")}
+    return {name: losses[name] for name in ("pde_loss", "boundary_loss")}
 
 
 def rollout_physics_batch(batch, device, dtype):

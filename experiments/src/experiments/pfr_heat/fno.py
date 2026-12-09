@@ -187,13 +187,13 @@ def physics_losses(prediction, batch, pfr_normalizer, wall_normalizer, cache):
     flux_1 = (3 * solid[:, -1] - 4 * solid[:, -2] + solid[:, -3]) / (2 * dz)
     axial = 0.5 * (flux_0.square().mean() + flux_1.square().mean())
     return {
-        "species": torch.stack([
+        "species_pde": torch.stack([
             residuals[name].square().mean()
             for name in ("flow_a", "flow_b", "flow_c")
         ]).mean(),
-        "gas": residuals["gas_energy"].square().mean(),
-        "solid": wall_residual.square().mean(),
-        "bc": torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean(),
+        "gas_energy_pde": residuals["gas_energy"].square().mean(),
+        "wall_energy_pde": wall_residual.square().mean(),
+        "boundary": torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean(),
     }
 
 
@@ -204,7 +204,9 @@ def supervised_loss(prediction, batch):
     )
 
 
-PHYSICS_WEIGHT_KEYS = ("lambda_f", "lambda_g", "lambda_s", "lambda_bc")
+# Physics terms are "<stem>_loss", weighted by the tuned "<stem>_weight".
+PHYSICS_TERMS = ("species_pde", "gas_energy_pde", "wall_energy_pde", "boundary")
+PHYSICS_WEIGHT_KEYS = ("species_pde_weight", "gas_energy_pde_weight", "wall_energy_pde_weight", "boundary_weight")
 
 
 def search_space(variant="physics"):
@@ -256,23 +258,22 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
             )
         else:
             zero = prediction["pfr"].new_zeros(())
-            batch["physics_losses"] = {
-                name: zero for name in ("species", "gas", "solid", "bc")
-            }
+            batch["physics_losses"] = {name: zero for name in PHYSICS_TERMS}
         return prediction
     def metric(p, t, batch):
         pp, tt = physical_predictions(p, pfr, wall), physical_predictions(t, pfr, wall)
         return tuple(torch.cat([v.flatten(1) for v in values], dim=1) for values in (pp,tt))
     terms = [
-        LossTerm("data_loss", lambda p, t, b: supervised_loss(p, b)),
+        LossTerm("domain_balanced_mse_loss", lambda p, t, b: supervised_loss(p, b)),
         LossTerm(
             "normalized_relative_l2",
             lambda p, t, _b: coupled_normalized_relative_l2(p, t),
             weight=0.0,
         ),
     ]
-    for name, key in (("species", "lambda_f"), ("gas", "lambda_g"), ("solid", "lambda_s"), ("bc", "lambda_bc")):
-        terms.append(LossTerm(name + "_loss", lambda p,t,b,n=name: b["physics_losses"][n], float(config[key]), physics=True))
+    for stem in PHYSICS_TERMS:
+        terms.append(LossTerm(f"{stem}_loss", lambda p,t,b,n=stem: b["physics_losses"][n],
+                              float(config[f"{stem}_weight"]), physics=True))
     return OperatorTrainer(lambda cfg: model_from_config(cfg,pfr,wall,context.device), config,
         batch_adapter=adapt, forward_adapter=forward, loss_terms=terms, metric_adapter=metric,
         checkpoint_metric="normalized_relative_l2",

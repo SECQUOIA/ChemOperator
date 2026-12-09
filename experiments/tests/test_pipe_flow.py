@@ -186,13 +186,13 @@ def test_physics_deeponet_canonical_run(tmp_path):
     statistics = fit_physics_normalization(load_physics_split(tmp_path / "data","train",None))
     data = PhysicsPipeDataset(load_physics_split(tmp_path / "data","train",None), statistics)
     config = dict(width=4,depth=1,latent_width=4,activation="tanh",learning_rate=1e-3,
-                  weight_decay=0.,batch_size=2,epochs=1,physics_weight=1e-4)
+                  weight_decay=0.,batch_size=2,epochs=1,pde_weight=1e-4)
     context = RunContext.create(tmp_path / "runs",problem="pipe_flow",model="physics_deeponet_physics",run_id="smoke",seed=42)
     args = Namespace(data_dir=tmp_path / "data",samples=1,tune_epochs=1,plot_cases=2,max_cases=None)
     trainer = model_script.make_trainer(config,context,statistics)
     result = ExperimentRunner(context,operator_spec(args,PROBLEM,"physics_deeponet_physics")).run(
         trainer,data,data,data,config=config,evaluator=lambda t,d,c: model_script.evaluate_run(t,d,c,statistics,cases=2))
-    assert result.evaluation.metrics["physics_loss"] >= 0
+    assert result.evaluation.metrics["pde_loss"] >= 0
     # Selection and the reported headline are the same per-case normalized quantity.
     assert trainer.checkpoint_metric == "normalized_relative_l2"
     assert result.evaluation.metrics["normalized_relative_l2"] == pytest.approx(

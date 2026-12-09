@@ -593,7 +593,7 @@ class OperatorTrainer:
         self.validation_physics = validation_physics
         self.model_factory = model_factory
         self.config = dict(config)
-        self.loss_terms = tuple(loss_terms or (LossTerm("data_loss", mse_loss_term),))
+        self.loss_terms = tuple(loss_terms or (LossTerm("mse_loss", mse_loss_term),))
         if not self.loss_terms:
             raise ValueError("OperatorTrainer requires at least one loss term.")
         if early_stopping_patience is not None and early_stopping_patience < 1:

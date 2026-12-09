@@ -40,6 +40,7 @@ from experiments.pfr_heat.common import (
 )
 from experiments.pfr_heat.fno import (
     InformerCache,
+    PHYSICS_TERMS,
     PHYSICS_WEIGHT_KEYS,
     physical_predictions,
     physics_losses,
@@ -239,9 +240,7 @@ def make_trainer(
             )
         else:
             zero = prediction["pfr"].new_zeros(())
-            batch["physics_losses"] = {
-                name: zero for name in ("species", "gas", "solid", "bc")
-            }
+            batch["physics_losses"] = {name: zero for name in PHYSICS_TERMS}
         return prediction
 
     def metric(prediction, target, _batch):
@@ -254,7 +253,7 @@ def make_trainer(
 
     terms = [
         LossTerm(
-            "data_loss",
+            "domain_balanced_mse_loss",
             lambda prediction, _target, batch: supervised_loss(prediction, batch),
         ),
         LossTerm(
@@ -265,19 +264,14 @@ def make_trainer(
             weight=0.0,
         ),
     ]
-    for name, key in (
-        ("species", "lambda_f"),
-        ("gas", "lambda_g"),
-        ("solid", "lambda_s"),
-        ("bc", "lambda_bc"),
-    ):
+    for stem in PHYSICS_TERMS:
         terms.append(
             LossTerm(
-                name + "_loss",
-                lambda _prediction, _target, batch, loss_name=name: batch[
+                f"{stem}_loss",
+                lambda _prediction, _target, batch, loss_name=stem: batch[
                     "physics_losses"
                 ][loss_name],
-                float(config[key]),
+                float(config[f"{stem}_weight"]),
                 physics=True,
             )
         )
