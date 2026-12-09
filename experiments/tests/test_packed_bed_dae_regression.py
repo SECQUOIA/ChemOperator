@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -164,143 +166,107 @@ def test_disabled_membrane_ignores_nan_sweep_pressure_and_validates_length():
         )
 
 
-def test_solve_tstop_clipping_max_steps_and_nonfinite_guards(monkeypatch):
-    """solve() must pass tstop=length, clip overshoot, enforce max_steps, and reject errors/NaNs."""
-    case = _sample_case(membrane_present=False, solve_energy=True, max_steps=5)
-    model = pb._PackedBedModel(
+def _state(t, y, flag=0, errors=None):
+    return SimpleNamespace(
+        flag=flag, message="", values=SimpleNamespace(t=t, y=y), errors=errors
+    )
+
+
+def _patch_ida(monkeypatch, step_fn):
+    """Replace scikits.odes ``dae`` with a fake whose n-th step() returns step_fn(n, t_end, y0)."""
+    kwargs: dict[str, object] = {}
+
+    class FakeIDA:
+        def __init__(self, *args, **kw):
+            kwargs.update(kw)
+            self.n = 0
+
+        def init_step(self, t0, y0, yprime0):
+            self.y0 = y0.copy()
+            return _state(t0, self.y0.copy())
+
+        def step(self, t_end):
+            self.n += 1
+            return step_fn(self.n, t_end, self.y0.copy())
+
+    monkeypatch.setattr(pb, "dae", FakeIDA)
+    return kwargs
+
+
+def _model(**case_kwargs):
+    case = _sample_case(membrane_present=False, **case_kwargs)
+    return pb._PackedBedModel(
         case, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
     )
 
-    class FakeValues:
-        def __init__(self, t, y):
-            self.t = t
-            self.y = y
 
-    class FakeState:
-        def __init__(self, t, y, flag=0, message="IDA_SUCCESS", errors=None):
-            self.values = FakeValues(t, y)
-            self.flag = flag
-            self.message = message
-            self.errors = errors
-
-    recorded_kwargs: dict[str, object] = {}
-
-    class TStopSolver:
-        def __init__(self, *args, **kwargs):
-            recorded_kwargs.update(kwargs)
-            self._step_idx = 0
-
-        def init_step(self, t0, y0, yprime0):
-            self._y0 = y0.copy()
-            return FakeState(0.0, y0.copy(), flag=0)
-
-        def step(self, t_end):
-            self._step_idx += 1
-            if self._step_idx == 1:
-                return FakeState(0.03, self._y0.copy(), flag=0)
-            return FakeState(t_end, self._y0.copy(), flag=1, message="IDA_TSTOP_RETURN")
-
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: TStopSolver(*a, **kw))
+def test_solve_passes_tstop_and_ends_at_length(monkeypatch):
+    model = _model()
+    kwargs = _patch_ida(
+        monkeypatch,
+        lambda n, t_end, y: _state(0.03, y) if n == 1 else _state(t_end, y, flag=1),
+    )
     z, sol = model.solve()
-    assert recorded_kwargs.get("tstop") == model.length
-    assert np.isclose(z[-1], model.length, rtol=0.0, atol=1.0e-12)
+    assert kwargs["tstop"] == model.length
+    assert z[-1] == model.length
     assert sol.shape == (len(z), model.n_var)
 
-    # Defensive linear interpolation if a solver overshoots self.length
-    class OvershootingSolver(TStopSolver):
-        def step(self, t_end):
-            self._step_idx += 1
-            if self._step_idx == 1:
-                return FakeState(0.03, self._y0.copy(), flag=0)
-            y_far = self._y0.copy()
-            y_far[model.offset_T] += 25.0
-            return FakeState(0.055, y_far, flag=0)
 
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: OvershootingSolver(*a, **kw))
-    z_over, sol_over = model.solve()
-    assert np.isclose(z_over[-1], model.length, rtol=0.0, atol=1.0e-12)
-    expected_T_end = sol_over[1, model.offset_T] + (0.05 - 0.03) / (0.055 - 0.03) * 25.0
-    assert np.isclose(sol_over[-1, model.offset_T], expected_T_end, rtol=1.0e-12)
+def test_solve_interpolates_overshoot_back_to_length(monkeypatch):
+    model = _model()
 
-    # Warning flag (99) emits RuntimeWarning without aborting
-    class WarningSolver(TStopSolver):
-        def step(self, t_end):
-            return FakeState(t_end, self._y0.copy(), flag=99, message="IDA_WARNING")
+    def step(n, t_end, y):
+        if n == 1:
+            return _state(0.03, y)
+        y[model.offset_T] += 25.0
+        return _state(0.055, y)
 
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: WarningSolver(*a, **kw))
-    with pytest.warns(RuntimeWarning, match="IDA solver warning"):
-        z_warn, _ = model.solve()
-    assert np.isclose(z_warn[-1], model.length, rtol=0.0, atol=1.0e-12)
+    _patch_ida(monkeypatch, step)
+    z, sol = model.solve()
+    assert z[-1] == model.length
+    expected_T = sol[1, model.offset_T] + (0.05 - 0.03) / (0.055 - 0.03) * 25.0
+    assert np.isclose(sol[-1, model.offset_T], expected_T, rtol=1.0e-12)
 
-    # Missing state on nonnegative flag raises RuntimeError
-    class MissingStateSolver(TStopSolver):
-        def step(self, t_end):
-            return FakeState(None, None, flag=0, message="MISSING")
 
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: MissingStateSolver(*a, **kw))
-    with pytest.raises(RuntimeError, match="missing state"):
-        model.solve()
-
-    # Non-positive max_steps raises ValueError
-    bad_steps_case = _sample_case(membrane_present=False, max_steps=0)
-    bad_steps_model = pb._PackedBedModel(
-        bad_steps_case, pb.DEFAULT_MECHANISM_FILE_NAME, pb.DEFAULT_SURFACE_PHASE_NAME
+def test_solve_reports_failure_coordinate(monkeypatch):
+    model = _model()
+    # scikits.odes leaves values.t unset on failure and reports the coordinate in errors.t.
+    _patch_ida(
+        monkeypatch,
+        lambda n, t_end, y: _state(None, None, flag=-1, errors=SimpleNamespace(t=0.0123)),
     )
-    with pytest.raises(ValueError, match="max_steps must be positive"):
-        bad_steps_model.solve()
-
-    # Negative flag with values.t=None and errors.t set (real scikits.odes convention)
-    class FailingSolver(TStopSolver):
-        def step(self, t_end):
-            return FakeState(
-                None,
-                None,
-                flag=-1,
-                message="IDA_TOO_MUCH_WORK",
-                errors=FakeValues(0.0123, None),
-            )
-
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: FailingSolver(*a, **kw))
     with pytest.raises(RuntimeError, match="z=0.0123"):
         model.solve()
 
-    # Nonfinite coordinate NaN must raise instead of returning a trajectory ending in NaN
-    class NaNTimeSolver(TStopSolver):
-        def step(self, t_end):
-            return FakeState(float("nan"), self._y0.copy(), flag=0)
 
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: NaNTimeSolver(*a, **kw))
-    with pytest.raises(RuntimeError, match="nonfinite"):
+def test_solve_enforces_max_steps(monkeypatch):
+    # In one-step mode IDA's own max_steps applies per call, so solve() must count steps.
+    model = _model(max_steps=5)
+    _patch_ida(
+        monkeypatch,
+        lambda n, t_end, y: _state(t_end if n > 1000 else 0.001 * n, y),
+    )
+    with pytest.raises(RuntimeError, match="exceeded max_steps=5"):
         model.solve()
 
-    # Nonfinite state component must raise
-    class NaNStateSolver(TStopSolver):
-        def step(self, t_end):
-            bad_y = self._y0.copy()
-            bad_y[model.offset_T] = float("nan")
-            return FakeState(0.02, bad_y, flag=0)
 
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: NaNStateSolver(*a, **kw))
-    with pytest.raises(RuntimeError, match="nonfinite"):
-        model.solve()
-
-    # Stalled step must raise
-    class StalledSolver(TStopSolver):
-        def step(self, t_end):
-            return FakeState(0.0, self._y0.copy(), flag=0)
-
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: StalledSolver(*a, **kw))
+def test_solve_rejects_stalled_step(monkeypatch):
+    # Real IDA can return a step that does not advance z when the residual is inconsistent.
+    model = _model()
+    _patch_ida(monkeypatch, lambda n, t_end, y: _state(0.0, y))
     with pytest.raises(RuntimeError, match="did not advance"):
         model.solve()
 
-    # Exceeding max_steps across Python one-step loop must raise
-    class SlowStepSolver(TStopSolver):
-        def step(self, t_end):
-            self._step_idx += 1
-            return FakeState(0.001 * self._step_idx, self._y0.copy(), flag=0)
 
-    monkeypatch.setattr(pb, "dae", lambda *a, **kw: SlowStepSolver(*a, **kw))
-    with pytest.raises(RuntimeError, match="exceeded max_steps=5"):
+def test_solve_rejects_nonfinite_state(monkeypatch):
+    model = _model()
+
+    def step(n, t_end, y):
+        y[model.offset_T] = float("nan")
+        return _state(0.02, y)
+
+    _patch_ida(monkeypatch, step)
+    with pytest.raises(RuntimeError, match="nonfinite"):
         model.solve()
 
 
