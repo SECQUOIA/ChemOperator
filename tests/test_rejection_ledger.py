@@ -12,6 +12,7 @@ import pytest
 
 from chem_operator.datasets import (
     CaseParameters,
+    ChemOperatorDataset,
     CaseSimulator,
     SimulationDatasetGenerator,
     SimulationRecord,
@@ -65,7 +66,7 @@ class _FlakySimulator(CaseSimulator):
 
 
 def _stored_ledger(h5: h5py.File) -> list[dict]:
-    return json.loads(h5.attrs["rejections"])
+    return json.loads(h5["rejections"].asstr()[()])
 
 
 def test_rejection_ledger_records_both_stages_and_is_saved_with_grid(tmp_path: Path) -> None:
@@ -96,6 +97,7 @@ def test_rejection_ledger_records_both_stages_and_is_saved_with_grid(tmp_path: P
         assert int(h5.attrs["n_attempted"]) == 20
         assert int(h5.attrs["n_rejected"]) == len(ledger)
         assert _stored_ledger(h5) == ledger
+        assert "rejections" not in h5.attrs
 
     # The ledger is consumed by the save, so it cannot describe a later file.
     assert "train" not in gen.rejections
@@ -154,3 +156,15 @@ def test_hand_built_save_writes_no_ledger(tmp_path: Path) -> None:
         assert int(h5.attrs["n_cases"]) == 1
         assert "n_attempted" not in h5.attrs and "n_rejected" not in h5.attrs
         assert "rejections" not in h5.attrs and "rejections" not in h5
+
+
+def test_loader_ignores_rejections_dataset(tmp_path: Path) -> None:
+    sim = _FlakySimulator(fail_threshold=0.5)
+    gen = SimulationDatasetGenerator(sim, tmp_path, seed=7)
+    records = gen.generate_split("train", n_cases=10, seed=7)
+    gen.save_split("train", records)
+
+    dataset = ChemOperatorDataset(tmp_path / "flaky_sim_train.h5", coordinate_name="z")
+    assert len(dataset.case_names) == len(records)
+    assert "rejections" not in dataset.file_attributes
+    assert dataset.file_attributes["n_attempted"] == 10

@@ -236,8 +236,10 @@ class SimulationDatasetGenerator:
             if ledger is not None:
                 h5.attrs["n_attempted"] = len(records) + len(ledger)
                 h5.attrs["n_rejected"] = len(ledger)
-                h5.attrs["rejections"] = json.dumps(
-                    ledger, default=self._json_default
+                h5.create_dataset(
+                    "rejections",
+                    data=json.dumps(ledger, default=self._json_default),
+                    dtype=h5py.string_dtype(),
                 )
 
             if records:
