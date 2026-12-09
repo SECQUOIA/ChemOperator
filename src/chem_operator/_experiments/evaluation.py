@@ -121,34 +121,17 @@ def evaluate_deeponet(
     reference = normalizer.denormalize_flattened(normalized_reference, "variable")
     first = data[0]
     labels = tuple(str(value) for value in first["labels"])
-    metric_prediction = prediction
-    metric_reference = reference
-    metric_norm_prediction = normalized_prediction
-    metric_norm_reference = normalized_reference
-    if len(labels) == 1:
-        pred_needs_channel = metric_prediction.ndim == 2 and (
-            metric_prediction.shape[-1] != 1 or metric_norm_prediction.ndim == 3
-        )
-        norm_needs_channel = metric_norm_prediction.ndim == 2 and (
-            metric_norm_prediction.shape[-1] != 1 or metric_prediction.ndim == 3
-        )
-        if pred_needs_channel:
-            metric_prediction = metric_prediction.unsqueeze(-1)
-            metric_reference = metric_reference.unsqueeze(-1)
-        if norm_needs_channel:
-            metric_norm_prediction = metric_norm_prediction.unsqueeze(-1)
-            metric_norm_reference = metric_norm_reference.unsqueeze(-1)
-    if metric_prediction.ndim < 2 or metric_prediction.shape[-1] != len(labels):
+    if prediction.ndim < 2 or prediction.shape[-1] != len(labels):
         raise ValueError(
             f"DeepONet output shape {tuple(prediction.shape)} does not match "
             f"labels {labels!r}."
         )
     multi = StreamingMultiFieldMetrics(labels, channel_axis=-1)
     multi.update(
-        metric_prediction,
-        metric_reference,
-        normalized_prediction=metric_norm_prediction,
-        normalized_target=metric_norm_reference,
+        prediction,
+        reference,
+        normalized_prediction=normalized_prediction,
+        normalized_target=normalized_reference,
     )
     computed_metrics = multi.compute()
     count = min(reconstruction_cases, len(data))
