@@ -6,7 +6,11 @@ import numpy as np
 from chem_operator.datasets import CaseParameters
 from chem_operator.utils import get_mechanism_file
 from experiments.cstr.dataset_generator import CSTRSim
-from experiments.packed_bed_1d.dataset_generator import PackedBed1DSim
+from experiments.packed_bed_1d.dataset_generator import (
+    DEFAULT_MECHANISM_FILE_NAME,
+    DEFAULT_SURFACE_PHASE_NAME,
+    PackedBed1DSim,
+)
 
 def _run_cstr_tutorial_reference(case: CaseParameters) -> tuple[float, float, np.ndarray]:
     # Cantera tutorial:
@@ -78,28 +82,24 @@ def test_cstr_matches_continuous_reactor_tutorial_case():
     np.testing.assert_allclose(record.fields["X"][-1], tutorial_X, rtol=1e-8, atol=1e-14)
 
 
-def test_packed_bed_matches_1d_packed_bed_tutorial_final_state():
-    # Cantera tutorial:
-    # https://cantera.org/dev/examples/python/reactors/1D_packed_bed.html
-    expected_z = 0.05023234878932287
-    expected_final_state = np.array(
-        [
-            1.07321086e-03,
-            4.99997967e05,
-            6.85046090e02,
-            8.79748457e-02,
-            4.78742610e-01,
-            4.09667771e-01,
-            2.31456973e-02,
-            3.26029248e-03,
-            9.93143157e-01,
-            2.67793201e-03,
-            8.56449959e-04,
-            3.65351166e-08,
-            6.21317364e-05,
-        ]
-    )
+def test_packed_bed_tutorial_case_satisfies_conservation_laws():
+    """Run the Cantera 1D packed-bed tutorial case and check conservation laws along the bed.
 
+    Cantera tutorial (samples/python/reactors/1D_packed_bed.py):
+    https://cantera.org/dev/examples/python/reactors/1D_packed_bed.html
+
+    This test does not compare against the tutorial's printed final state, because the
+    tutorial has three defects that PackedBed1DSim fixes:
+
+    - The H2 membrane source is subtracted from the H2 species residual without the
+      1 / rhou factor the other sources get, and it is missing from the Y * continuity
+      term. Permeation is several hundred times too weak and the mass fractions stop
+      summing to one.
+    - The wall convection term carries an extra factor 2 * pi * R, which makes wall
+      heating about 32x too weak. The tutorial's outlet is 685 K; the fixed model
+      reaches the 723 K wall temperature.
+    - Use-case specific: IDA runs without tstop, so the tutorial's last point is z = 0.050234, past L = 0.05.
+    """
     tutorial_case = CaseParameters(
         initial_conditions={
             "gas/T": 673.0,
@@ -138,13 +138,67 @@ def test_packed_bed_matches_1d_packed_bed_tutorial_final_state():
     )
     simulator = PackedBed1DSim()
     record = simulator.run_case(tutorial_case)
-    final_state = np.concatenate(
-        [
-            [record.fields["rhou"][-1], record.fields["P"][-1], record.fields["T"][-1]],
-            record.fields["Y"][-1],
-            record.fields["Z"][-1],
-        ]
+    z = record.coordinates["z"]
+    rhou, P, T, Y = (record.fields[key] for key in ("rhou", "P", "T", "Y"))
+
+    gas = ct.Interface(
+        get_mechanism_file(DEFAULT_MECHANISM_FILE_NAME), DEFAULT_SURFACE_PHASE_NAME
+    ).adjacent["gas"]
+    W = gas.molecular_weights
+    h2 = gas.species_index("H2")
+
+    def element_flux(element: str) -> np.ndarray:
+        """Molar flux of one element [kmol / (m^2 s)] at every z."""
+        atoms = np.array([gas.n_atoms(k, element) for k in range(gas.n_species)])
+        return rhou * (Y @ (atoms / W))
+
+    assert z[0] == 0.0
+    assert z[-1] == tutorial_case.geometry["length"]
+    np.testing.assert_allclose(Y.sum(axis=1), 1.0, rtol=0.0, atol=1e-10)
+
+    # Only H2 crosses the membrane, so N and Ar fluxes stay at their inlet values.
+    for element in ("N", "Ar"):
+        flux = element_flux(element)
+        np.testing.assert_allclose(flux, flux[0], rtol=1e-5, atol=0.0)
+
+    # All mass gained or lost is H2: the H flux changes by 2 / W_H2 per kg of rhou.
+    d_H = element_flux("H") - element_flux("H")[0]
+    d_rhou = rhou - rhou[0]
+    np.testing.assert_allclose(
+        d_H, 2.0 / W[h2] * d_rhou, rtol=0.0, atol=1e-4 * np.abs(d_H).max()
     )
 
-    np.testing.assert_allclose(record.coordinates["z"][-1], expected_z, rtol=1e-4)
-    np.testing.assert_allclose(final_state, expected_final_state, rtol=1e-5, atol=1e-5)
+    # H2 enters from the 1e5 Pa sweep near the inlet, then leaves once NH3
+    # decomposition raises its partial pressure above the sweep pressure.
+    assert rhou.max() > rhou[0]
+    assert rhou[-1] < rhou[0]
+
+    # Energy: the change in total enthalpy flux rhou * h equals the wall heat plus
+    # the enthalpy carried by permeating H2 at the local temperature.
+    h = np.empty_like(T)
+    h_H2 = np.empty_like(T)
+    for i in range(len(z)):
+        gas.TPY = T[i], P[i], Y[i]
+        h[i] = gas.enthalpy_mass
+        h_H2[i] = gas.partial_molar_enthalpies[h2] / W[h2]
+    q_wall = (
+        (2.0 / tutorial_case.geometry["radius"])
+        * tutorial_case.controls["heat_transfer_coefficient"]
+        * (tutorial_case.controls["wall_temperature"] - T)
+    )
+    enthalpy_change = rhou * h - rhou[0] * h[0]
+    sources = np.concatenate(
+        [
+            [0.0],
+            np.cumsum(
+                0.5 * (q_wall[1:] + q_wall[:-1]) * np.diff(z)
+                + 0.5 * (h_H2[1:] + h_H2[:-1]) * np.diff(rhou)
+            ),
+        ]
+    )
+    np.testing.assert_allclose(
+        enthalpy_change, sources, rtol=0.0, atol=1e-3 * np.abs(enthalpy_change).max()
+    )
+    np.testing.assert_allclose(
+        T[-1], tutorial_case.controls["wall_temperature"], rtol=0.0, atol=1e-3
+    )
