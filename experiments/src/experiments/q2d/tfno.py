@@ -9,7 +9,8 @@ from neuralop.models import TFNO
 from ray import tune
 import torch
 
-from experiments.q2d.common import INPUT_CHANNELS, OUTPUT_CHANNELS, parse_args, run_model
+from chem_operator.experiments import parse_operator_args
+from experiments.q2d.common import INPUT_CHANNELS, OUTPUT_CHANNELS, PROBLEM, run_model
 
 MODEL_ID = "tfno"
 
@@ -44,7 +45,7 @@ def search_space() -> dict[str, Any]:
 
 
 def main() -> None:
-    args = parse_args(model_name="TFNO", benchmark=False)
+    args = parse_operator_args(PROBLEM, description=__doc__)
     run_model(args, MODEL_ID, model_from_config, search_space())
 
 

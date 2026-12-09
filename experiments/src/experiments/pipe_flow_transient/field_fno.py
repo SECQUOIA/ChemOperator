@@ -1,4 +1,4 @@
-"""Model definition, scientific losses, and canonical experiment entry point."""
+"""Tune and train a NeuralOperator FNO for transient pipe-flow velocity fields."""
 
 from __future__ import annotations
 from typing import Any, Mapping
@@ -7,7 +7,7 @@ from neuralop.models import FNO
 from ray import tune
 import torch
 from chem_operator.experiments import OperatorTrainer, LossTerm
-from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields
+from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
@@ -25,7 +25,6 @@ from experiments.pipe_flow_transient.common import (
     adapter_radial_spacing,
     training_pde_name,
     PROBLEM_ID,
-    parse_args,
 )
 
 def model_from_config(
@@ -56,7 +55,7 @@ def make_trainer(config, context, normalizer):
                              "output_channels": list(FIELD_NAMES)})
 
 def main():
-    args = parse_args()
+    args = parse_operator_args(PROBLEM, description=__doc__)
     normalizer = fit_normalizer(args.data_dir, args.max_cases)
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,

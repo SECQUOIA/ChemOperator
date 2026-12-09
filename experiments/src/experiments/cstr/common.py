@@ -23,7 +23,6 @@ from experiments.paths import problem_paths
 from chem_operator.experiments import (
     OperatorProblem,
     fingerprint_path,
-    parse_operator_args,
     reader_split,
 )
 from chem_operator.models import (
@@ -48,10 +47,6 @@ LOG_TIME_SCALE = 1.0e-2
 MAX_EPOCHS = 40
 NUM_SAMPLES = 15
 PIN_MEMORY = torch.cuda.is_available()
-
-
-def parse_args(*, description: str | None = None) -> argparse.Namespace:
-    return parse_operator_args(PROBLEM, description=description or __doc__)
 
 
 def log_time_grid() -> np.ndarray:

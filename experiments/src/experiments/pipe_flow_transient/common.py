@@ -17,7 +17,7 @@ from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
-from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, parse_operator_args, reader_split, run_operator
+from chem_operator.experiments import OperatorExperiment, OperatorProblem, OperatorTrainer, EvaluationOutcome, LossTerm, StreamingRegressionMetrics, reader_split, run_operator
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
@@ -234,10 +234,6 @@ def training_pde_name(data_dir: Path) -> str:
         return dataset_pde_name(dataset, 1)
     finally:
         dataset.close()
-
-def parse_args(*, parser=None):
-    return parse_operator_args(PROBLEM, parser=parser)
-
 
 def rollout_raw_dataset(
     data_dir: Path, split: str, *, full_trajectory: bool = False, preload: bool = False,
@@ -509,16 +505,15 @@ def rollout_search_space() -> dict[str, Any]:
     }
 
 
-def prepare_rollout_run():
-    """Parse common CLI options and fit training-only preprocessing."""
-    args = parse_args()
+def prepare_rollout_run(args):
+    """Fit training-only preprocessing; return the normalizer and the radial node count."""
     normalizer = fit_rollout_normalizer(args.data_dir, args.max_cases)
     raw = rollout_raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
     try:
         n_radial = int(raw[0]["input_fields"]["velocity"].shape[-1])
     finally:
         raw.close()
-    return args, normalizer, n_radial
+    return normalizer, n_radial
 
 
 def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,

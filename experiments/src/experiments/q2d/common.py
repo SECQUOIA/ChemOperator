@@ -30,7 +30,6 @@ from chem_operator.experiments import (
     RunContext,
     deeponet_training_config,
     evaluate_fields,
-    parse_operator_args,
     reader_split,
     run_operator,
     unwrap_dataset,
@@ -421,13 +420,6 @@ def find_superresolution_pair(
         base_raw.close()
     raise RuntimeError("No matched coarse/fine case exists for superresolution.")
 
-
-def parse_args(*, model_name: str = "FNO", benchmark: bool = True):
-    parser = argparse.ArgumentParser(description=f"Tune and train a Q2D {model_name} with canonical artifacts.")
-    if benchmark:
-        parser.add_argument("--benchmark", action=argparse.BooleanOptionalAction, default=True,
-                            help="Evaluate available mesh-sweep files and save cost and superresolution artifacts.")
-    return parse_operator_args(PROBLEM, parser=parser)
 
 ModelFactory = Callable[[Mapping[str, Any], torch.device], torch.nn.Module]
 

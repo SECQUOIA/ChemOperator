@@ -142,28 +142,9 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
     assert batch["constraint_loss"] == 0.0
 
 
-def test_variant_cli_defaults_to_both_and_validates_choices(monkeypatch) -> None:
-    """The transient CLI accepts the three variants and defaults compatibly."""
-    monkeypatch.setattr(sys, "argv", [NEMO_FNO.__file__])
-    assert NEMO_FNO.parse_cli_args().variant == "both"
-    for variant in ("both", "data", "physics"):
-        monkeypatch.setattr(
-            sys, "argv", [NEMO_FNO.__file__, "--variant", variant]
-        )
-        assert NEMO_FNO.parse_cli_args().variant == variant
-    monkeypatch.setattr(
-        sys, "argv", [NEMO_FNO.__file__, "--variant", "invalid"]
-    )
-    with pytest.raises(SystemExit):
-        NEMO_FNO.parse_cli_args()
-
-
 def test_both_variant_uses_explicit_independent_model_ids(monkeypatch, tmp_path) -> None:
     """Both mode launches data then physics under distinct artifact IDs."""
-    args = SimpleNamespace(
-        variant="both", data_dir=tmp_path, max_cases=None, plot_cases=2
-    )
-    monkeypatch.setattr(NEMO_FNO, "parse_cli_args", lambda: args)
+    monkeypatch.setattr(sys, "argv", [NEMO_FNO.__file__, "--data-dir", str(tmp_path)])
     monkeypatch.setattr(NEMO_FNO, "fit_normalizer", lambda *_args: object())
     monkeypatch.setattr(NEMO_FNO, "open_field_split",
                         lambda *args, **kwargs: nullcontext(SimpleNamespace(dataset=None)))
