@@ -50,7 +50,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "branch_width": tune.choice([64, 128, 256]),
         "depth": tune.choice([2, 3, 4]),
         "activation": tune.choice(["gelu", "tanh"]),
-        "learning_rate": tune.loguniform(1e-4, 3e-3),
+        "learning_rate": tune.loguniform(1e-4, 5e-3),
         "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([2, 4, 8]),
     }
