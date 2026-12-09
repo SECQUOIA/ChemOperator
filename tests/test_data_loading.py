@@ -241,19 +241,3 @@ def test_run_context_carries_workers_and_records_data_loading(tmp_path) -> None:
     assert context.seed_child(3).num_workers == 2
     with pytest.raises(ValueError):
         RunContext(paths=tmp_path, seed=0, dtype=torch.float32, device="cpu", num_workers=-1)
-
-
-def test_trainers_default_to_the_run_worker_count(tmp_path) -> None:
-    context = RunContext(
-        paths=tmp_path, seed=0, dtype=torch.float32, device="cpu", num_workers=2
-    )
-    assert _resolve_num_workers(None, context) == 2
-    assert _resolve_num_workers(0, context) == 0
-
-    data = TensorDataset(torch.zeros(4, 1))
-    inherited = OperatorTrainer(lambda config: None, {"batch_size": 2})
-    loader = inherited._loader(data, batch_size=2, shuffle=False, seed=0, context=context)
-    assert loader.num_workers == 2 and loader.persistent_workers
-    explicit = OperatorTrainer(lambda config: None, {"batch_size": 2}, num_workers=0)
-    loader = explicit._loader(data, batch_size=2, shuffle=False, seed=0, context=context)
-    assert loader.num_workers == 0

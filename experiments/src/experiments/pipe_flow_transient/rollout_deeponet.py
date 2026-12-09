@@ -8,10 +8,12 @@ from typing import Any, Mapping
 import torch
 from ray import tune
 
-from chem_operator._models.deeponet import _network
+from chem_operator.models import make_deepxde_deeponet
 from chem_operator.normalization import normalizer_from_state_dict
+from chem_operator.experiments import parse_operator_args
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
+    PROBLEM,
     RolloutDeepXDEGrid,
     RolloutTrainerBase,
     prepare_rollout_run,
@@ -20,7 +22,7 @@ from experiments.pipe_flow_transient.common import (
     run_rollout_experiment,
 )
 
-MODEL_ID = "deeponet"
+MODEL_ID = "rollout_deeponet"
 
 
 class RolloutDeepXDE(RolloutDeepXDEGrid):
@@ -28,7 +30,7 @@ class RolloutDeepXDE(RolloutDeepXDEGrid):
 
     def __init__(self, config: Mapping[str, Any], n_radial: int):
         branch_width = n_radial + len(BRANCH_CONSTANT_NAMES) + 2
-        super().__init__(_network(branch_width, 1, 1, rollout_architecture(config)), n_radial)
+        super().__init__(make_deepxde_deeponet(branch_width, 1, 1, rollout_architecture(config)), n_radial)
 
 
 class RolloutDeepXDETrainer(RolloutTrainerBase):
@@ -61,7 +63,8 @@ def search_space() -> dict[str, Any]:
 
 
 def main() -> None:
-    args, normalizer, n_radial = prepare_rollout_run()
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    normalizer, n_radial = prepare_rollout_run(args)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: RolloutDeepXDETrainer(config, normalizer, n_radial),

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import ArtifactStore
-from .comparison import read_best_config
+from .comparison import manifest_train_fraction, read_best_config
 from .runner import ExperimentResult, ExperimentRunner, SeedTrainer
 from .tuning import TuningOutcome
 from .workflow import WorkflowStages
@@ -84,7 +84,8 @@ def recent_tuned_run(model_dir: str | Path) -> Path | None:
     """Return the newest completed run in ``model_dir`` that ran a tuning study.
 
     A candidate must be completed, hold ``best_config.json`` and a non-empty
-    ``tuning_trials.csv``, and not be a ``--max-cases`` smoke run. Runs trained
+    ``tuning_trials.csv``, and not be a ``--max-cases`` smoke run or a
+    ``--train-fraction`` run below 1 (a reduced-data ablation). Runs trained
     from a saved configuration have no trials, so they are never chosen and
     configurations do not chain from one seed run to the next. Runs are
     ordered by ``completed_at`` (falling back to ``created_at``), then name.
@@ -104,6 +105,8 @@ def recent_tuned_run(model_dir: str | Path) -> Path | None:
         if manifest["status"] != "completed":
             continue
         if (manifest.get("provenance") or {}).get("max_cases") is not None:
+            continue
+        if manifest_train_fraction(manifest) < 1:
             continue
         if not store.paths.best_config.is_file() or not store.paths.tuning_trials.is_file():
             continue
