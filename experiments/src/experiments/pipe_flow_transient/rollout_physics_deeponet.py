@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from typing import Any, Mapping
 
 import torch
@@ -77,7 +79,9 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     train_cases = split_max_cases(args, "train")
+    prep_started = time.perf_counter()
     normalizer = fit_normalizer(args.data_dir, train_cases)
+    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
     # One sample per case: the PDE name and first profile match the rollout
     # windows without reading every one-step pair.
     raw = raw_dataset(args.data_dir, "train", full_trajectory=True, max_cases=train_cases)
@@ -111,7 +115,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
 
 
 if __name__ == "__main__":

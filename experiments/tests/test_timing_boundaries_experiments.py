@@ -15,7 +15,7 @@ from torch import nn
 from torch.utils.data import Dataset
 
 from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.experiments import RunContext, RunPaths
+from chem_operator.experiments import RunContext, RunPaths, parse_operator_args
 from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.sampling import Constant
 from experiments.cstr.dataset_generator import CSTRSim
@@ -967,7 +967,7 @@ def test_multi_seed_q2d_save_benchmarks_includes_shared_preprocessing_and_tuning
             "off",
         ],
     )
-    args = q2d_common.parse_args()
+    args = parse_operator_args(q2d_common.PROBLEM)
     q2d_common.run_model(
         args,
         "fno",

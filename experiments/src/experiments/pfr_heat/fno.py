@@ -22,6 +22,7 @@ from experiments.pfr_heat.common import (
     WALL_OUTPUTS,
     PHYSICS_CONSTANTS,
     EXPECTED_PDES,
+    EVALUATION_BATCH_SIZE,
     raw_dataset,
     fit_normalizers,
     CoupledPFRHeatDataset,

@@ -517,7 +517,7 @@ def run_model(
                 after_kwargs["preprocessing_seconds"] = normalizer_seconds
         bound_after_run = partial(after_run, **after_kwargs)
 
-    run_operator(args, PROBLEM, OperatorExperiment(
+    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
         model_id=model_id,
         open_split=dataset_factory,
         make_trainer=lambda config, context: make_trainer(
@@ -527,7 +527,7 @@ def run_model(
         evaluate=evaluate_run,
         tune_metric="best_valid_data_loss",
         after_run=bound_after_run,
-    ), prep_timings=prep_timings)
+    ))
 
 
 class Q2DDeepONetAdapter(Dataset):
@@ -746,11 +746,11 @@ def run_deeponet(
             pin_memory=context.device.type == "cuda", checkpoint_metadata=metadata,
         )
 
-    return run_operator(args, PROBLEM, OperatorExperiment(
+    return run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
         model_id=model_id,
         open_split=dataset_factory,
         make_trainer=trainer_factory,
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
         tune_metric="best_valid_loss",
-    ), prep_timings=prep_timings)
+    ))

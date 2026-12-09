@@ -58,14 +58,14 @@ def main():
     prep_started = time.perf_counter()
     normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
     prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
-    run_operator(args, PROBLEM, OperatorExperiment(
+    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
         model_id=MODEL_ID,
         open_split=field_split_factory(args, normalizer),
         make_trainer=lambda config, context: make_trainer(config, context, normalizer),
         search_space=search_space(),
         evaluate=lambda trainer, data, context: evaluate_fields(trainer, data, context,
             labels=FIELD_NAMES, coordinate_names=("t", "r"), cases=args.plot_cases),
-        tune_metric="best_valid_data_loss"), prep_timings=prep_timings)
+        tune_metric="best_valid_data_loss"))
 
 if __name__ == "__main__":
     main()

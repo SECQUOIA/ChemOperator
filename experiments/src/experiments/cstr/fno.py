@@ -243,14 +243,14 @@ def main() -> None:
     def evaluate_run(trainer, data, context):
         return evaluate(trainer, data, context, reconstruction_cases=args.plot_cases)
 
-    run_operator(args, PROBLEM, OperatorExperiment(
+    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
         model_id=MODEL_ID,
         open_split=open_split,
         make_trainer=lambda config, context: make_trainer(config, context, normalizer),
         search_space=search_space(),
         evaluate=evaluate_run,
         tune_metric="best_valid_data_loss",
-    ), prep_timings=prep_timings)
+    ))
 
 
 if __name__ == "__main__":

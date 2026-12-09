@@ -54,14 +54,14 @@ def main() -> None:
             checkpoint_metadata={"normalizer": normalizer.state_dict()},
         )
 
-    run_operator(args, PROBLEM, OperatorExperiment(
+    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
         model_id=MODEL_ID,
         open_split=split_factory(args, normalizer),
         make_trainer=make_trainer,
         search_space=search_space(),
         evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
         tune_metric="best_valid_loss",
-    ), prep_timings=prep_timings)
+    ))
 
 
 if __name__ == "__main__":

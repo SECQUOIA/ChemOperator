@@ -165,11 +165,12 @@ def make_trainer(config, context, pod, pfr, wall, shape, *, variant="physics"):
 def main():
     """Tune, train, and evaluate a canonical POD hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
+    train_cases = split_max_cases(args, "train")
     norm_started = time.perf_counter()
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, train_cases)
     normalizer_seconds = time.perf_counter() - norm_started
     pod_started = time.perf_counter()
-    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, split_max_cases(args, "train"))
+    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, train_cases)
     pod_seconds = time.perf_counter() - pod_started
     prep_timings = {
         "normalizer_seconds": normalizer_seconds,
