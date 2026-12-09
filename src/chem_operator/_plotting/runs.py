@@ -280,8 +280,9 @@ def _run_plot_name(run: RunArtifacts) -> Path:
 
 
 # Validation curves compared across models, most preferred first: every
-# non-rollout model records the normalized one, rollouts only the pooled one.
-COMPARISON_HISTORY_METRICS = ("normalized_relative_l2", "relative_l2")
+# non-rollout model records the normalized one, rollouts the normalized error of
+# their recursive validation rollouts, and every model the pooled one.
+COMPARISON_HISTORY_METRICS = ("normalized_relative_l2", "rollout_normalized_relative_l2", "relative_l2")
 
 
 def _comparison_history_metric(runs: Sequence[RunArtifacts]) -> str:

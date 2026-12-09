@@ -803,7 +803,8 @@ def plot_operator_runs(run_paths, output_dir, *, cases=2, labels=None, xlog=Fals
             (run,),
             output=path,
             panels=(
-                HistoryPanel(("relative_l2", "normalized_relative_l2"), "Relative L2", yscale="auto"),
+                HistoryPanel(("relative_l2", "normalized_relative_l2", "rollout_normalized_relative_l2"),
+                             "Relative L2", yscale="auto"),
                 HistoryPanel(
                     ("objective", "*_loss"), "Model objectives", yscale="auto",
                     symlog_fallback=True,
@@ -874,6 +875,8 @@ TUNING_METRIC_LABELS = {
     "best_valid_relative_l2": r"Best validation relative $L^2$",
     "valid_normalized_relative_l2": r"Validation normalized relative $L^2$",
     "best_valid_normalized_relative_l2": r"Best validation normalized relative $L^2$",
+    "valid_rollout_normalized_relative_l2": r"Validation rollout normalized relative $L^2$",
+    "best_valid_rollout_normalized_relative_l2": r"Best validation rollout normalized relative $L^2$",
 }
 
 
