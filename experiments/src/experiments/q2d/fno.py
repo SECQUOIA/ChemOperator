@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from ray import tune
 import torch
-from chem_operator.experiments import parse_operator_args
+from chem_operator.experiments import parse_operator_args, synchronize_device
 from chem_operator.models import FNOAdapter
 from chem_operator.normalization import ZScoreNormalizer
 from experiments.q2d.common import (
@@ -77,11 +77,6 @@ def evaluation_input(
     return normalized.reshape(-1, 1, 1).expand(-1, *shape).contiguous()
 
 
-def _synchronize(device: torch.device) -> None:
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
-
-
 def complete_fno_evaluation(
     model: FNO,
     physical_input: torch.Tensor,
@@ -115,10 +110,10 @@ def inference_latency(
                 output_shape,
                 device=device,
             )
-        _synchronize(device)
+        synchronize_device(device)
         durations = []
         for _ in range(LATENCY_REPEATS):
-            _synchronize(device)
+            synchronize_device(device)
             tic = time.perf_counter()
             complete_fno_evaluation(
                 model,
@@ -127,7 +122,7 @@ def inference_latency(
                 output_shape,
                 device=device,
             )
-            _synchronize(device)
+            synchronize_device(device)
             durations.append(time.perf_counter() - tic)
     return float(np.median(durations))
 
@@ -170,7 +165,7 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
                         if metadata.get("solver_wall_time") is not None
                         else float("nan")
                     ),
-                    "case_wall_time_s": float(metadata["wall_time"]),
+                    "case_wall_time_s": float(metadata.get("case_wall_time", metadata["wall_time"])),
                     "fno_wall_time_s": inference_latency(
                         model,
                         physical["x"],
@@ -208,7 +203,7 @@ def dataset_generation_costs(data_dir) -> dict[str, Any]:
             solver_times: list[float] = []
             for index in range(len(dataset)):
                 meta = dataset[index]["metadata"]
-                wall_times.append(float(meta["wall_time"]))
+                wall_times.append(float(meta.get("case_wall_time", meta["wall_time"])))
                 raw_solver = meta.get("solver_wall_time")
                 if raw_solver is None:
                     has_all_solver_times = False
@@ -395,7 +390,7 @@ def build_cost_model(
             ),
             "speedup": "T_num(N, resolution) / T_FNO(N, resolution)",
             "data_generation_source": (
-                "sum of per-case end-to-end wall_time metadata across retained "
+                "sum of per-case end-to-end case_wall_time (legacy Q2D wall_time) metadata across retained "
                 "training and validation records (matching numerical_case_seconds)"
             ),
             "solver_only_scope": (
@@ -405,7 +400,7 @@ def build_cost_model(
             ),
             "t_ref_reconciliation": (
                 "data_generation_seconds / data_generation_cases averages retained-case "
-                "end-to-end wall_time across training and validation splits (including "
+                "end-to-end case_wall_time (legacy Q2D wall_time) across training and validation splits (including "
                 "wrapper I/O and CSV parsing, excluding rejected attempts and HDF5 "
                 "serialization outside the per-case timer). Comparing against a separate "
                 "generation wall-clock total or split-specific median/solver-only T_ref "
@@ -420,7 +415,7 @@ def build_cost_model(
                 "pruned or unsuccessful trials"
             ),
             "resolution_aggregation": (
-                "mean per-case end-to-end wall_time (numerical_case_seconds, aliased as "
+                "mean per-case end-to-end case_wall_time (legacy Q2D wall_time) (numerical_case_seconds, aliased as "
                 "numerical_solver_seconds for plotting compatibility) for each exact (n_z, n_r) mesh"
             ),
             "fno_evaluation_includes": [

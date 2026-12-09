@@ -334,9 +334,11 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
                 }
             ),
             metadata={
-                "wall_time": time.perf_counter() - case_tic,
+                "wall_time": solver_toc - solver_tic,
+                "case_wall_time": time.perf_counter() - case_tic,
                 "solver_wall_time": solver_toc - solver_tic,
-                "wall_time_scope": "end_to_end_case",
+                "wall_time_scope": "analytical_evaluation",
+                "case_wall_time_scope": "end_to_end_case",
                 "solver_wall_time_scope": "analytical_evaluation",
                 "equation": "transient Hagen-Poiseuille startup flow",
                 "solver": "analytical Fourier-Bessel series",

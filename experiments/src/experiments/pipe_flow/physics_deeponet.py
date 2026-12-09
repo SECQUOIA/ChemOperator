@@ -25,7 +25,7 @@ from chem_operator.experiments import (
     reader_split,
     run_operator,
     split_max_cases,
-    synchronize_device,
+    ForwardTimer,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
 from experiments.pipe_flow.common import PROBLEM
@@ -236,17 +236,13 @@ def evaluate_run(
     scores = StreamingRegressionMetrics()
     stored = {k: [] for k in ("reference","prediction","coordinates")}
     eval_started = time.perf_counter()
-    inference_seconds = 0.0
+    forward_timer = ForwardTimer(context.device)
     with torch.no_grad():
         for batch in DataLoader(data, batch_size=resolved_batch_size):
             branch = batch["branch"].to(context.device)
             coords = batch["coordinates"].to(context.device)
             radius = batch["radius"].to(context.device)
-            synchronize_device(context.device)
-            fwd_started = time.perf_counter()
-            prediction = model(branch, coords, radius)
-            synchronize_device(context.device)
-            inference_seconds += time.perf_counter() - fwd_started
+            prediction = forward_timer(model, branch, coords, radius)
             prediction = prediction.cpu() * statistics.velocity_std + statistics.velocity_mean
             scores.update(prediction,batch["reference"])
             take = max(0,min(cases-len(stored["reference"]),len(prediction)))
@@ -259,7 +255,7 @@ def evaluate_run(
     return EvaluationOutcome(
         {**scores.compute(), "physics_loss": diagnostics["physics_loss"]},
         {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},
-        inference_seconds,
+        forward_timer.seconds,
         metadata={
             "evaluation_seconds": evaluation_seconds,
             "inference_scope": "model_forward",

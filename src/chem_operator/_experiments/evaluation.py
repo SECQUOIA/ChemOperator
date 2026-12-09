@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import math
 import time
 from collections.abc import Callable, Mapping
@@ -31,58 +30,20 @@ def validate_non_negative_timing(value: Any, name: str) -> float:
     return result
 
 
-def accepts_batch_size_kwarg(fn: Callable[..., Any]) -> bool:
-    """Return True when ``fn`` accepts a ``batch_size`` keyword argument."""
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    param = sig.parameters.get("batch_size")
-    if param is not None and param.kind in (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.KEYWORD_ONLY,
-    ):
-        return True
-    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-
-
-def call_trainer_predict(
-    trainer: Any,
-    data: Any,
-    context: RunContext,
-    *,
-    batch_size: int | None = None,
-) -> Any:
-    """Invoke ``trainer.predict`` forwarding ``batch_size`` only when accepted."""
-    return _call_predict_with_optional_batch_size(
-        trainer.predict, data, context, batch_size=batch_size
-    )
-
-
-def _call_predict_with_optional_batch_size(
-    predict_fn: Callable[..., Any],
-    *args: Any,
-    batch_size: int | None,
-) -> Any:
-    if batch_size is not None:
-        validated = validate_positive_batch_size(batch_size)
-        if accepts_batch_size_kwarg(predict_fn):
-            return predict_fn(*args, batch_size=validated)
-    return predict_fn(*args)
-
-
 def measure_prediction_forward(
     trainer: Any,
-    predict_fn: Callable[..., Any],
     data: Any,
     context: RunContext,
     *,
-    batch_size: int | None = None,
+    batch_size: int | None = DEFAULT_EVALUATION_BATCH_SIZE,
+    predict: Callable[..., Any] | None = None,
 ) -> tuple[Any, float, float, str]:
-    """Run ``predict_fn`` and return ``(prediction, inference_s, wall_s, scope)``.
+    """Return prediction, forward seconds, wall seconds, and timing scope.
 
+    Custom ``predict(trainer, data, context)`` callbacks own their batch sizing.
+    The standard path passes ``batch_size`` directly to the trainer.
     When ``trainer`` populates a valid finite non-negative
-    ``_last_predict_forward_seconds`` during ``predict_fn``, returns that
+    ``_last_predict_forward_seconds`` during prediction, returns that
     forward-only measurement with ``scope="model_forward"``. Otherwise falls
     back to synchronized wall-clock duration with ``scope="predict_wall"`` so
     bundled data-loading or transfer overhead is never mislabeled as pure model
@@ -92,8 +53,9 @@ def measure_prediction_forward(
         trainer._last_predict_forward_seconds = None
     synchronize_device(context.device)
     started = time.perf_counter()
-    predicted = _call_predict_with_optional_batch_size(
-        predict_fn, trainer, data, context, batch_size=batch_size
+    predicted = (
+        trainer.predict(data, context, batch_size=batch_size)
+        if predict is None else predict(trainer, data, context)
     )
     synchronize_device(context.device)
     wall_seconds = time.perf_counter() - started
@@ -145,25 +107,13 @@ def evaluate_deeponet(
         validate_positive_batch_size(batch_size) if batch_size is not None else None
     )
     eval_started = time.perf_counter()
-    forwarded = validated_batch_size is not None and accepts_batch_size_kwarg(trainer.predict)
     normalized_prediction, inference_seconds, predict_seconds, inference_scope = (
-        measure_prediction_forward(
-            trainer,
-            call_trainer_predict,
-            data,
-            context,
-            batch_size=validated_batch_size,
-        )
+        measure_prediction_forward(trainer, data, context, batch_size=validated_batch_size)
     )
-    if forwarded:
-        resolved_batch_size: int | None = validated_batch_size
-    elif validated_batch_size is None:
-        cfg_bs = getattr(getattr(trainer, "config", None), "batch_size", None)
-        resolved_batch_size = (
-            validate_positive_batch_size(cfg_bs) if cfg_bs is not None else None
-        )
-    else:
-        resolved_batch_size = None
+    resolved_batch_size = validated_batch_size
+    if resolved_batch_size is None:
+        configured = getattr(getattr(trainer, "config", None), "batch_size", None)
+        resolved_batch_size = validate_positive_batch_size(configured) if configured is not None else None
     normalized_reference = torch.stack(
         [torch.as_tensor(data[index]["target"]) for index in range(len(data))]
     )

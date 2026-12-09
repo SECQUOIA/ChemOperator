@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
-import inspect
 import math
 import re
 import time
@@ -469,7 +468,7 @@ def run_model(
 
     ``after_run`` receives the trainer and result, plus the prepared data
     directory, normalizer, geometry, and training shape as keyword arguments
-    (and ``preprocessing_seconds`` when accepted by ``after_run``).
+    and ``preprocessing_seconds``.
     """
     norm_started = time.perf_counter()
     normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5", split_max_cases(args, "train"))
@@ -498,23 +497,7 @@ def run_model(
             "geometry": geometry,
             "shape": shape,
         }
-        try:
-            sig = inspect.signature(after_run)
-        except (TypeError, ValueError):
-            sig = None
-        if sig is not None:
-            param = sig.parameters.get("preprocessing_seconds")
-            accepts_prep = (
-                param is not None
-                and param.kind in (
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    inspect.Parameter.KEYWORD_ONLY,
-                )
-            ) or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            )
-            if accepts_prep:
-                after_kwargs["preprocessing_seconds"] = normalizer_seconds
+        after_kwargs["preprocessing_seconds"] = normalizer_seconds
         bound_after_run = partial(after_run, **after_kwargs)
 
     run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
@@ -696,23 +679,18 @@ def evaluate_q2d_deeponet(
     References come from ``data``'s own samples, so a cached split's closed
     reader is never read again.
     """
-    from chem_operator.experiments import accepts_batch_size_kwarg, call_trainer_predict
-
     adapter = unwrap_dataset(data)
-    if accepts_batch_size_kwarg(trainer.predict):
-        def _predict(trained, _, run_context, *, batch_size=None):
-            return adapter.field_output(
-                call_trainer_predict(trained, data, run_context, batch_size=batch_size)
-            )
-    else:
-        def _predict(trained, _, run_context):
-            return adapter.field_output(trained.predict(data, run_context))
+
+    def predict_fields(trained, _, run_context):
+        return adapter.field_output(
+            trained.predict(data, run_context, batch_size=EVALUATION_BATCH_SIZE)
+        )
 
     return evaluate_fields(
         trainer, _DeepONetFields(data, adapter), context,
         labels=adapter.labels, coordinate_names=COORDINATE_NAMES, cases=cases,
         batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
-        predict=_predict,
+        predict=predict_fields,
     )
 
 

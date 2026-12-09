@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics, split_max_cases
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, synchronize_device
+from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, ForwardTimer
 import numpy as np
 from experiments.pfr_heat.common import (
     PROBLEM,
@@ -280,16 +280,12 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
     fields = {name: StreamingRegressionMetrics() for name in PFR_OUTPUTS + WALL_OUTPUTS}
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
     eval_started = time.perf_counter()
-    inference_seconds = 0.0
+    forward_timer = ForwardTimer(context.device)
     with torch.no_grad():
         for batch in DataLoader(data, batch_size=resolved_batch_size):
             pfr_x = batch["pfr_x"].to(context.device)
             wall_conditions = batch["wall_conditions"].to(context.device)
-            synchronize_device(context.device)
-            forward_started = time.perf_counter()
-            prediction = model(pfr_x, wall_conditions)
-            synchronize_device(context.device)
-            inference_seconds += time.perf_counter() - forward_started
+            prediction = forward_timer(model, pfr_x, wall_conditions)
             pp = tuple(v.cpu() for v in physical_predictions(prediction, pfr, wall))
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
@@ -311,7 +307,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
         metrics,
         {**{k: np.asarray(v) for k,v in stored.items()},
          "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)},
-        inference_seconds,
+        forward_timer.seconds,
         metadata={
             "evaluation_seconds": evaluation_seconds,
             "inference_scope": "model_forward",

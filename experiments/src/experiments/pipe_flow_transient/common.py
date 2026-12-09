@@ -30,7 +30,7 @@ from chem_operator.experiments import (
     split_max_cases,
     reader_split,
     run_operator,
-    synchronize_device,
+    ForwardTimer,
 )
 
 FIELD_NAMES = ("velocity",)
@@ -414,147 +414,72 @@ def rollout_split_factory(args, normalizer: ZScoreNormalizer, n_radial: int):
 
 def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
                          data_dir: Path, n_radial: int, *, cases: int = 2,
-                         max_cases: int | None = None,
-                         eval_batch_size: int | None = DEFAULT_EVALUATION_BATCH_SIZE) -> EvaluationOutcome:
+                         max_cases: int | None = None) -> EvaluationOutcome:
     """Score teacher-forced windows and recursive trajectories in physical units.
 
-    ``inference_seconds`` measures pure batched autoregressive rollout forward
-    execution on ``context.device``, separate from HDF5 trajectory loading,
-    teacher-forced evaluation, denormalization, and metric aggregation. Full
-    wall-clock time is stored in ``metadata["evaluation_seconds"]``.
-
-    Trajectories are grouped by step count using lightweight length metadata
-    and rolled out in bounded batches so host memory stays O(batch_size) plus
-    the ``cases`` retained reconstructions.
+    The trainer's ``target`` (see :class:`RolloutTarget`) decides how a model
+    output becomes the next profile; trainers without one predict states.
     """
-    from chem_operator.experiments import validate_positive_batch_size
-
     model = trainer.model.to(context.device).eval()
-    batch_size = (
-        validate_positive_batch_size(trainer.config["batch_size"], "batch_size")
-        if eval_batch_size is None
-        else validate_positive_batch_size(eval_batch_size, "eval_batch_size")
-    )
     target = rollout_target(trainer.config, normalizer)
     one_step = StreamingRegressionMetrics()
     rollout = StreamingRegressionMetrics()
-    reconstructions_by_pos: dict[int, dict[str, Any]] = {}
-    eval_started = time.perf_counter()
-    teacher_forced_inference_seconds = 0.0
-    rollout_forward_seconds = 0.0
-    rollout_loop_seconds = 0.0
+    arrays = {key: [] for key in ("case_ids", "reference", "prediction", "t", "r")}
+    started = time.perf_counter()
+    forward_timer = ForwardTimer(context.device)
+    teacher_forced_timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=batch_size):
-            branch_in = batch["branch"].to(context.device)
-            x_in = batch["x"].to(context.device)
-            synchronize_device(context.device)
-            tf_started = time.perf_counter()
-            predicted = model(branch_in, x_in)
-            synchronize_device(context.device)
-            teacher_forced_inference_seconds += time.perf_counter() - tf_started
-            predicted = target.decode(predicted.detach().cpu(), batch["current"])
+        for batch in DataLoader(data, batch_size=DEFAULT_EVALUATION_BATCH_SIZE):
+            predicted = teacher_forced_timer(
+                model, batch["branch"].to(context.device), batch["x"].to(context.device),
+            )
+            predicted = target.decode(predicted.cpu(), batch["current"])
             reference = normalizer.denormalize(batch["y"], "velocity")
             one_step.update(predicted, reference)
 
         raw = rollout_raw_dataset(data_dir, "test", full_trajectory=True, max_cases=max_cases)
         adapter = RolloutAdapter(raw, normalizer, n_radial)
         try:
-            # Lightweight first pass: inspect only trajectory lengths so full
-            # test trajectories are never retained simultaneously in memory.
-            grouped: dict[int, list[int]] = {}
-            first_steps: int | None = None
-            recon_positions: set[int] = set()
-            for pos in range(len(raw)):
-                sample = raw[pos]
-                r_coord = sample["output_coordinates"]["r"]
-                if r_coord.numel() != n_radial:
+            for case_index in range(len(raw)):
+                sample = raw[case_index]
+                constants = rollout_constants(sample)
+                r = sample["output_coordinates"]["r"]
+                if r.numel() != n_radial:
                     raise ValueError("Test trajectory radial resolution differs from training resolution.")
-                n_steps = int(sample["input_coordinates"]["t"].numel() + sample["output_coordinates"]["t"].numel())
-                grouped.setdefault(n_steps, []).append(pos)
-                if first_steps is None:
-                    first_steps = n_steps
-                if n_steps == first_steps and len(recon_positions) < cases:
-                    recon_positions.add(pos)
-
-            for n_steps, positions in grouped.items():
-                for start in range(0, len(positions), batch_size):
-                    chunk_positions = positions[start:start + batch_size]
-                    chunk_items: list[dict[str, Any]] = []
-                    for pos in chunk_positions:
-                        sample = raw[pos]
-                        constants = rollout_constants(sample)
-                        r_coord = sample["output_coordinates"]["r"]
-                        times = torch.cat((sample["input_coordinates"]["t"], sample["output_coordinates"]["t"]))
-                        reference = torch.cat((sample["input_fields"]["velocity"], sample["output_fields"]["velocity"]))
-                        chunk_items.append({
-                            "pos": pos,
-                            "case_index": sample["metadata"]["case_index"],
-                            "constants": constants,
-                            "r": r_coord,
-                            "x": r_coord / constants[0],
-                            "times": times,
-                            "reference": reference,
-                        })
-                    constants_b = torch.stack([it["constants"] for it in chunk_items]).to(context.device)
-                    x_b = torch.stack([it["x"] for it in chunk_items]).to(context.device)
-                    times_b = torch.stack([it["times"] for it in chunk_items]).to(context.device)
-                    current_b = torch.stack([it["reference"][0] for it in chunk_items]).to(context.device)
-                    profiles_b = [current_b]
-                    synchronize_device(context.device)
-                    loop_started = time.perf_counter()
-                    for step in range(1, n_steps):
-                        branch_b = adapter.branch(
-                            current_b, constants_b, times_b[:, step - 1], times_b[:, step]
-                        )
-                        synchronize_device(context.device)
-                        fwd_started = time.perf_counter()
-                        predicted_b = model(branch_b, x_b)
-                        synchronize_device(context.device)
-                        rollout_forward_seconds += time.perf_counter() - fwd_started
-                        current_b = target.decode(predicted_b, current_b)
-                        profiles_b.append(current_b)
-                    synchronize_device(context.device)
-                    rollout_loop_seconds += time.perf_counter() - loop_started
-                    stacked = torch.stack(profiles_b, dim=1).detach().cpu()
-                    for local_idx, item in enumerate(chunk_items):
-                        prediction = stacked[local_idx]
-                        reference = item["reference"]
-                        rollout.update(prediction[1:], reference[1:])
-                        if item["pos"] in recon_positions:
-                            reconstructions_by_pos[item["pos"]] = {
-                                "case_index": item["case_index"],
-                                "reference": reference.unsqueeze(0).numpy(),
-                                "prediction": prediction.unsqueeze(0).numpy(),
-                                "t": item["times"].numpy(),
-                                "r": item["r"].numpy(),
-                            }
+                x = (r / constants[0]).to(context.device).unsqueeze(0)
+                times = torch.cat((sample["input_coordinates"]["t"], sample["output_coordinates"]["t"]))
+                reference = torch.cat((sample["input_fields"]["velocity"], sample["output_fields"]["velocity"]))
+                current = reference[0]
+                profiles = [current]
+                for step in range(1, len(times)):
+                    branch = adapter.branch(current, constants, times[step - 1], times[step]).to(context.device).unsqueeze(0)
+                    predicted = forward_timer(model, branch, x)
+                    current = target.decode(predicted.squeeze(0).cpu(), current)
+                    profiles.append(current)
+                prediction = torch.stack(profiles)
+                rollout.update(prediction[1:], reference[1:])
+                if len(arrays["case_ids"]) < cases:
+                    arrays["case_ids"].append(sample["metadata"]["case_index"])
+                    arrays["reference"].append(reference.unsqueeze(0).numpy())
+                    arrays["prediction"].append(prediction.unsqueeze(0).numpy())
+                    arrays["t"].append(times.numpy())
+                    arrays["r"].append(r.numpy())
         finally:
             raw.close()
-
-    arrays = {key: [] for key in ("case_ids", "reference", "prediction", "t", "r")}
-    for pos in sorted(reconstructions_by_pos):
-        rec = reconstructions_by_pos[pos]
-        arrays["case_ids"].append(rec["case_index"])
-        arrays["reference"].append(rec["reference"])
-        arrays["prediction"].append(rec["prediction"])
-        arrays["t"].append(rec["t"])
-        arrays["r"].append(rec["r"])
     scores = {f"one_step_{key}": value for key, value in one_step.compute().items()}
     scores.update(rollout.compute())
     diagnostics = trainer.evaluate_losses(data, context)
     scores.update({key: value for key, value in diagnostics.items() if key.endswith("_loss")})
-    evaluation_seconds = time.perf_counter() - eval_started
     return EvaluationOutcome(
         scores,
         {**{key: np.asarray(value) for key, value in arrays.items()},
          "labels": np.asarray(FIELD_NAMES), "coordinate_names": np.asarray(("t", "r"))},
-        rollout_forward_seconds,
+        forward_timer.seconds,
         metadata={
-            "evaluation_seconds": evaluation_seconds,
-            "rollout_loop_seconds": rollout_loop_seconds,
-            "teacher_forced_inference_seconds": teacher_forced_inference_seconds,
+            "evaluation_seconds": time.perf_counter() - started,
+            "teacher_forced_inference_seconds": teacher_forced_timer.seconds,
             "inference_scope": "recursive_rollout_forward",
-            "inference_batch_size": int(batch_size),
+            "inference_batch_size": 1,
         },
     )
 

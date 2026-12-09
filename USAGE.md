@@ -238,11 +238,15 @@ Canonical runs separate wall-clock durations into explicit manifest stages:
   `provenance.preprocessing_timings`). Included in `offline_cost_seconds()` and
   Q2D break-even calculations (`T_data + T_prep + T_tune + T_final_train`).
 - `timings.inference_seconds` (`T_inf`): synchronized pure model forward or
-  batched recursive rollout execution (`evaluation_metadata.inference_scope` is
+  recursive rollout forward execution (`evaluation_metadata.inference_scope` is
   `"model_forward"` or `"recursive_rollout_forward"`, or `"predict_wall"` when
   an external prediction callback omits forward-only instrumentation), using a
   fixed evaluation batch size (`evaluation_metadata.inference_batch_size`) so
-  tuned training batch sizes do not confound latency comparisons.
+  tuned training batch sizes do not confound latency comparisons. Custom
+  prediction callbacks own their batch sizing and record `null` when it is not
+  known to the evaluator. These forward-only measurements are not comparable
+  with legacy runs that included data loading, transfers, or metric computation;
+  manuscript timing tables must use the planned common rerun.
 - `timings.evaluation_seconds`: full held-out evaluation wall time including
   DataLoader I/O, host-device transfers, denormalization, streaming metrics, and
   optional physics-residual diagnostics.
@@ -265,9 +269,13 @@ that confounder going forward.
 
 ### Reference solver timing (`T_ref` vs. `T_data / N_retained`)
 
-All benchmark simulators record both end-to-end case wall time (`wall_time`,
-`wall_time_scope`) and isolated solver/analytical time (`solver_wall_time`,
-`solver_wall_time_scope`). Primary Q2D break-even calculations match end-to-end
+`wall_time` retains its historical meaning: solver/analytical execution for
+CSTR, PFR, packed-bed, PFR-heat, and pipe-flow generators, and end-to-end wrapper
+time for Q2D solver runs. New records add `case_wall_time` / `case_wall_time_scope`
+for end-to-end case duration and `solver_wall_time` / `solver_wall_time_scope`
+for isolated solver/analytical execution. Q2D tutorial-reference records have no
+new solver measurement. Existing datasets are not rewritten. Primary Q2D
+break-even calculations match end-to-end
 `case_wall_time_s` against end-to-end `data_generation_seconds` (`T_data`),
 while emitting parallel `solver_only_*` metrics only when `solver_wall_time` is
 present across all records (never falling back silently to end-to-end times).

@@ -44,11 +44,9 @@ from .data_loading import (
     estimate_cache_nbytes,
     resolve_data_cache,
 )
-from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker, synchronize_device
+from .device import ForwardTimer, hardware_metadata, resolve_device, resolve_dtype, seed_worker, synchronize_device
 from .evaluation import (
     DEFAULT_EVALUATION_BATCH_SIZE,
-    accepts_batch_size_kwarg,
-    call_trainer_predict,
     deeponet_training_config,
     evaluate_deeponet,
     measure_prediction_forward,
@@ -138,9 +136,8 @@ __all__ = [
     "default_batch_size",
     "default_fno_batch_adapter",
     "default_metric_adapter",
+    "ForwardTimer",
     "DEFAULT_EVALUATION_BATCH_SIZE",
-    "accepts_batch_size_kwarg",
-    "call_trainer_predict",
     "deeponet_training_config",
     "dependency_lock_hash",
     "final_metrics",

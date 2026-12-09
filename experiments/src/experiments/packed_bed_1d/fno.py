@@ -207,8 +207,6 @@ def evaluate(
     if trainer.model is None:
         raise RuntimeError("Train or load an FNO before evaluation.")
     from chem_operator.experiments import (
-        accepts_batch_size_kwarg,
-        call_trainer_predict,
         validate_positive_batch_size,
     )
 
@@ -222,12 +220,10 @@ def evaluate(
         "prediction": [],
     }
     eval_started = time.perf_counter()
-    forwarded = accepts_batch_size_kwarg(trainer.predict)
     predicted, inference_seconds, predict_seconds, inference_scope = (
         measure_prediction_forward(
             trainer,
-            call_trainer_predict,
-            data,
+                data,
             context,
             batch_size=resolved_batch_size,
         )
@@ -258,7 +254,7 @@ def evaluate(
             "evaluation_seconds": evaluation_seconds,
             "predict_wall_seconds": predict_seconds,
             "inference_scope": inference_scope,
-            "inference_batch_size": resolved_batch_size if forwarded else None,
+            "inference_batch_size": resolved_batch_size,
         },
     )
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import platform
 import random
+import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -74,6 +76,22 @@ def synchronize_device(device: str | torch.device) -> None:
         torch.cuda.synchronize(resolved)
     elif resolved.type == "mps" and hasattr(torch, "mps") and torch.backends.mps.is_available():
         torch.mps.synchronize()
+
+
+class ForwardTimer:
+    """Accumulate synchronized model-call time, excluding input/output handling."""
+
+    def __init__(self, device: str | torch.device):
+        self.device = device
+        self.seconds = 0.0
+
+    def __call__(self, forward: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        synchronize_device(self.device)
+        started = time.perf_counter()
+        result = forward(*args, **kwargs)
+        synchronize_device(self.device)
+        self.seconds += time.perf_counter() - started
+        return result
 
 
 def hardware_metadata(device: str | torch.device) -> dict[str, Any]:

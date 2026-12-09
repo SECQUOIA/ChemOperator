@@ -129,7 +129,7 @@ def test_evaluate_deeponet_uses_forward_only_timer_and_records_evaluation_second
         def __init__(self) -> None:
             self._last_predict_forward_seconds: float | None = 999.0
 
-        def predict(self, data: Any, context: RunContext) -> torch.Tensor:
+        def predict(self, data: Any, context: RunContext, *, batch_size=None) -> torch.Tensor:
             del context
             time.sleep(0.05)  # Simulate DataLoader I/O overhead outside forward pass
             self._last_predict_forward_seconds = 0.0025
@@ -224,7 +224,7 @@ def test_run_operator_persists_preprocessing_timings_flat_and_multiseed(
                 metadata={"n_params": 10},
             )
 
-        def predict(self, data: Any, context: RunContext) -> torch.Tensor:
+        def predict(self, data: Any, context: RunContext, *, batch_size=None) -> torch.Tensor:
             del context
             return torch.ones(len(data), 2, 4)
 
@@ -443,7 +443,7 @@ def test_uninstrumented_predict_fallback_reports_predict_wall_scope(tmp_path: Pa
     class _BoolTrainer:
         _last_predict_forward_seconds = True
 
-        def predict(self, ds: Any, ctx: RunContext) -> torch.Tensor:
+        def predict(self, ds: Any, ctx: RunContext, *, batch_size=None) -> torch.Tensor:
             del ctx
             time.sleep(0.03)
             self._last_predict_forward_seconds = True
@@ -479,7 +479,7 @@ def test_uninstrumented_predict_fallback_reports_predict_wall_scope(tmp_path: Pa
         batch_size=8,
     )
     assert don_outcome.metadata["inference_scope"] == "predict_wall"
-    assert don_outcome.metadata["inference_batch_size"] is None
+    assert don_outcome.metadata["inference_batch_size"] == 8
     assert don_outcome.inference_seconds >= 0.025
 
 
@@ -572,7 +572,6 @@ def test_predict_errors_propagate_without_retry(
 ) -> None:
     """Both callback and trainer errors propagate on the first call."""
     from chem_operator._experiments.evaluation import (
-        call_trainer_predict,
         measure_prediction_forward,
     )
 
@@ -586,14 +585,14 @@ def test_predict_errors_propagate_without_retry(
 
     def _failing_predict(*args: Any, batch_size: int | None = None):
         nonlocal calls
-        assert batch_size == 4
+        assert batch_size == (4 if via_trainer else None)
         calls += 1
         raise error_type("internal prediction bug")
 
     trainer = SimpleNamespace(predict=_failing_predict)
-    predict = call_trainer_predict if via_trainer else _failing_predict
+    predict = None if via_trainer else _failing_predict
     with pytest.raises(error_type, match="internal prediction bug"):
-        measure_prediction_forward(trainer, predict, None, ctx, batch_size=4)
+        measure_prediction_forward(trainer, None, ctx, batch_size=4, predict=predict)
     assert calls == 1
 
 
@@ -749,48 +748,24 @@ def test_multi_seed_run_operator_records_preprocessing_only_on_parent(
         assert child_manifest["timings"].get("preprocessing_seconds") is None
 
 
-def test_accepts_batch_size_kwarg_rejects_positional_only_parameter(tmp_path: Path) -> None:
-    """Positional-only batch_size parameters are not invoked via keyword argument."""
-    from chem_operator._experiments.evaluation import (
-        accepts_batch_size_kwarg,
-        call_trainer_predict,
-        measure_prediction_forward,
-    )
 
-    def _pos_only_predict(data: Any, context: Any, batch_size: int = 4, /) -> tuple[Any, int]:
-        del data, context
-        return ("pos_only", batch_size)
+def test_forward_timer_synchronizes_and_accumulates_only_model_calls(monkeypatch):
+    from chem_operator._experiments import device
 
-    def _kw_only_predict(data: Any, context: Any, *, batch_size: int = 4) -> tuple[Any, int]:
-        del data, context
-        return ("kw_only", batch_size)
+    clock = [0.0]
+    events = []
+    monkeypatch.setattr(device, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
+    monkeypatch.setattr(device, "synchronize_device", lambda selected: events.append(str(selected)))
+    timer = device.ForwardTimer("cpu")
 
-    def _var_kw_predict(data: Any, context: Any, **kwargs: Any) -> dict[str, Any]:
-        del data, context
-        return dict(kwargs)
+    def model(value):
+        events.append("forward")
+        clock[0] += 2.0
+        return value * 3
 
-    assert accepts_batch_size_kwarg(_pos_only_predict) is False
-    assert accepts_batch_size_kwarg(_kw_only_predict) is True
-    assert accepts_batch_size_kwarg(_var_kw_predict) is True
-
-    ctx = RunContext(
-        paths=RunPaths(tmp_path / "pos_only"),
-        seed=0,
-        dtype=torch.float32,
-        device=torch.device("cpu"),
-    )
-    trainer = SimpleNamespace(predict=_pos_only_predict)
-    assert call_trainer_predict(trainer, "data", ctx, batch_size=8) == ("pos_only", 4)
-
-    def _pos_only_callback(
-        tr: Any, data: Any, context: Any, batch_size: int = 4, /
-    ) -> tuple[Any, int]:
-        del tr, data, context
-        return ("cb_pos_only", batch_size)
-
-    pred, _inf_s, _wall_s, scope = measure_prediction_forward(
-        SimpleNamespace(), _pos_only_callback, "data", ctx, batch_size=8
-    )
-    assert pred == ("cb_pos_only", 4)
-    assert scope == "predict_wall"
-
+    clock[0] += 10.0  # Input preparation is outside the forward boundary.
+    assert timer(model, 4) == 12
+    clock[0] += 20.0  # Output conversion/metrics are outside it too.
+    assert timer(model, 5) == 15
+    assert timer.seconds == 4.0
+    assert events == ["cpu", "forward", "cpu"] * 2

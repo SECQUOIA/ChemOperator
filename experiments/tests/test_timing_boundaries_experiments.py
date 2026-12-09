@@ -149,7 +149,7 @@ def test_pfr_heat_evaluators_use_fixed_eval_batch_size_and_exclude_diagnostics(
     assert hybrid_outcome.inference_seconds < 0.04
 
 
-def test_evaluate_rollout_run_batches_trajectories_and_isolates_rollout_timer(
+def test_evaluate_rollout_run_isolates_rollout_timer(
     tmp_path: Path,
 ) -> None:
     sim = TransientHagenPoiseuillePipeFlowSim(
@@ -235,137 +235,14 @@ def test_evaluate_rollout_run_batches_trajectories_and_isolates_rollout_timer(
         tmp_path,
         n_radial=6,
         cases=2,
-        eval_batch_size=4,
     )
 
-    # First call is teacher-forced (batch=2); next 4 rollout steps are batched across all 4 trajectories!
-    assert 4 in rollout_batch_sizes
+    # The timing-only change retains the current recursive evaluator.
+    assert rollout_batch_sizes == [2] + [1] * 16
     assert outcome.metadata["inference_scope"] == "recursive_rollout_forward"
     assert outcome.metadata["evaluation_seconds"] >= 0.11
     assert outcome.inference_seconds < 0.04
-    assert outcome.metadata["rollout_loop_seconds"] >= outcome.inference_seconds
     assert outcome.metadata["teacher_forced_inference_seconds"] >= 0.0
-
-
-@pytest.mark.parametrize("target_mode", ["state", "delta"])
-def test_evaluate_rollout_run_matches_serial_with_mixed_lengths_and_distinct_params(
-    tmp_path: Path, target_mode: str,
-) -> None:
-    """Batched rollout equals serial rollout across distinct parameters, incomplete batches, and mixed lengths."""
-    sim = TransientHagenPoiseuillePipeFlowSim(series_terms=15)
-    records = []
-    # 5 cases with distinct radii, pressure drops, and mixed step counts (4 and 6)
-    configs = [
-        (1.0e-3, 40.0, 4),
-        (1.2e-3, 60.0, 6),
-        (0.9e-3, 55.0, 4),
-        (1.4e-3, 35.0, 6),
-        (1.1e-3, 70.0, 4),
-    ]
-    for radius, dp, nt in configs:
-        records.append(
-            sim.run_case(
-                sim.make_case(
-                    {
-                        "radius": radius,
-                        "length": 0.2,
-                        "pressure_drop": dp,
-                        "dynamic_viscosity": 1.0e-3,
-                        "density": 1000.0,
-                        "n_time_points": nt,
-                        "n_radial_points": 6,
-                        "max_fourier_number": 0.5,
-                    }
-                )
-            )
-        )
-    gen = SimulationDatasetGenerator(sim, tmp_path, seed=0)
-    gen.save_split("test", records, overwrite=True)
-
-    # Non-identity normalization to catch normalization/denormalization broadcasting bugs
-    normalizer = ZScoreNormalizer(
-        stats={
-            "mean": {
-                "velocity": 0.15,
-                "radius": 1.1e-3,
-                "length": 0.2,
-                "dynamic_viscosity": 1.0e-3,
-                "pressure_drop": 50.0,
-                "density": 1000.0,
-            },
-            "std": {
-                "velocity": 0.25,
-                "radius": 2.0e-4,
-                "length": 0.05,
-                "dynamic_viscosity": 2.0e-4,
-                "pressure_drop": 15.0,
-                "density": 100.0,
-            },
-            "mean_delta": {"velocity": 0.0},
-            "std_delta": {"velocity": 1.0},
-        },
-        variable_field_order=("velocity",),
-        constant_field_order=("radius", "length", "dynamic_viscosity", "pressure_drop", "density"),
-    )
-
-    class _EvolvingRolloutModel(nn.Module):
-        """Non-identity model depending on velocity, case constants, time delta, and x."""
-
-        def forward(self, branch: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-            nr = x.shape[-1]
-            vel = branch[:, :nr]
-            radius_feat = branch[:, nr : nr + 1]
-            dp_feat = branch[:, nr + 3 : nr + 4]
-            dtau = branch[:, -1:]
-            return 0.85 * vel + 0.05 * radius_feat + 0.02 * dp_feat + 0.1 * dtau * (1.0 - x * x)
-
-    class _OneStepData(Dataset):
-        def __len__(self) -> int:
-            return 2
-
-        def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
-            del idx
-            return {
-                "branch": torch.linspace(-0.5, 0.5, 6 + 5 + 2, dtype=torch.float32),
-                "x": torch.linspace(0.0, 1.0, 6, dtype=torch.float32),
-                "y": torch.linspace(0.1, 0.6, 6, dtype=torch.float32),
-                "current": normalizer.denormalize(
-                    torch.linspace(-0.5, 0.5, 13)[:6], "velocity"
-                ),
-            }
-
-    model = _EvolvingRolloutModel()
-    trainer = SimpleNamespace(
-        model=model,
-        config={"batch_size": 4, "target": target_mode},
-        evaluate_losses=lambda *_a: {"data_loss": 0.0},
-    )
-    ctx = RunContext(
-        paths=RunPaths(tmp_path / "equiv_run"),
-        seed=0,
-        dtype=torch.float32,
-        device=torch.device("cpu"),
-    )
-
-    # Compare serial (eval_batch_size=1) vs. batched with incomplete chunks (eval_batch_size=2)
-    serial_out = evaluate_rollout_run(
-        trainer, _OneStepData(), ctx, normalizer, tmp_path, n_radial=6, cases=2, eval_batch_size=1
-    )
-    batched_out = evaluate_rollout_run(
-        trainer, _OneStepData(), ctx, normalizer, tmp_path, n_radial=6, cases=2, eval_batch_size=2
-    )
-    assert batched_out.metrics["relative_l2"] == pytest.approx(serial_out.metrics["relative_l2"], rel=1e-6, abs=1e-7)
-    assert batched_out.metrics["rmse"] == pytest.approx(serial_out.metrics["rmse"], rel=1e-6, abs=1e-7)
-    assert batched_out.metrics["max_absolute_error"] == pytest.approx(
-        serial_out.metrics["max_absolute_error"], rel=1e-6, abs=1e-7
-    )
-    assert np.array_equal(batched_out.reconstructions["case_ids"], serial_out.reconstructions["case_ids"])
-    assert np.allclose(
-        batched_out.reconstructions["prediction"],
-        serial_out.reconstructions["prediction"],
-        rtol=1e-6,
-        atol=1e-6,
-    )
 
 
 def test_pfr_heat_controlled_data_vs_physics_inference_and_preload_invariance(
@@ -504,7 +381,8 @@ def test_q2d_cost_model_includes_preprocessing_seconds(tmp_path: Path) -> None:
             from copy import deepcopy
 
             rec = deepcopy(base_rec)
-            rec.metadata["wall_time"] = wt
+            rec.metadata["wall_time"] = wt + 900.0
+            rec.metadata["case_wall_time"] = wt
             rec.metadata["solver_wall_time"] = swt
             recs.append(rec)
         gen_s.save_split(split, recs, overwrite=True)
@@ -518,6 +396,7 @@ def test_q2d_cost_model_includes_preprocessing_seconds(tmp_path: Path) -> None:
         preprocessing_seconds=10.0,
         data_dir=solver_dir,
     )
+    assert costs_solver["offline_seconds"] == pytest.approx(110.0)
     assert costs_solver["solver_data_generation_seconds"] == pytest.approx(20.0)
     assert costs_solver["solver_only_offline_seconds"] == pytest.approx(100.0)
     assert costs_solver["resolutions"][0]["solver_only_numerical_seconds"] == pytest.approx(15.0)
@@ -529,6 +408,14 @@ def test_q2d_cost_model_includes_preprocessing_seconds(tmp_path: Path) -> None:
 def test_simulators_record_harmonized_solver_and_case_wall_times(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import importlib
+    from itertools import cycle
+
+    for suite in ("pfr", "pipe_flow", "pipe_flow_transient", "pfr_heat", "cstr", "q2d"):
+        module = importlib.import_module(f"experiments.{suite}.dataset_generator")
+        ticks = cycle((0.0, 2.0, 5.0, 10.0))
+        monkeypatch.setattr(module, "time", SimpleNamespace(perf_counter=lambda ticks=ticks: next(ticks)))
+
     # PFR Lagrangian & Chain
     pfr_lag = PFRLagrangianParticleSim()
     rec_lag = pfr_lag.run_case(
@@ -545,8 +432,9 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
             }
         )
     )
-    assert 0.0 <= rec_lag.metadata["solver_wall_time"] <= rec_lag.metadata["wall_time"]
-    assert rec_lag.metadata["wall_time_scope"] == "end_to_end_case"
+    assert rec_lag.metadata["solver_wall_time"] == rec_lag.metadata["wall_time"] == 3.0
+    assert rec_lag.metadata["case_wall_time"] == 10.0
+    assert rec_lag.metadata["case_wall_time_scope"] == "end_to_end_case"
     assert rec_lag.metadata["solver_wall_time_scope"] == "solver_integration"
 
     pfr_chain = PFRChainOfReactorsSim()
@@ -566,8 +454,9 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
             }
         )
     )
-    assert 0.0 <= rec_chain.metadata["solver_wall_time"] <= rec_chain.metadata["wall_time"]
-    assert rec_chain.metadata["wall_time_scope"] == "end_to_end_case"
+    assert rec_chain.metadata["solver_wall_time"] == rec_chain.metadata["wall_time"] == 3.0
+    assert rec_chain.metadata["case_wall_time"] == 10.0
+    assert rec_chain.metadata["case_wall_time_scope"] == "end_to_end_case"
 
     # Pipe flow (steady & transient)
     pipe_sim = HagenPoiseuillePipeFlowSim()
@@ -583,7 +472,8 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
             }
         )
     )
-    assert 0.0 <= rec_pipe.metadata["solver_wall_time"] <= rec_pipe.metadata["wall_time"]
+    assert rec_pipe.metadata["solver_wall_time"] == rec_pipe.metadata["wall_time"] == 3.0
+    assert rec_pipe.metadata["case_wall_time"] == 10.0
     assert rec_pipe.metadata["solver_wall_time_scope"] == "analytical_evaluation"
 
     trans_sim = TransientHagenPoiseuillePipeFlowSim(series_terms=15)
@@ -601,7 +491,8 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
             }
         )
     )
-    assert 0.0 <= rec_trans.metadata["solver_wall_time"] <= rec_trans.metadata["wall_time"]
+    assert rec_trans.metadata["solver_wall_time"] == rec_trans.metadata["wall_time"] == 3.0
+    assert rec_trans.metadata["case_wall_time"] == 10.0
 
     # PFR heat
     pfr_heat_sim = PFRHeatSim()
@@ -624,7 +515,8 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
             }
         )
     )
-    assert 0.0 <= rec_heat.metadata["solver_wall_time"] <= rec_heat.metadata["wall_time"]
+    assert rec_heat.metadata["solver_wall_time"] == rec_heat.metadata["wall_time"] == 3.0
+    assert rec_heat.metadata["case_wall_time"] == 10.0
 
     # CSTR non-isothermal simulator
     cstr_sim = CSTRSim()
@@ -648,8 +540,9 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
             }
         )
     )
-    assert 0.0 <= rec_cstr.metadata["solver_wall_time"] <= rec_cstr.metadata["wall_time"]
-    assert rec_cstr.metadata["wall_time_scope"] == "end_to_end_case"
+    assert rec_cstr.metadata["solver_wall_time"] == rec_cstr.metadata["wall_time"] == 3.0
+    assert rec_cstr.metadata["case_wall_time"] == 10.0
+    assert rec_cstr.metadata["case_wall_time_scope"] == "end_to_end_case"
     assert rec_cstr.metadata["solver_wall_time_scope"] == "solver_integration"
 
     # Q2D non-subprocess tutorial reference fallback emits harmonized scope metadata
@@ -664,7 +557,6 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
 
     def _fake_run(cmd, cwd, **_kwargs):
         del cmd
-        time.sleep(0.02)
         (Path(cwd) / "q2d_grid_case.csv").write_text(
             "axial_index,radial_index,region,z,r,pressure,velocity_axial,gas_temperature,X_CH4\n"
             "0,0,lumen,0.0,0.0,1e6,0.5,1200.0,0.25\n"
@@ -676,15 +568,16 @@ def test_simulators_record_harmonized_solver_and_case_wall_times(
     monkeypatch.setattr(q2d_dg.subprocess, "run", _fake_run)
     q2d_sim = CMRSim(solver_command=["fake-solver"], work_root=tmp_path)
     rec_q2d = q2d_sim.run_case(q2d_sim.make_case({}))
-    assert 0.015 <= rec_q2d.metadata["solver_wall_time"] <= rec_q2d.metadata["wall_time"]
+    assert rec_q2d.metadata["solver_wall_time"] == 3.0
+    assert rec_q2d.metadata["wall_time"] == rec_q2d.metadata["case_wall_time"] == 10.0
     assert rec_q2d.metadata["wall_time_scope"] == "end_to_end_wrapper"
     assert rec_q2d.metadata["solver_wall_time_scope"] == "solver_subprocess"
 
 
-def test_evaluators_reject_bool_and_float_batch_size_and_q2d_legacy_predict_metadata(
+def test_evaluators_reject_bool_and_float_batch_size_and_q2d_predict_metadata(
     tmp_path: Path,
 ) -> None:
-    """Evaluators reject bool/float batch_size before coercion, and legacy Q2D predict logs None."""
+    """Evaluators reject invalid batch sizes and Q2D passes its fixed prediction batch size."""
     from experiments.cstr import fno as cstr_fno
     from experiments.packed_bed_1d import fno as pb_fno
     from experiments.pfr import fno as pfr_fno
@@ -719,7 +612,7 @@ def test_evaluators_reject_bool_and_float_batch_size_and_q2d_legacy_predict_meta
                 dummy_trainer, dataset, ctx, SimpleNamespace(), batch_size=bad_bs  # type: ignore[arg-type]
             )
 
-    # Legacy 2-arg trainer.predict passed to evaluate_q2d_deeponet must record inference_batch_size=None
+    # Custom field callbacks own their batch sizing; Q2D binds its fixed size explicitly.
     class _StubQ2DDeepONetAdapter(Dataset):
         labels = ("T", "P")
 
@@ -742,15 +635,16 @@ def test_evaluators_reject_bool_and_float_batch_size_and_q2d_legacy_predict_meta
         def denormalize_output(self, output: torch.Tensor) -> torch.Tensor:
             return output
 
-    class _LegacyTwoArgTrainer:
+    class _Q2DTrainer:
         config = {"batch_size": 4}
 
-        def predict(self, data: Any, context: RunContext) -> torch.Tensor:
+        def predict(self, data: Any, context: RunContext, *, batch_size=None) -> torch.Tensor:
+            assert batch_size == q2d_common.EVALUATION_BATCH_SIZE
             del context
             return torch.ones(len(data), 4, 2, dtype=torch.float32)
 
     outcome = q2d_common.evaluate_q2d_deeponet(
-        _LegacyTwoArgTrainer(),  # type: ignore[arg-type]
+        _Q2DTrainer(),  # type: ignore[arg-type]
         _StubQ2DDeepONetAdapter(),  # type: ignore[arg-type]
         ctx,
         cases=1,

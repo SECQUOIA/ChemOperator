@@ -437,6 +437,8 @@ class CMRSim(CaseSimulator):
             record.metadata.update(
                 {
                     "wall_time": toc - tic,
+                    "case_wall_time": toc - tic,
+                    "case_wall_time_scope": "end_to_end_wrapper",
                     "solver_wall_time": solver_toc - solver_tic,
                     "wall_time_scope": "end_to_end_wrapper",
                     "solver_wall_time_scope": "solver_subprocess",

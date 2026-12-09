@@ -426,9 +426,11 @@ class PFRHeatSim(CaseSimulator):
                 | physical_parameters
             ),
             metadata={
-                "wall_time": time.perf_counter() - case_tic,
+                "wall_time": solver_toc - solver_tic,
+                "case_wall_time": time.perf_counter() - case_tic,
                 "solver_wall_time": solver_toc - solver_tic,
-                "wall_time_scope": "end_to_end_case",
+                "wall_time_scope": "solver_integration",
+                "case_wall_time_scope": "end_to_end_case",
                 "solver_wall_time_scope": "solver_integration",
                 "equation": "three-species PFR with cylindrical wall conduction",
                 "solver": "scipy.solve_bvp with radial finite differences",

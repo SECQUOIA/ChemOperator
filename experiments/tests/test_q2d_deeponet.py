@@ -132,7 +132,7 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
         predictions = torch.stack([test[i]["target"] for i in range(len(test))])
 
         class SavedPredictions:
-            def predict(self, data, context):
+            def predict(self, data, context, *, batch_size=None):
                 return predictions
 
         # Simulate DeepXDE changing the default device without requiring CUDA.
@@ -157,7 +157,7 @@ def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp
 
     def evaluate(test, predictions, *, layout):
         class SavedPredictions:
-            def predict(self, data, context):
+            def predict(self, data, context, *, batch_size=None):
                 return predictions
 
         if layout == "fields":

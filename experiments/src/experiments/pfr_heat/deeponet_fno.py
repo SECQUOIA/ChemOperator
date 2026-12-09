@@ -25,7 +25,7 @@ from chem_operator.experiments import (
     parse_operator_args,
     run_operator,
     split_max_cases,
-    synchronize_device,
+    ForwardTimer,
 )
 from experiments.pfr_heat.common import (
     EVALUATION_BATCH_SIZE,
@@ -324,7 +324,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
 
     resolved_batch_size = validate_positive_batch_size(batch_size)
     eval_started = time.perf_counter()
-    inference_seconds = 0.0
+    forward_timer = ForwardTimer(context.device)
     with torch.no_grad():
         for batch in DataLoader(
             data, batch_size=resolved_batch_size
@@ -332,11 +332,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
             pfr_branch = batch["pfr_branch"].to(context.device)
             z = batch["z"].to(context.device)
             wall_conditions = batch["wall_conditions"].to(context.device)
-            synchronize_device(context.device)
-            forward_started = time.perf_counter()
-            prediction = model(pfr_branch, z, wall_conditions)
-            synchronize_device(context.device)
-            inference_seconds += time.perf_counter() - forward_started
+            prediction = forward_timer(model, pfr_branch, z, wall_conditions)
             predicted_physical = tuple(
                 value.cpu()
                 for value in physical_predictions(prediction, pfr, wall)
@@ -394,7 +390,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
             "pfr_labels": np.asarray(PFR_OUTPUTS),
             "wall_labels": np.asarray(WALL_OUTPUTS),
         },
-        inference_seconds,
+        forward_timer.seconds,
         metadata={
             "evaluation_seconds": evaluation_seconds,
             "inference_scope": "model_forward",

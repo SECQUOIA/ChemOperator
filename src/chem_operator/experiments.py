@@ -53,9 +53,8 @@ from chem_operator._experiments import (
     default_batch_size,
     default_fno_batch_adapter,
     default_metric_adapter,
+    ForwardTimer,  # noqa: F401 - public re-export
     DEFAULT_EVALUATION_BATCH_SIZE,
-    accepts_batch_size_kwarg,
-    call_trainer_predict,
     deeponet_training_config,
     dependency_lock_hash,
     final_metrics,

@@ -17,10 +17,9 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 
-from .device import synchronize_device
+from .device import ForwardTimer
 from .evaluation import (
     DEFAULT_EVALUATION_BATCH_SIZE,
-    accepts_batch_size_kwarg,
     measure_prediction_forward,
     validate_non_negative_timing,
     validate_positive_batch_size,
@@ -388,6 +387,7 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
     else:
         batch_size = validate_positive_batch_size(batch_size)
     eval_started = time.perf_counter()
+    forward_timer = ForwardTimer(context.device)
     inference_seconds = 0.0
     predict_wall_seconds: float | None = None
     inference_scope = "model_forward"
@@ -398,15 +398,14 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
             model = trainer.model.to(context.device).eval()
             predicted, offset = None, 0
         else:
-            if not accepts_batch_size_kwarg(predict):
-                recorded_batch_size = None
+            recorded_batch_size = None
             raw_predicted, inference_seconds, predict_wall_seconds, inference_scope = (
                 measure_prediction_forward(
                     trainer,
-                    predict,
                     data,
                     context,
                     batch_size=batch_size,
+                    predict=predict,
                 )
             )
             predicted, offset = raw_predicted.detach().cpu(), 0
@@ -416,11 +415,7 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
             target = batch["y"]
             if predicted is None:
                 inputs = batch["x"].to(context.device)
-                synchronize_device(context.device)
-                forward_started = time.perf_counter()
-                output = model(inputs)
-                synchronize_device(context.device)
-                inference_seconds += time.perf_counter() - forward_started
+                output = forward_timer(model, inputs)
                 normalized = output.detach().cpu()
             else:
                 normalized = predicted[offset:offset + len(target)]
@@ -464,6 +459,6 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
         scores,
         {**{key: np.asarray(value) for key, value in arrays.items()},
          "labels": np.asarray(labels), "coordinate_names": np.asarray(coordinate_names)},
-        inference_seconds,
+        forward_timer.seconds if predict is None else inference_seconds,
         metadata=eval_meta,
     )
