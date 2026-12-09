@@ -250,6 +250,7 @@ def test_transient_pipe_rollout_evaluator_emits_canonical_multifield_metrics(
                 "branch": torch.ones(6 + 5 + 2, dtype=torch.float32),
                 "x": torch.linspace(0.0, 1.0, 6, dtype=torch.float32),
                 "y": torch.ones(6, dtype=torch.float32),
+                "current": torch.ones(6, dtype=torch.float32),
             }
 
     trainer = SimpleNamespace(

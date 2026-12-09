@@ -18,8 +18,10 @@ from chem_operator.experiments import (
     OperatorExperiment,
     OperatorTrainer,
     StreamingMultiFieldMetrics,
+    parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
 from chem_operator.normalization import ZScoreNormalizer
 
@@ -29,7 +31,6 @@ from experiments.packed_bed_1d.common import (
     PIN_MEMORY,
     PROBLEM,
     RESAMPLE_POINTS,
-    parse_args,
     prepare_normalizer,
     raw_dataset,
 )
@@ -248,12 +249,12 @@ def evaluate(
 
 
 def main() -> None:
-    args = parse_args(description=__doc__)
+    args = parse_operator_args(PROBLEM, description=__doc__)
     normalizer = prepare_normalizer(args)
 
     def open_split(split, cache):
         return reader_split(
-            lambda: raw_dataset(args.data_dir, split, max_cases=args.max_cases),
+            lambda: raw_dataset(args.data_dir, split, max_cases=split_max_cases(args, split)),
             lambda raw: PackedBedFNOAdapter(resampled(raw), normalizer),
             cache=cache,
         )

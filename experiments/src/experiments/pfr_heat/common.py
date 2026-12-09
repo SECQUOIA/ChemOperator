@@ -13,8 +13,8 @@ from chem_operator.experiments import (
     OperatorProblem,
     StreamingMultiFieldMetrics,
     StreamingRegressionMetrics,
-    parse_operator_args,
     reader_split,
+    split_max_cases,
 )
 from chem_operator.models import relative_l2_loss
 PROBLEM_ID = "pfr_heat"
@@ -28,7 +28,7 @@ PFR_OUTPUTS = ("F_A", "F_B", "F_C", "T_gas")
 WALL_CONDITIONS = ("outer_temperature",)
 WALL_GAS = "wall_T_gas"
 WALL_OUTPUTS = ("T_solid",)
-# Order matters: fno.physics_losses and InformerCache index these by position.
+# Stacked in this order as "physics_constants"; fno.physics_losses reads them by name.
 PHYSICS_CONSTANTS = (
     "inlet_flow_a", "inlet_concentration_a", "inlet_temperature",
     "outer_temperature", "volumetric_heat_transfer", "wall_aspect_ratio_sq",
@@ -273,13 +273,9 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
     """Return the run's ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
     def factory(split, cache):
         return open_split(args.data_dir, split, pfr_normalizer, wall_normalizer, shape,
-                          max_cases=args.max_cases, cache=cache)
+                          max_cases=split_max_cases(args, split), cache=cache)
 
     return factory
-
-
-def parse_args(parser=None):
-    return parse_operator_args(PROBLEM, parser=parser)
 
 
 def coupled_normalized_relative_l2(

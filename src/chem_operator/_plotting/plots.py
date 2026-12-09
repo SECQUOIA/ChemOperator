@@ -54,6 +54,8 @@ class HistoryPanel:
     loss terms. Set ``splits`` to ``None`` to include every recorded split.
     ``metrics_by_model`` selects equivalent quantities stored under different
     metric names; it overrides ``metrics`` for the specified model IDs.
+    ``symlog_fallback`` lets ``auto`` use a symmetric log scale when the panel
+    contains a nonpositive value and at least one nonzero value.
     """
 
     metrics: tuple[str, ...]
@@ -61,6 +63,7 @@ class HistoryPanel:
     splits: tuple[str, ...] | None = None
     yscale: str | None = None
     metrics_by_model: Mapping[str, tuple[str, ...]] | None = None
+    symlog_fallback: bool = False
 
     def __post_init__(self) -> None:
         patterns = (self.metrics, *(self.metrics_by_model or {}).values())
@@ -457,8 +460,8 @@ def plot_experiment_histories(
     By default, overlay the selected ``metric`` and ``split`` across runs.
     Provide ``panels`` to select several metrics/splits and show them in
     separate panels. A panel's ``yscale`` overrides the function-level scale.
-    ``auto`` uses a log scale only when every plotted value in that panel is
-    positive. A multi-seed run draws the mean across its members with a
+    ``auto`` uses a log scale for all-positive panels and falls back to linear
+    by default. A multi-seed run draws the mean across its members with a
     shaded ±1 standard-deviation band (clipped to the members' range).
     """
     if yscale not in {"auto", "linear", "log"}:
@@ -562,15 +565,21 @@ def plot_experiment_histories(
             continue
         any_values = True
         effective_yscale = panel.yscale or yscale
+        scale_options = {}
         if effective_yscale == "auto":
-            effective_yscale = (
-                "log" if all(value > 0 for value in panel_values) else "linear"
-            )
-        if effective_yscale == "log" and any(value <= 0 for value in panel_values):
+            if all(value > 0 for value in panel_values):
+                effective_yscale = "log"
+            elif panel.symlog_fallback and any(panel_values):
+                effective_yscale = "symlog"
+                smallest = min(abs(value) for value in panel_values if value != 0)
+                scale_options["linthresh"] = smallest / 2.0 or smallest
+            else:
+                effective_yscale = "linear"
+        elif effective_yscale == "log" and any(value <= 0 for value in panel_values):
             raise ValueError(
                 f"Cannot use a log y-scale for {panel.title}: values must be positive."
             )
-        axis.set_yscale(effective_yscale)
+        axis.set_yscale(effective_yscale, **scale_options)
         axis.set(xlabel="Epoch", ylabel=panel.title, title=panel.title)
         axis.grid(alpha=0.25)
         axis.legend(fontsize=8)
@@ -796,7 +805,10 @@ def plot_operator_runs(run_paths, output_dir, *, cases=2, labels=None, xlog=Fals
             output=path,
             panels=(
                 HistoryPanel(("relative_l2",), "Relative L2", yscale="auto"),
-                HistoryPanel(("objective", "*_loss"), "Model objectives", yscale="auto"),
+                HistoryPanel(
+                    ("objective", "*_loss"), "Model objectives", yscale="auto",
+                    symlog_fallback=True,
+                ),
             ),
         )
         saved.append(path)

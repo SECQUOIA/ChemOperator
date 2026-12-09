@@ -8,11 +8,15 @@ from chem_operator._models.deeponet import (CheckpointCallback,
                                             CoordinateScaler,
                                             DeepONetTrainingConfig,
                                             DeepONetTrainingHistory,
+                                            _network as make_deepxde_deeponet,
+                                            _PODOnlyDeepONet as DeepXDEPODDeepONet,
                                             deeponet_parameter_counts,
                                             make_deeponet_dataloader,
                                             relative_l2_loss)
 from chem_operator._models.deepxde import DeepONetAdapter, DeepXDEAdapter
 from chem_operator._models.fno import FNOAdapter
+from chem_operator._models.physicsnemo_deeponet import (PhysicsNeMoDeepONet,
+                                                        PhysicsNeMoPODDeepONet)
 from chem_operator._models.pod import (PODTransform, fit_incremental_pod,
                                        fit_incremental_pod_dataset)
 from chem_operator._models.statistics import (fit_fno_zscore_normalizer,
@@ -32,6 +36,7 @@ __all__ = [
     "DeepONetAdapter",
     "DeepONetTrainingConfig",
     "DeepONetTrainingHistory",
+    "DeepXDEPODDeepONet",
     "DeepXDEAdapter",
     "FNOAdapter",
     "FNOChannel",
@@ -40,6 +45,8 @@ __all__ = [
     "ModelDataAdapter",
     "OperatorArrays",
     "PODTransform",
+    "PhysicsNeMoDeepONet",
+    "PhysicsNeMoPODDeepONet",
     "ReferenceSample",
     "deeponet_parameter_counts",
     "fit_incremental_pod",
@@ -47,6 +54,7 @@ __all__ = [
     "fit_fno_zscore_normalizer",
     "fit_zscore_normalizer",
     "make_deeponet_dataloader",
+    "make_deepxde_deeponet",
     "relative_l2_loss",
     "train_deeponet_lazy",
     "tune_deeponet_hyperparameters",

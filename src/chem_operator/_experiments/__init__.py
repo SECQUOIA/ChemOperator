@@ -23,6 +23,7 @@ from .comparison import (
     final_metric_summaries,
     final_metrics,
     load_run,
+    manifest_train_fraction,
     metric_matrix,
     metric_summary_matrix,
     read_best_config,
@@ -74,14 +75,14 @@ from .workflow import (
 )
 
 from .operator_workflow import (
-    parse_operator_args, final_epochs, operator_spec, operator_ray_runtime, run_operator, evaluate_fields,
-    unwrap_dataset, reader_split, CachedSplit,
+    parse_operator_args, split_max_cases, final_epochs, operator_spec, operator_ray_runtime, run_operator,
+    evaluate_fields, unwrap_dataset, reader_split, CachedSplit,
 )
 from .problem import OperatorExperiment, OperatorProblem
 
 __all__ = [
     "OperatorExperiment", "OperatorProblem",
-    "parse_operator_args", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
+    "parse_operator_args", "split_max_cases", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
     "unwrap_dataset",
     "reader_split",
     "CachedSplit",
@@ -140,6 +141,7 @@ __all__ = [
     "git_provenance",
     "hardware_metadata",
     "load_run",
+    "manifest_train_fraction",
     "metric_matrix",
     "mse_loss_term",
     "read_best_config",

@@ -1,4 +1,4 @@
-"""Model definition, scientific losses, and canonical experiment entry point."""
+"""Tune and train a NeuralOperator FNO for transient pipe-flow velocity fields."""
 
 from __future__ import annotations
 from typing import Any, Mapping
@@ -6,26 +6,15 @@ from neuralop.losses import LpLoss
 from neuralop.models import FNO
 from ray import tune
 import torch
-from chem_operator.experiments import OperatorTrainer, LossTerm
-from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields
+from chem_operator.experiments import OperatorTrainer, LossTerm, split_max_cases
+from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
-    MODEL_CONSTANT_NAMES,
-    PHYSICS_CONSTANT_NAMES,
-    INPUT_CHANNELS,
-    OUTPUT_CHANNELS,
-    PDE_REGISTRY,
     CONSTANT_NAMES,
-    PhysicsFNOAdapter,
     raw_dataset,
-    dataset_pde_name,
     field_split_factory,
     fit_normalizer,
-    adapter_radial_spacing,
-    training_pde_name,
-    PROBLEM_ID,
-    parse_args,
 )
 
 def model_from_config(
@@ -42,10 +31,18 @@ def model_from_config(
         n_layers=int(config["n_layers"]),
         positional_embedding="grid",
     ).to(device)
-def search_space():
-    return {'modes': tune.choice([8, 12]), 'hidden_channels': tune.choice([8, 16]), 'n_layers': 3, 'learning_rate': tune.loguniform(0.0001, 0.003), 'weight_decay': tune.loguniform(1e-08, 0.0001), 'batch_size': tune.choice([2, 4, 8, 16, 32])}
 
-MODEL_ID = "transient_fno"
+def search_space():
+    return {
+        "modes": tune.choice([8, 12]), 
+        "hidden_channels": tune.choice([8, 16]), 
+        "n_layers": 3, 
+        "learning_rate": tune.loguniform(0.0001, 0.003), 
+        "weight_decay": tune.loguniform(1e-08, 0.0001), 
+        "batch_size": tune.choice([2, 4, 8, 16, 32]),
+    }
+
+MODEL_ID = "field_fno"
 
 def make_trainer(config, context, normalizer):
     loss = LpLoss(d=2, p=2, reduction="mean")
@@ -60,8 +57,8 @@ def make_trainer(config, context, normalizer):
                              "output_channels": list(FIELD_NAMES)})
 
 def main():
-    args = parse_args()
-    normalizer = fit_normalizer(args.data_dir, args.max_cases)
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=field_split_factory(args, normalizer),

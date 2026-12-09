@@ -211,39 +211,6 @@ def test_run_seeds_rejects_resume_with_different_config(
     assert load_run(root.paths.run_dir).seeds == (1, 2)
 
 
-def test_run_operator_passes_tune_seed_to_optuna(tmp_path: Path, monkeypatch) -> None:
-    from chem_operator._experiments import operator_workflow
-
-    class Captured(Exception):
-        pass
-
-    def fake_tuner(*args, config, **kwargs):
-        raise Captured(config)
-
-    class Raw:
-        def close(self) -> None:
-            pass
-
-    synthetic = OperatorProblem(
-        problem_id="synthetic", fields=("temperature",), units={"temperature": "K"},
-        coordinates=("x", "y"), protocol="test-v1", tune_epochs=1, samples=1,
-        project_root=tmp_path, data_dir=tmp_path, runs_root=tmp_path / "runs", ray_dir=tmp_path / "ray",
-        fingerprint=lambda data_dir, split: split,
-    )
-    monkeypatch.setattr(operator_workflow, "Tuner", fake_tuner)
-    monkeypatch.setattr("sys.argv", ["fno.py", "--no-train", "--tune-seed", "19", "--device", "cpu",
-                                     "--runs-root", str(tmp_path / "runs"), "--run-id", "r"])
-    args = operator_workflow.parse_operator_args(synthetic)
-    with pytest.raises(Captured) as captured:
-        operator_workflow.run_operator(args, synthetic, OperatorExperiment(
-            model_id="fno",
-            open_split=lambda split, cache: operator_workflow.reader_split(Raw, lambda raw: TinyFields(), cache=cache),
-            make_trainer=lambda config, context: None, search_space={}, evaluate=evaluate,
-            tune_metric="best_valid_relative_l2",
-        ), seed=42)
-    assert captured.value.args[0].optuna_seed == 19
-
-
 def test_run_seeds_marks_child_and_parent_failed(tmp_path: Path) -> None:
     root = RunContext.create(tmp_path, problem="synthetic", model="fno", run_id="multi", seed=1, device="cpu")
     runner = ExperimentRunner(root, spec(tmp_path))
@@ -538,10 +505,13 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     from chem_operator.experiments import recent_tuned_run
 
     def finished(run_id: str, *, width: int, stamp: str, trials: bool = True,
-                 max_cases: int | None = None) -> Path:
+                 max_cases: int | None = None, train_fraction: float | None = None) -> Path:
+        provenance = {"max_cases": max_cases}
+        if train_fraction is not None:
+            provenance.update(train_fraction=train_fraction, train_cases=3)
         run_context = RunContext.create(
             tmp_path, problem="synthetic", model="fno", run_id=run_id, seed=1, device="cpu",
-            provenance={"max_cases": max_cases},
+            provenance=provenance,
         )
         run_runner = ExperimentRunner(run_context, spec(tmp_path))
         train_final(run_runner, WorkflowStages(tune=False), config={"width": width, "seed": 1},
@@ -558,10 +528,11 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="no completed tuned run"):
         resolve_train_config("recent", target_runner)
 
-    older = finished("older", width=4, stamp="2025-01-01T00:00:00+00:00")
+    finished("older", width=4, stamp="2025-01-01T00:00:00+00:00")
     newest = finished("newest", width=8, stamp="2025-02-01T00:00:00+00:00")
     finished("untuned", width=16, stamp="2025-03-01T00:00:00+00:00", trials=False)
     finished("smoke", width=32, stamp="2025-04-01T00:00:00+00:00", max_cases=4)
+    finished("ablation", width=64, stamp="2025-05-01T00:00:00+00:00", train_fraction=0.25)
     failed = RunContext.create(tmp_path, problem="synthetic", model="fno", run_id="zz-failed", seed=1, device="cpu")
     ExperimentRunner(failed, spec(tmp_path)).start()
     ArtifactStore(failed).mark_failed(RuntimeError("x"))
@@ -570,11 +541,13 @@ def test_train_config_recent_picks_newest_tuned_run(tmp_path: Path) -> None:
     assert recent_tuned_run(model_dir) == newest
     config, source = resolve_train_config("recent", target_runner)
     assert config["width"] == 8 and source == str(newest)
-    assert older != newest
 
     train_final(target_runner, WorkflowStages(tune=False, train_config="recent", seeds=(1, 2)),
                 config=config, tuning=None, train_one=train_one, train_config_source=source)
     assert recent_tuned_run(model_dir) == newest  # the seed run has no trials
+
+    full = finished("full-fraction", width=128, stamp="2025-06-01T00:00:00+00:00", train_fraction=1.0)
+    assert recent_tuned_run(model_dir) == full
 
 
 def test_runs_trained_from_another_run_inherit_its_tuning_time(tmp_path: Path) -> None:

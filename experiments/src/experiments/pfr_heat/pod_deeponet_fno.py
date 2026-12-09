@@ -13,7 +13,7 @@ from ray import tune
 from torch import nn
 from torch.utils.data import Dataset
 
-from chem_operator.experiments import OperatorExperiment, run_operator
+from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, split_max_cases
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from experiments.pfr_heat import deeponet_fno
 from experiments.pfr_heat.common import (
@@ -28,7 +28,6 @@ from experiments.pfr_heat.deeponet_fno import (
     check_inputs,
     couple_wall,
     evaluate_run,
-    parse_cli_args,
     wall_fno,
 )
 
@@ -164,25 +163,28 @@ def make_trainer(config, context, pod, pfr, wall, shape, *, variant="physics"):
 
 def main():
     """Tune, train, and evaluate a canonical POD hybrid experiment run."""
-    args = parse_cli_args()
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
-    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, args.max_cases)
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
+    train_cases = split_max_cases(args, "train")
+    pfr, wall, shape = fit_training_normalizers(args.data_dir, train_cases)
+    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, train_cases)
     dataset_factory = split_factory(args, pfr, wall, shape)
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        model_id = MODEL_IDS[variant]
-        run_operator(args, PROBLEM, OperatorExperiment(
-            model_id=model_id,
+
+    def experiment(variant):
+        return OperatorExperiment(
+            model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
-            make_trainer=lambda config, context, selected=variant: make_trainer(
-                config, context, pod, pfr, wall, shape, variant=selected
+            make_trainer=lambda config, context: make_trainer(
+                config, context, pod, pfr, wall, shape, variant=variant
             ),
             search_space=search_space(variant, pod),
             evaluate=lambda trainer, data, context: evaluate_run(
                 trainer, data, context, pfr, wall, args.plot_cases
             ),
             tune_metric="best_valid_normalized_relative_l2",
-        ))
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant))
 
 
 if __name__ == "__main__":

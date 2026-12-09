@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Mapping
 import time
 from typing import Any
@@ -24,6 +23,7 @@ from chem_operator.experiments import (
     parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
 from experiments.pipe_flow.common import PROBLEM
@@ -239,35 +239,33 @@ def evaluate_run(trainer,data,context,statistics,cases=3):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--variant", choices=("data", "physics", "both"), default="both")
-    args = parse_operator_args(
-        PROBLEM, parser=parser
-    )
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
     verify_exact_residual()
-    statistics = fit_physics_normalization(load_physics_split(args.data_dir, "train", args.max_cases))
+    statistics = fit_physics_normalization(
+        load_physics_split(args.data_dir, "train", split_max_cases(args, "train")))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
-            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda: raw_split(args.data_dir, split, max_cases=split_max_cases(args, split), preload=cache),
             lambda reader: PhysicsPipeDataset(PipeCases(reader), statistics),
             cache=cache,
         )
 
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        model_id = MODEL_IDS[variant]
-        run_operator(args, PROBLEM, OperatorExperiment(
-            model_id=model_id,
+    def experiment(variant: str) -> OperatorExperiment:
+        return OperatorExperiment(
+            model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
-            make_trainer=lambda config, run_context, selected=variant: make_trainer(
-                dict(config, physics_weight=0.0) if selected == "data" else config, run_context, statistics
+            make_trainer=lambda config, run_context: make_trainer(
+                dict(config, physics_weight=0.0) if variant == "data" else config, run_context, statistics
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
             tune_metric="best_valid_relative_l2",
-        ))
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant))
 
 
 if __name__ == "__main__":

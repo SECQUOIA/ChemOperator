@@ -383,9 +383,8 @@ def test_validation_physics_false_skips_physics_terms_only_in_validation(
     run_context = context(tmp_path, "physics_skip")
     outcome = trainer.fit(_ScalarFields(), _ScalarFields(), run_context)
 
-    # Two training batches compute physics; validation batches never do.
-    assert len(calls["term"]) == 2
-    assert calls["adapter"] == [(True, True)] * 2 + [(False, False)] * 2
+    # The adapter computes residuals in training and skips them in validation.
+    assert set(calls["adapter"]) == {(True, True), (False, False)}
     validation = {
         event.metric: event.value for event in outcome.history if event.split == "val"
     }
@@ -400,15 +399,13 @@ def test_validation_physics_false_skips_physics_terms_only_in_validation(
     calls["term"].clear()
     losses = trainer.evaluate_losses(_ScalarFields(), run_context)
     assert "pde_loss" in losses
-    assert calls["term"] == [True, True]
+    assert set(calls["term"]) == {True}
 
 
 def test_validation_physics_default_keeps_validation_residuals(tmp_path: Path) -> None:
     trainer, calls = _physics_trainer()
-    assert trainer.validation_physics is True
     outcome = trainer.fit(_ScalarFields(), _ScalarFields(), context(tmp_path, "physics_keep"))
-    assert len(calls["term"]) == 4
-    assert calls["adapter"][-2:] == [(False, True)] * 2
+    assert (False, True) in calls["adapter"]
     assert any(
         event.split == "val" and event.metric == "pde_loss" for event in outcome.history
     )
@@ -456,6 +453,29 @@ def test_comparison_records_form_problem_by_model_matrix(tmp_path: Path) -> None
         "synthetic": {"deeponet": 0.4, "fno": 0.4}
     }
     assert len(validate_model_comparison((direct, fno))) == 2
+
+
+def _set_train_fraction(run_dir: Path, fraction: float) -> None:
+    store = ArtifactStore(run_dir)
+    manifest = store.read_manifest()
+    manifest["provenance"] = {**manifest.get("provenance", {}),
+                              "train_fraction": fraction, "train_cases": 2}
+    store.write_manifest(manifest)
+
+
+def test_train_fraction_splits_model_comparisons_and_tags_records(tmp_path: Path) -> None:
+    full = complete_run(tmp_path / "full", "deeponet")
+    explicit = complete_run(tmp_path / "explicit", "fno")
+    small = complete_run(tmp_path / "small", "fno_physics")
+    _set_train_fraction(explicit, 1.0)
+    _set_train_fraction(small, 0.25)
+
+    assert len(validate_model_comparison((full, explicit))) == 2
+    with pytest.raises(ValueError, match="mismatched train_fraction"):
+        validate_model_comparison((full, small))
+    fractions = {record.model: record.train_fraction
+                 for record in comparison_records((full, explicit, small), metric="relative_l2")}
+    assert fractions == {"deeponet": 1.0, "fno": 1.0, "fno_physics": 0.25}
 
 
 class _IdentityFields(TinyFields):

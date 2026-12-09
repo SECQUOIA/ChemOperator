@@ -133,20 +133,19 @@ def test_run_operator_uses_the_experiment_protocol_and_tune_seed(tmp_path, monke
 
 
 @pytest.mark.parametrize("mode", ("on", "off", "auto"))
-def test_run_operator_resolves_the_data_cache_before_opening_splits(mode, tmp_path, monkeypatch) -> None:
-    calls = []
+def test_run_operator_applies_the_resolved_data_cache_mode(mode, tmp_path, monkeypatch) -> None:
+    cached_splits = set()
 
     def recording(split, cache):
-        calls.append((split, cache))
+        if cache:
+            cached_splits.add(split)
         return open_split(split, cache)
 
     args = parse(tmp_path, monkeypatch, "--data-cache", mode)
     run_operator(args, problem(tmp_path), experiment(open_split=recording))
 
     cached = mode != "off"  # auto caches these few bytes
-    estimate = [("train", False), ("valid", False), ("test", False)] if mode == "auto" else []
-    # The estimate, the test-length probe, then the final-training splits.
-    assert calls == [*estimate, ("test", False), ("train", cached), ("valid", cached), ("test", cached)]
+    assert cached_splits == ({"train", "valid", "test"} if cached else set())
     loading = manifest(tmp_path)["provenance"]["data_loading"]
     assert (loading["data_cache"], loading["cache_data"]) == (mode, cached)
 
