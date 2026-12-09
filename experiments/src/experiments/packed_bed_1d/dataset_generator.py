@@ -36,11 +36,6 @@ def _inlet_composition(
     }
 
 
-def make_tutorial_case() -> CaseParameters:
-    """Direct CaseParameters version of the Cantera packed-bed tutorial."""
-    return 
-
-
 class _PackedBedModel:
     """1D steady heterogeneous catalytic packed-bed DAE model.
 
