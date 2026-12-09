@@ -206,16 +206,31 @@ def test_q2d_legacy_and_long_csv_units_species_and_hdf5(tmp_path: Path) -> None:
             "gas_temperature": "K",
             "X": "-",
             "theta": "-",
-            "wdot": "kmol/m^3/s",
-            "sdot": "kmol/m^2/s",
-            "sdot_gas": "kmol/m^2/s",
-            "axial_flux": "kg/m^2/s",
-            "radial_flux": "kg/m^2/s",
+            "wdot": "kmol/(m^3 s)",
+            "sdot": "kmol/(m^2 s)",
+            "sdot_gas": "kmol/(m^2 s)",
+            "axial_flux": "kg/(m^2 s)",
+            "radial_flux": "kg/(m^2 s)",
             "custom_metric": "unknown",
         },
     )
     assert grid_rec.metadata["field_species"]["X"] == ["CH4", "H2"]
     assert grid_rec.metadata["field_species"]["wdot"] == ["CH4"]
+
+    # 3. The solver's manifest spellings are stored in the common spelling;
+    #    the raw manifest copy keeps the solver's own strings.
+    solver_units = {
+        "pressure": "Pa",
+        "wdot": "kmol/m^3/s",
+        "sdot": "kmol/m^2/s",
+        "axial_flux": "kg/m^2/s",
+        "radial_flux": "kg/m^2/s",
+    }
+    manifest_path = tmp_path / "grid_manifest.json"
+    manifest_path.write_text(json.dumps({"units": solver_units}), encoding="utf-8")
+    manifest_rec = parse_q2d_grid_csv(csv_path, manifest_path=manifest_path)
+    assert manifest_rec.metadata["units"] == grid_rec.metadata["units"]
+    assert manifest_rec.metadata["manifest"]["units"] == solver_units
 
 
 def test_packed_bed_metadata_units_exact_species_and_hdf5(tmp_path: Path, monkeypatch) -> None:

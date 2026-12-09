@@ -52,7 +52,7 @@ UNITS = {
     "P": "Pa",
     "X": "-",
     "Z": "-",
-    "rhou": "kg/(m2 s)",
+    "rhou": "kg/(m^2 s)",
     "velocity": "m/s",
 }
 
