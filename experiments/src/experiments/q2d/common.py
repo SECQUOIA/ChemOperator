@@ -722,5 +722,5 @@ def run_deeponet(
         make_trainer=trainer_factory,
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
-        tune_metric="best_valid_loss",
+        tune_metric="best_valid_normalized_relative_l2",
     ))

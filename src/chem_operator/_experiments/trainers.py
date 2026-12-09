@@ -113,12 +113,28 @@ class DeepONetTrainer:
 
     The kept checkpoint is the epoch with the lowest validation loss
     (``config.loss``), so :attr:`checkpoint_metric` is always ``"loss"``.
+
+    ``valid_relative_l2`` is the mean per-case relative L2 on the normalized
+    targets: the quantity :func:`evaluate_deeponet` reports as
+    ``normalized_relative_l2`` (its norm clamp is the dtype epsilon instead of
+    1e-8, which matters only for near-zero targets). It is also reported as
+    ``valid_normalized_relative_l2``, with ``best_valid_normalized_relative_l2``
+    its value at the kept epoch, so DeepONets tune under the same name as the
+    other operators.
     """
 
     CHECKPOINT_VERSION = 1
-    # Every epoch's report to the tuner holds these; best_valid_loss is the running minimum.
+    # Every epoch's report to the tuner holds these; best_valid_loss is the running
+    # minimum, and best_valid_normalized_relative_l2 is the value at the kept epoch.
     REPORTED_METRICS = frozenset(
-        {"train_loss", "valid_loss", "valid_relative_l2", "best_valid_loss"}
+        {
+            "train_loss",
+            "valid_loss",
+            "valid_relative_l2",
+            "best_valid_loss",
+            "valid_normalized_relative_l2",
+            "best_valid_normalized_relative_l2",
+        }
     )
 
     def __init__(
@@ -187,8 +203,17 @@ class DeepONetTrainer:
         }
 
         history = History()
+        best_normalized = float("inf")
 
         def record(metrics: Mapping[str, float | int]) -> None:
+            nonlocal best_normalized
+            if metrics["is_best"]:
+                best_normalized = float(metrics["valid_relative_l2"])
+            metrics = {
+                **metrics,
+                "valid_normalized_relative_l2": metrics["valid_relative_l2"],
+                "best_valid_normalized_relative_l2": best_normalized,
+            }
             epoch = int(metrics["epoch"])
             history.record(epoch, "train", "objective", float(metrics["train_loss"]))
             history.record(epoch, "val", "objective", float(metrics["valid_loss"]))
@@ -252,7 +277,10 @@ class DeepONetTrainer:
                 "checkpoint_metric": self.checkpoint_metric,
                 "checkpoint_reload_verified": True,
             },
-            metrics={"validation_relative_l2": validation_relative_l2},
+            metrics={
+                "validation_relative_l2": validation_relative_l2,
+                "validation_normalized_relative_l2": validation_relative_l2,
+            },
         )
 
     def predict(self, data: Any, context: RunContext) -> torch.Tensor:

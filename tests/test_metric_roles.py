@@ -103,14 +103,16 @@ def test_operator_trainer_rejects_a_checkpoint_metric_it_does_not_compute() -> N
         operator_trainer(checkpoint_metric="loss")
 
 
-def test_deeponet_trainer_reports_every_declared_metric(tmp_path: Path) -> None:
+@pytest.mark.parametrize("loss", ["relative_l2", "mse"])
+def test_deeponet_trainer_reports_every_declared_metric(tmp_path: Path, loss: str) -> None:
     trainer = DeepONetTrainer(
-        DeepONetTrainingConfig(epochs=2, width=8, latent_width=2, batch_size=2, seed=7)
+        DeepONetTrainingConfig(epochs=3, width=8, latent_width=2, batch_size=2, seed=7, loss=loss)
     )
     assert isinstance(trainer, Trainer)
     assert trainer.checkpoint_metric == "loss"
     declared = trainer.reported_metrics()
-    assert {"valid_loss", "best_valid_loss", "valid_relative_l2"} <= declared
+    assert {"valid_loss", "best_valid_loss", "valid_relative_l2",
+            "valid_normalized_relative_l2", "best_valid_normalized_relative_l2"} <= declared
     data = trajectories()
     reports, outcome = fit_and_collect_reports(trainer, data, data, context(tmp_path, "deeponet"))
     for report in reports:
@@ -119,6 +121,15 @@ def test_deeponet_trainer_reports_every_declared_metric(tmp_path: Path) -> None:
     assert outcome.best_epoch == best["epoch"]
     assert reports[-1]["best_valid_loss"] == best["valid_loss"]
     assert outcome.metadata["checkpoint_metric"] == "loss"
+    # The normalized name is the per-case relative L2, taken at the kept epoch.
+    by_epoch = {report["epoch"]: report for report in reports}
+    for report in reports:
+        assert report["valid_normalized_relative_l2"] == report["valid_relative_l2"]
+        kept = by_epoch[report["best_epoch"]]
+        assert report["best_valid_normalized_relative_l2"] == kept["valid_relative_l2"]
+        if loss == "relative_l2":
+            assert report["best_valid_normalized_relative_l2"] == report["best_valid_loss"]
+    assert outcome.metrics["validation_normalized_relative_l2"] == best["valid_relative_l2"]
 
 
 def tuning_config(metric: str) -> TuningConfig:
