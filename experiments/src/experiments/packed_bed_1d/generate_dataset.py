@@ -22,9 +22,13 @@ packed_bed_simulator = PackedBed1DSim(
         "specific_surface_area": Constant(3.5e6),
         "heat_transfer_coefficient": Constant(1e2),
         "solve_energy": Constant(True),
-        # Active H2-permeable membrane with sweep_pressure=1e5 Pa (drives H2 into
-        # an H2-free NH3/Ar feed); set membrane_present=Constant(False) for a
-        # closed non-membrane packed bed.
+        # Active H2-permeable membrane. sweep_pressure=1e5 Pa is the H2 partial
+        # pressure on the sweep side. The NH3/Ar feed has no H2, so H2 permeates
+        # in only near the inlet (first ~1-9 mm of the 50 mm bed). Once NH3
+        # decomposition raises the bed's H2 partial pressure above 1e5 Pa, H2
+        # permeates out. At low inlet velocity the outflow stops partway down
+        # the bed, when the H2 partial pressure falls back to 1e5 Pa. Set
+        # membrane_present=Constant(False) for a closed non-membrane packed bed.
         "membrane_present": Constant(True),
         "membrane_permeability": Constant(1e-15),
         "membrane_thickness": Constant(3e-6),
