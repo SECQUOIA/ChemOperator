@@ -184,7 +184,7 @@ class PFRLagrangianParticleSim(CaseSimulator):
             metadata={
                 "wall_time": toc - tic,
                 "mechanism": self.mechanism_file_name,
-                "species": list(gas.species_names),
+                "gas_species": list(gas.species_names),
                 "units": {
                     "t": "s",
                     "z": "m",
@@ -351,7 +351,7 @@ class PFRChainOfReactorsSim(CaseSimulator):
             metadata={
                 "wall_time": toc - tic,
                 "mechanism": self.mechanism_file_name,
-                "species": list(gas.species_names),
+                "gas_species": list(gas.species_names),
                 "units": {
                     "z": "m",
                     "t": "s",

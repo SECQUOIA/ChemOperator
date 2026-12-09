@@ -69,12 +69,12 @@ def test_cstr_and_non_isothermal_cstr_metadata_and_hdf5_roundtrip(tmp_path: Path
     sim = CSTRSim()
     rec = sim.run_case(sim.make_case(params))
     _assert_units_cover_record(rec, {"t": "s", "T": "K", "P": "Pa", "X": "-"})
-    assert rec.metadata["species"] == expected_species
+    assert rec.metadata["gas_species"] == expected_species
     assert NonIsothermalCSTRSim.run_case is CSTRSim.run_case
 
     stored = _roundtrip_hdf5_metadata(sim, rec, tmp_path)
     assert stored["units"] == rec.metadata["units"]
-    assert stored["species"] == expected_species
+    assert stored["gas_species"] == expected_species
 
 
 def test_pfr_variants_metadata_exact_species_order_and_hdf5(tmp_path: Path) -> None:
@@ -99,10 +99,10 @@ def test_pfr_variants_metadata_exact_species_order_and_hdf5(tmp_path: Path) -> N
         sim = sim_cls()
         rec = sim.run_case(sim.make_case(params))
         _assert_units_cover_record(rec, {"z": "m", "t": "s", "T": "K", "P": "Pa", "X": "-", "velocity": "m/s"})
-        assert rec.metadata["species"] == expected_species
+        assert rec.metadata["gas_species"] == expected_species
         stored = _roundtrip_hdf5_metadata(sim, rec, tmp_path)
         assert stored["units"] == rec.metadata["units"]
-        assert stored["species"] == expected_species
+        assert stored["gas_species"] == expected_species
 
 
 def test_pipe_flow_transient_pipe_and_pfr_heat_metadata_units_and_hdf5(tmp_path: Path) -> None:
