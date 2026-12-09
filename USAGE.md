@@ -181,23 +181,9 @@ use `<model_id>/<run-id>/`; overlays of comparable runs use
 `comparisons/group_N/`, and `comparisons/all/` compares every selected model
 (validation history and tuning; overlay only when all runs are comparable).
 Matplotlib renders text by default; `--use-tex` requires an external LaTeX installation.
-Field plots propagate physical units from `manifest.json["units"]` onto 1D
-y-axes and 2D colorbars (e.g., `velocity [m/s]` and `|Error| [m/s]`), and write
-a `case_metadata.json` sidecar beside generated reconstruction and comparison
-figures recording `case_ids`, coordinate bounds, and any attached case
-parameters.
-
-### Search-space conventions
-
-- For POD-DeepONet models, `latent_width` is fixed by the training-only POD
-  basis rank retaining `tau_POD = 99.9%` variance; any table sentinel
-  `latent_width = 0` denotes automatic POD rank selection at `tau_POD = 99.9%`.
-- Optimizer and architecture search bounds are backend-specific and live in
-  each model script's `search_space()` (e.g., on `pfr_heat`, `fno` searches
-  learning rates in `[1e-4, 5e-3]` with `3-5` layers while `deeponet_fno` and
-  `pod_deeponet_fno` search `[1e-4, 3e-3]` with 3 wall FNO layers; on
-  `pipe_flow_transient`, rollout models search `[1e-4, 5e-3]` with batch sizes
-  `{4, 8, 16}` while one-pass field FNOs search `[1e-4, 3e-3]`).
+Field plots use `manifest.json["units"]` on 1D y-axes and 2D colorbars
+(e.g., `velocity [m/s]` and `|Error| [m/s]`). Missing or dimensionless units
+leave labels without unit brackets.
 
 ## Problem-specific behavior
 

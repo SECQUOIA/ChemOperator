@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import json
 import math
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -11,7 +10,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import matplotlib.colors as mcolors
@@ -28,11 +26,6 @@ from chem_operator._experiments.comparison import (
     read_tuning_progress,
     tuning_source_dir,
     validate_model_comparison,
-)
-from chem_operator._models.deeponet import (
-    POD_AUTO_RANK_VARIANCE_THRESHOLD,
-    _escape_latex_text,
-    format_search_space_parameter,
 )
 
 MODEL_LABELS = {
@@ -366,8 +359,7 @@ def _plot_deeponet_run_reconstructions(
                     linewidth=1.3,
                     label=MODEL_LABELS[model_id],
                 )
-            units = runs[0].manifest.get("units") or {}
-            axis.set_ylabel(_format_unit_label(str(label), units))
+            axis.set_ylabel(_format_unit_label(str(label), runs[0].manifest.get("units")))
             axis.grid(alpha=0.2)
             if row == 0:
                 case_id = np.asarray(baseline["case_ids"])[column]
@@ -700,146 +692,12 @@ def set_log_xscale(axis, values) -> None:
     axis.set_xscale("symlog", linthresh=linthresh)
 
 
-_DIMENSIONLESS_UNITS = frozenset({"", "-", "1", "unknown", "none", "dimensionless"})
-
-
-def _clean_unit(label: str, units: Mapping[str, str] | None) -> str | None:
-    if not units:
-        return None
-    raw = units.get(str(label))
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    if text.lower() in _DIMENSIONLESS_UNITS:
-        return None
-    return text
-
-
-def _format_unit_label(
-    label: str,
-    units: Mapping[str, str] | None,
-    *,
-    prefix: str | None = None,
-) -> str:
-    unit = _clean_unit(label, units)
-    base = str(label) if prefix is None else str(prefix)
-    return f"{base} [{unit}]" if unit is not None else base
-
-
-def _coordinate_bounds(values: np.ndarray) -> dict[str, float | int | None]:
-    arr = np.asarray(values, dtype=np.float64).reshape(-1)
-    finite = arr[np.isfinite(arr)]
-    return {
-        "length": int(arr.size),
-        "min": float(finite.min()) if finite.size else None,
-        "max": float(finite.max()) if finite.size else None,
-    }
-
-
-def _case_parameters_for_id(
-    member: RunArtifacts,
-    data: Mapping[str, Any],
-    plot_index: int,
-    case_id: int | str,
-) -> dict[str, Any] | None:
-    eval_meta = member.manifest.get("evaluation_metadata") or {}
-    prov = member.manifest.get("provenance") or {}
-    # Sequence indexing by plot_index is permitted ONLY for selected_test_case_parameters
-    # (which is already aligned to the plotted subset), never for full-dataset case_parameters.
-    sources = (
-        (eval_meta.get("selected_test_case_parameters"), True),
-        (prov.get("selected_test_case_parameters"), True),
-        (prov.get("case_parameters"), False),
-    )
-    for mapping, allow_plot_index_seq in sources:
-        if isinstance(mapping, Mapping):
-            lookups = [str(case_id), case_id]
-            if str(case_id).isdigit():
-                lookups.append(f"case_{int(case_id):02d}")
-            for lookup in lookups:
-                if lookup in mapping and isinstance(mapping[lookup], Mapping):
-                    return dict(mapping[lookup])
-        elif (
-            allow_plot_index_seq
-            and isinstance(mapping, Sequence)
-            and not isinstance(mapping, (str, bytes))
-        ):
-            if 0 <= plot_index < len(mapping) and isinstance(mapping[plot_index], Mapping):
-                return dict(mapping[plot_index])
-    if "case_parameters" in data:
-        raw = data["case_parameters"]
-        try:
-            item = raw[plot_index]
-            if isinstance(item, (bytes, np.bytes_)):
-                item = item.decode("utf-8")
-            if isinstance(item, str):
-                parsed = json.loads(item)
-                if isinstance(parsed, Mapping):
-                    return dict(parsed)
-        except (IndexError, TypeError, ValueError):
-            pass
-    return None
-
-
-def export_search_space_table(
-    search_spaces: Mapping[str, Mapping[str, Any]],
-    output_path: str | Path,
-    *,
-    pod_variance_threshold: float = POD_AUTO_RANK_VARIANCE_THRESHOLD,
-    metadata_path: str | Path | None = None,
-) -> Path:
-    """Export a ``booktabs`` LaTeX search-space table with explicit POD rank labeling.
-
-    Also writes a machine-readable JSON sidecar when ``metadata_path`` is
-    provided so backend-specific optimizer bounds are persisted alongside the
-    exported ``.tex`` table.
-    """
-    lines = [
-        r"\begin{tabular}{lll}",
-        r"\toprule",
-        r"Model & Hyperparameter & Search space / value \\",
-        r"\midrule",
-    ]
-    serialized_meta: dict[str, dict[str, str]] = {}
-    for model_name, space in search_spaces.items():
-        model_tex = _escape_latex_text(str(model_name))
-        serialized_meta[str(model_name)] = {}
-        for param_name, spec in space.items():
-            param_tex = _escape_latex_text(str(param_name))
-            val_tex = format_search_space_parameter(
-                str(param_name),
-                spec,
-                pod_variance_threshold=pod_variance_threshold,
-                latex=True,
-            )
-            val_plain = format_search_space_parameter(
-                str(param_name),
-                spec,
-                pod_variance_threshold=pod_variance_threshold,
-                latex=False,
-            )
-            serialized_meta[str(model_name)][str(param_name)] = val_plain
-            lines.append(f"{model_tex} & {param_tex} & {val_tex} \\\\")
-    lines.extend([r"\bottomrule", r"\end{tabular}", ""])
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(lines), encoding="utf-8")
-    if metadata_path is not None:
-        meta_out = Path(metadata_path)
-        meta_out.parent.mkdir(parents=True, exist_ok=True)
-        meta_out.write_text(
-            json.dumps(
-                {
-                    "pod_variance_threshold": float(pod_variance_threshold),
-                    "search_spaces": serialized_meta,
-                },
-                indent=2,
-                allow_nan=False,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-    return out
+def _format_unit_label(label: str, units: Mapping[str, str] | None, *, prefix: str | None = None) -> str:
+    unit = str((units or {}).get(label) or "").strip()
+    text = label if prefix is None else prefix
+    if unit.lower() in {"", "-", "1", "unknown", "none", "dimensionless"}:
+        return text
+    return f"{text} [{unit}]"
 
 
 def plot_operator_fields(path, reference, prediction, labels, coordinates, coordinate_names,
@@ -848,8 +706,7 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
 
     ``xlog`` puts the first coordinate on a log (or symlog, when it includes
     zero) axis, which spreads out early transients in time-series fields.
-    ``units`` maps field labels to physical unit strings displayed on 1D
-    y-axes and 2D colorbars (e.g., ``{"velocity": "m/s"}``).
+    ``units`` maps field labels to physical units for y-axes and colorbars.
     """
     reference, prediction = np.asarray(reference), np.asarray(prediction)
     if reference.shape != prediction.shape or reference.shape[0] != len(labels):
@@ -868,10 +725,7 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
         for i, label in enumerate(labels):
             axes[i, 0].plot(coordinates[0], reference[i], label="Reference")
             axes[i, 0].plot(coordinates[0], prediction[i], "--", label="Prediction")
-            axes[i, 0].set(
-                xlabel=str(coordinate_names[0]),
-                ylabel=_format_unit_label(str(label), units),
-            )
+            axes[i, 0].set(xlabel=str(coordinate_names[0]), ylabel=_format_unit_label(str(label), units))
             axes[i, 0].legend()
     else:
         fig, axes = plt.subplots(len(labels), 3, squeeze=False, figsize=(12, 3.5 * len(labels)))
@@ -883,12 +737,8 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
                 options = {"vmin": low, "vmax": high} if j < 2 else {"cmap": "magma"}
                 artist = axes[i, j].pcolormesh(coordinates[0], coordinates[1], field.T, shading="auto", **options)
                 axes[i, j].set(title=f"{label}: {title}", xlabel=str(coordinate_names[0]), ylabel=str(coordinate_names[1]))
-                cbar = fig.colorbar(artist, ax=axes[i, j])
-                cbar.set_label(
-                    _format_unit_label(str(label), units)
-                    if j < 2
-                    else _format_unit_label(str(label), units, prefix="|Error|")
-                )
+                fig.colorbar(artist, ax=axes[i, j]).set_label(
+                    _format_unit_label(str(label), units, prefix="|Error|" if j == 2 else None))
     if xlog:
         for axis in axes.flat:
             set_log_xscale(axis, coordinates[0])
@@ -995,39 +845,23 @@ def plot_operator_runs(run_paths, output_dir, *, cases=2, labels=None, xlog=Fals
 def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases: int,
                                  labels: Sequence[str] | None = None, *,
                                  xlog: bool = False) -> list[Path]:
-    """Write the first ``cases`` test reconstructions of one seed member and case metadata."""
+    """Write the first ``cases`` test reconstructions of one seed member."""
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     saved: list[Path] = []
     data = read_reconstructions(member.path)
-    units = member.manifest.get("units") or {}
     count = min(cases, len(data["case_ids"]))
-    plotted_cases: list[dict[str, object]] = []
     for index in range(count):
-        raw_case_id = data["case_ids"][index]
-        case_id: int | str = int(raw_case_id) if isinstance(raw_case_id, (int, np.integer)) else str(raw_case_id)
-        case_figures: list[str] = []
-        coord_bounds: dict[str, dict[str, float | int | None]] = {}
         if "pfr_reference" in data:
             groups = (("pfr", ("z",)), ("wall", ("z", "r")))
             for prefix, axes in groups:
                 channels = select_channels(data[f"{prefix}_labels"], labels)
                 if not channels:
                     continue
-                fig_path = plot_operator_fields(
-                    destination / f"case_{index:02d}_{prefix}.png",
-                    data[f"{prefix}_reference"][index][channels],
-                    data[f"{prefix}_prediction"][index][channels],
-                    data[f"{prefix}_labels"][channels],
-                    [data[axis][index] for axis in axes],
-                    axes,
-                    xlog=xlog,
-                    units=units,
-                )
-                saved.append(fig_path)
-                case_figures.append(fig_path.name)
-                for axis in axes:
-                    coord_bounds[str(axis)] = _coordinate_bounds(data[axis][index])
+                saved.append(plot_operator_fields(destination / f"case_{index:02d}_{prefix}.png",
+                    data[f"{prefix}_reference"][index][channels], data[f"{prefix}_prediction"][index][channels],
+                    data[f"{prefix}_labels"][channels], [data[axis][index] for axis in axes], axes,
+                    xlog=xlog, units=member.manifest.get("units")))
         else:
             if "coordinate_names" in data:
                 axes = data["coordinate_names"].tolist()
@@ -1039,52 +873,9 @@ def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases:
                 prediction = np.moveaxis(data["prediction"][index], -1, 0)
                 coordinates = [data["coordinates"][index].reshape(-1)]
             channels = select_channels(data["labels"], labels)
-            fig_path = plot_operator_fields(
-                destination / f"case_{index:02d}.png",
-                reference[channels],
-                prediction[channels],
-                data["labels"][channels],
-                coordinates,
-                axes,
-                xlog=xlog,
-                units=units,
-            )
-            saved.append(fig_path)
-            case_figures.append(fig_path.name)
-            for axis_name, axis_values in zip(axes, coordinates):
-                coord_bounds[str(axis_name)] = _coordinate_bounds(axis_values)
-        case_entry: dict[str, object] = {
-            "plot_index": index,
-            "case_id": case_id,
-            "figures": case_figures,
-            "coordinate_bounds": coord_bounds,
-        }
-        params = _case_parameters_for_id(member, data, index, case_id)
-        if params is not None:
-            case_entry["parameters"] = params
-        plotted_cases.append(case_entry)
-
-    run_id = (
-        member.path.parent.parent.name
-        if member.path.parent.name == "seeds"
-        else member.path.name
-    )
-    metadata_payload = {
-        "problem_id": member.manifest.get("problem_id"),
-        "model_id": member.manifest.get("model_id"),
-        "run_id": run_id,
-        "seed": member.seed,
-        "units": dict(units),
-        "coordinates": member.manifest.get("coordinates"),
-        "selected_test_case_ids": [entry["case_id"] for entry in plotted_cases],
-        "cases": plotted_cases,
-    }
-    metadata_path = destination / "case_metadata.json"
-    metadata_path.write_text(
-        json.dumps(metadata_payload, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    saved.append(metadata_path)
+            saved.append(plot_operator_fields(destination / f"case_{index:02d}.png",
+                reference[channels], prediction[channels], data["labels"][channels], coordinates, axes,
+                xlog=xlog, units=member.manifest.get("units")))
     return saved
 
 

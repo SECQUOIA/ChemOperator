@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import numbers
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -49,105 +48,9 @@ class CoordinateScaler:
         return 2.0 * (coordinates - minimum) / span - 1.0
 
 
-POD_AUTO_RANK_VARIANCE_THRESHOLD = 0.999
-
-_LATEX_SPECIALS = {
-    "\\": r"\textbackslash{}",
-    "&": r"\&",
-    "%": r"\%",
-    "$": r"\$",
-    "#": r"\#",
-    "_": r"\_",
-    "{": r"\{",
-    "}": r"\}",
-    "~": r"\textasciitilde{}",
-    "^": r"\textasciicircum{}",
-}
-
-
-def _escape_latex_text(text: str) -> str:
-    return "".join(_LATEX_SPECIALS.get(ch, ch) for ch in str(text))
-
-
-def _is_zero_sentinel(value: Any) -> bool:
-    if isinstance(value, (bool, np.bool_)):
-        return False
-    if isinstance(value, numbers.Real):
-        return float(value) == 0.0
-    if isinstance(value, str):
-        return value.strip() in {"0", "0.0"}
-    return False
-
-
-def format_search_space_parameter(
-    name: str,
-    value: Any,
-    *,
-    pod_variance_threshold: float = POD_AUTO_RANK_VARIANCE_THRESHOLD,
-    latex: bool = False,
-) -> str:
-    """Format a search-space entry for tables and metadata.
-
-    When ``name == "latent_width"`` and an entry equals the zero sentinel
-    (excluding booleans), labels it explicitly as automatic POD rank selection
-    at ``pod_variance_threshold`` (using LaTeX-safe math when ``latex=True``).
-    Supports scalars, strings, sequences, and Ray Tune categorical domains.
-    """
-    pct = pod_variance_threshold * 100.0
-    auto_label = (
-        rf"auto (POD rank at $\tau_{{\mathrm{{POD}}}} = {pct:.1f}\%$)"
-        if latex
-        else f"auto (POD rank at tau_POD = {pct:.1f}%)"
-    )
-
-    if hasattr(value, "categories"):
-        items = list(value.categories)
-        formatted = [
-            format_search_space_parameter(
-                name, item, pod_variance_threshold=pod_variance_threshold, latex=latex
-            )
-            for item in items
-        ]
-        if len(formatted) == 1:
-            return formatted[0]
-        return r"$\{$" + ", ".join(formatted) + r"$\}$" if latex else "{" + ", ".join(formatted) + "}"
-
-    if isinstance(value, (list, tuple)):
-        formatted = [
-            format_search_space_parameter(
-                name, item, pod_variance_threshold=pod_variance_threshold, latex=latex
-            )
-            for item in value
-        ]
-        if len(formatted) == 1:
-            return formatted[0]
-        return ", ".join(formatted)
-
-    if (
-        not isinstance(value, (str, bytes))
-        and hasattr(value, "lower")
-        and hasattr(value, "upper")
-        and not callable(value.lower)
-        and not callable(value.upper)
-    ):
-        lo = f"{float(value.lower):.3g}"
-        hi = f"{float(value.upper):.3g}"
-        return f"[{lo}, {hi}]"
-
-    if name == "latent_width" and _is_zero_sentinel(value):
-        return auto_label
-    return _escape_latex_text(str(value)) if latex else str(value)
-
-
 @dataclass(frozen=True)
 class DeepONetTrainingConfig:
-    """DeepONet architecture and optimization settings.
-
-    Note: In POD-DeepONet search spaces or exported summaries, a sentinel
-    ``latent_width = 0`` denotes automatic POD rank selection retaining
-    ``POD_AUTO_RANK_VARIANCE_THRESHOLD`` (99.9%) of normalized training
-    variance rather than a zero-width latent layer.
-    """
+    """DeepONet architecture and optimization settings."""
 
     loss: Literal["relative_l2", "mse"] = "relative_l2"
     epochs: int = 2000
