@@ -191,6 +191,7 @@ def test_operator_trainer_predict_tracks_forward_seconds_separately_from_loader(
     assert wall >= 0.10
     assert trainer._last_predict_forward_seconds is not None
     assert trainer._last_predict_forward_seconds < 0.04
+    torch.testing.assert_close(trainer.predict(dataset, context, batch_size=np.int64(3)), predicted)
 
 
 def test_run_operator_persists_preprocessing_timings_flat_and_multiseed(
@@ -535,7 +536,7 @@ def test_deeponet_trainer_predict_isolates_forward_seconds_and_honors_batch_size
 
     slow_ds = _SlowDeepONetDataset(n_cases=6, sleep_s=0.025)
     t0 = time.perf_counter()
-    preds = trainer.predict(slow_ds, ctx, batch_size=3)
+    preds = trainer.predict(slow_ds, ctx, batch_size=np.int64(3))
     wall = time.perf_counter() - t0
     assert preds.shape == (6, 4, 2)
     assert wall >= 0.12
@@ -564,16 +565,16 @@ def test_deeponet_training_config_preserves_optional_defaults_and_clamps_epochs(
     assert cfg.epochs == 1
 
 
-def test_predict_errors_propagate_without_retry_and_bool_inputs_rejected(
-    tmp_path: Path,
+@pytest.mark.parametrize("error_type", [TypeError, ValueError])
+@pytest.mark.parametrize("via_trainer", [False, True])
+def test_predict_errors_propagate_without_retry(
+    tmp_path: Path, error_type: type[Exception], via_trainer: bool,
 ) -> None:
-    """TypeError/ValueError inside predict propagate on the first call, and bool inputs are rejected."""
+    """Both callback and trainer errors propagate on the first call."""
     from chem_operator._experiments.evaluation import (
+        call_trainer_predict,
         measure_prediction_forward,
-        validate_non_negative_timing,
-        validate_positive_batch_size,
     )
-    from chem_operator._experiments.operator_workflow import _resolve_preprocessing_timings
 
     ctx = RunContext(
         paths=RunPaths(tmp_path / "err_prop"),
@@ -583,27 +584,50 @@ def test_predict_errors_propagate_without_retry_and_bool_inputs_rejected(
     )
     calls = 0
 
-    def _failing_predict(tr: Any, ds: Any, context: RunContext, *, batch_size: int | None = None):
+    def _failing_predict(*args: Any, batch_size: int | None = None):
         nonlocal calls
-        del tr, ds, context, batch_size
+        assert batch_size == 4
         calls += 1
-        raise TypeError("internal prediction bug")
+        raise error_type("internal prediction bug")
 
-    with pytest.raises(TypeError, match="internal prediction bug"):
-        measure_prediction_forward(SimpleNamespace(), _failing_predict, None, ctx, batch_size=4)
+    trainer = SimpleNamespace(predict=_failing_predict)
+    predict = call_trainer_predict if via_trainer else _failing_predict
+    with pytest.raises(error_type, match="internal prediction bug"):
+        measure_prediction_forward(trainer, predict, None, ctx, batch_size=4)
     assert calls == 1
 
-    calls_val = 0
 
-    def _failing_value_predict(tr: Any, ds: Any, context: RunContext, *, batch_size: int | None = None):
-        nonlocal calls_val
-        del tr, ds, context, batch_size
-        calls_val += 1
-        raise ValueError("internal value bug")
+@pytest.mark.parametrize("family", ["deeponet", "operator"])
+@pytest.mark.parametrize("batch_size, error_type", [
+    (True, TypeError), (1.5, TypeError), ("2", TypeError),
+    (0, ValueError), (np.int64(-1), ValueError),
+])
+def test_trainer_batch_override_validation(
+    family: str, batch_size: Any, error_type: type[Exception], tmp_path: Path,
+) -> None:
+    from chem_operator.experiments import DeepONetTrainer
+    from chem_operator.models import DeepONetTrainingConfig
 
-    with pytest.raises(ValueError, match="internal value bug"):
-        measure_prediction_forward(SimpleNamespace(), _failing_value_predict, None, ctx, batch_size=4)
-    assert calls_val == 1
+    trainer = (
+        DeepONetTrainer(DeepONetTrainingConfig()) if family == "deeponet"
+        else OperatorTrainer(lambda config: _IdentityModel(), config={"batch_size": 2})
+    )
+    context = RunContext(RunPaths(tmp_path), seed=0, dtype=torch.float32, device=torch.device("cpu"))
+    with pytest.raises(RuntimeError, match="Fit or load"):
+        trainer.predict(None, context, batch_size=batch_size)
+    trainer.model = _IdentityModel()
+    if family == "deeponet":
+        trainer.coordinate_scaler = object()  # Validation must precede data/scaler access.
+    with pytest.raises(error_type, match="batch_size must be"):
+        trainer.predict(None, context, batch_size=batch_size)
+
+
+def test_bool_batch_and_preprocessing_inputs_rejected() -> None:
+    from chem_operator._experiments.evaluation import (
+        validate_non_negative_timing,
+        validate_positive_batch_size,
+    )
+    from chem_operator._experiments.operator_workflow import _resolve_preprocessing_timings
 
     with pytest.raises(TypeError):
         validate_positive_batch_size(True)

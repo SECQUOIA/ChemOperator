@@ -44,6 +44,16 @@ MetricAdapter = Callable[
 BatchSize = Callable[[Any, Mapping[str, Any]], int]
 
 
+def validate_positive_batch_size(value: Any, name: str = "batch_size") -> int:
+    """Validate a positive non-boolean integer batch size."""
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be a positive integer, got {type(value).__name__}.")
+    result = int(value)
+    if result < 1:
+        raise ValueError(f"{name} must be positive.")
+    return result
+
+
 def count_parameters(model: torch.nn.Module) -> int:
     """Count trainable parameters without making model-family assumptions."""
     return sum(
@@ -264,10 +274,8 @@ class DeepONetTrainer:
     ) -> torch.Tensor:
         if self.model is None or self.coordinate_scaler is None:
             raise RuntimeError("Fit or load a DeepONet checkpoint before prediction.")
-        if batch_size is not None and (isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer))):
-            raise TypeError(f"batch_size must be a positive integer, got {type(batch_size).__name__}.")
         effective_batch_size = (
-            self.config.batch_size if batch_size is None else int(batch_size)
+            self.config.batch_size if batch_size is None else validate_positive_batch_size(batch_size)
         )
         if effective_batch_size < 1:
             raise ValueError("batch_size must be positive.")
@@ -891,10 +899,8 @@ class OperatorTrainer:
     ) -> Any:
         if self.model is None:
             raise RuntimeError("Fit or load an FNO checkpoint before prediction.")
-        if batch_size is not None and (isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer))):
-            raise TypeError(f"batch_size must be a positive integer, got {type(batch_size).__name__}.")
         effective_batch_size = (
-            int(self.config["batch_size"]) if batch_size is None else int(batch_size)
+            int(self.config["batch_size"]) if batch_size is None else validate_positive_batch_size(batch_size)
         )
         if effective_batch_size < 1:
             raise ValueError("batch_size must be positive.")

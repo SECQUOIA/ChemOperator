@@ -15,20 +15,10 @@ from .._models.deeponet import DeepONetTrainingConfig
 from .._normalization.base import Normalizer
 from .device import synchronize_device
 from .metrics import StreamingRegressionMetrics
-from .trainers import DeepONetTrainer
+from .trainers import DeepONetTrainer, validate_positive_batch_size
 from .types import EvaluationOutcome, RunContext
 
 DEFAULT_EVALUATION_BATCH_SIZE = 16
-
-
-def validate_positive_batch_size(value: Any, name: str = "batch_size") -> int:
-    """Validate a positive non-boolean integer batch size."""
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise TypeError(f"{name} must be a positive integer, got {type(value).__name__}.")
-    result = int(value)
-    if result < 1:
-        raise ValueError(f"{name} must be positive.")
-    return result
 
 
 def validate_non_negative_timing(value: Any, name: str) -> float:
@@ -64,25 +54,21 @@ def call_trainer_predict(
     batch_size: int | None = None,
 ) -> Any:
     """Invoke ``trainer.predict`` forwarding ``batch_size`` only when accepted."""
-    if batch_size is not None:
-        validated = validate_positive_batch_size(batch_size)
-        if accepts_batch_size_kwarg(trainer.predict):
-            return trainer.predict(data, context, batch_size=validated)
-    return trainer.predict(data, context)
+    return _call_predict_with_optional_batch_size(
+        trainer.predict, data, context, batch_size=batch_size
+    )
 
 
 def _call_predict_with_optional_batch_size(
     predict_fn: Callable[..., Any],
-    trainer: Any,
-    data: Any,
-    context: RunContext,
+    *args: Any,
     batch_size: int | None,
 ) -> Any:
     if batch_size is not None:
         validated = validate_positive_batch_size(batch_size)
         if accepts_batch_size_kwarg(predict_fn):
-            return predict_fn(trainer, data, context, batch_size=validated)
-    return predict_fn(trainer, data, context)
+            return predict_fn(*args, batch_size=validated)
+    return predict_fn(*args)
 
 
 def measure_prediction_forward(
@@ -107,7 +93,7 @@ def measure_prediction_forward(
     synchronize_device(context.device)
     started = time.perf_counter()
     predicted = _call_predict_with_optional_batch_size(
-        predict_fn, trainer, data, context, batch_size
+        predict_fn, trainer, data, context, batch_size=batch_size
     )
     synchronize_device(context.device)
     wall_seconds = time.perf_counter() - started
