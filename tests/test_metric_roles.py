@@ -17,6 +17,7 @@ from chem_operator.experiments import (
     RunContext,
     StreamingRegressionMetrics,
     Trainer,
+    ValidationHook,
 )
 from chem_operator._experiments import Tuner, TuningConfig
 from chem_operator.models import DeepONetTrainingConfig
@@ -101,6 +102,47 @@ def test_operator_trainer_reports_every_declared_metric(tmp_path: Path, checkpoi
 def test_operator_trainer_rejects_a_checkpoint_metric_it_does_not_compute() -> None:
     with pytest.raises(ValueError, match="not a validation metric"):
         operator_trainer(checkpoint_metric="loss")
+
+
+def hooked_trainer(values, *, names=("rollout_error",)):
+    """A trainer whose validation hook returns ``values[epoch - 1]`` under ``rollout_error``."""
+    calls = []
+
+    def compute(model, device, dtype):
+        assert not model.training and not torch.is_grad_enabled()
+        calls.append(None)
+        return {"rollout_error": values[len(calls) - 1]}
+
+    return OperatorTrainer(
+        lambda _config: torch.nn.Linear(3, 3),
+        {"epochs": len(values), "batch_size": 2, "learning_rate": 1.0e-2},
+        loss_terms=(LossTerm("data_loss", lambda p, t, b: torch.nn.functional.mse_loss(p, t)),),
+        checkpoint_metric="rollout_error",
+        validation_hook=ValidationHook(names, compute),
+    )
+
+
+def test_validation_hook_metric_picks_the_kept_epoch(tmp_path: Path) -> None:
+    trainer = hooked_trainer([3.0, 1.0, 2.0])
+    assert {"valid_rollout_error", "best_valid_rollout_error"} <= trainer.reported_metrics()
+    reports, outcome = fit_and_collect_reports(trainer, Fields(), Fields(), context(tmp_path, "fno"))
+    # The hook value, not the loss, picks the kept epoch.
+    assert outcome.best_epoch == 2
+    assert [report["best_valid_rollout_error"] for report in reports] == [3.0, 1.0, 1.0]
+    assert outcome.metrics == {"validation_rollout_error": 1.0}
+    assert [event.value for event in outcome.history
+            if event.split == "val" and event.metric == "rollout_error"] == [3.0, 1.0, 2.0]
+
+
+def test_validation_hook_must_return_its_declared_names(tmp_path: Path) -> None:
+    trainer = hooked_trainer([1.0], names=("rollout_error", "other"))
+    with pytest.raises(KeyError, match="Validation hook returned"):
+        trainer.fit(Fields(), Fields(), context(tmp_path, "fno"))
+
+
+def test_validation_hook_names_cannot_shadow_other_metrics() -> None:
+    with pytest.raises(ValueError, match="clash"):
+        hooked_trainer([1.0], names=("relative_l2",))
 
 
 @pytest.mark.parametrize("loss", ["relative_l2", "mse"])

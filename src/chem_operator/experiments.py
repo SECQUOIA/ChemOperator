@@ -32,6 +32,7 @@ from chem_operator._experiments import (
     ExperimentSpec,
     History,
     LossTerm,
+    ValidationHook,
     MetricEvent,
     RunArtifacts,
     RunContext,

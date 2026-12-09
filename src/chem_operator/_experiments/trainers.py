@@ -420,6 +420,25 @@ class LossTerm:
             raise ValueError("loss term weight must be finite and non-negative.")
 
 
+@dataclass(frozen=True, slots=True)
+class ValidationHook:
+    """Extra validation metrics an :class:`OperatorTrainer` computes after each epoch.
+
+    ``compute(model, device, dtype)`` runs on the model in eval mode without
+    gradients and returns exactly ``names``. The values join the epoch's
+    validation metrics, so they are recorded, reported as ``valid_``/``best_valid_``
+    and can be the checkpoint or tuning metric. Use it for scores the one-batch
+    validation loop cannot compute, such as recursive rollouts.
+    """
+
+    names: tuple[str, ...]
+    compute: Callable[[torch.nn.Module, torch.device, torch.dtype], Mapping[str, float]]
+
+    def __post_init__(self) -> None:
+        if not self.names or len(set(self.names)) != len(self.names):
+            raise ValueError("validation hook names must be non-empty and unique.")
+
+
 def mse_loss_term(
     prediction: torch.Tensor,
     target: torch.Tensor,
@@ -559,10 +578,12 @@ class OperatorTrainer:
     accept a ``compute_physics`` keyword are told whether to build residuals.
 
     Validation metrics are ``objective`` (the weighted sum of the loss terms),
-    each loss term by name, and the physical-unit
-    :attr:`StreamingRegressionMetrics.NAMES`. ``checkpoint_metric`` names the
-    one that picks the kept epoch (lowest value wins). Every epoch reports
-    ``valid_<name>`` and ``best_valid_<name>`` for each of them, where
+    each loss term by name, the physical-unit
+    :attr:`StreamingRegressionMetrics.NAMES`, and the names of an optional
+    :class:`ValidationHook`, run once per epoch during :meth:`fit` only.
+    ``checkpoint_metric`` names the one that picks the kept epoch (lowest value
+    wins). Every epoch reports ``valid_<name>`` and ``best_valid_<name>`` for
+    each of them, where
     ``best_valid_<name>`` is the value at the kept epoch so far; a tuner can
     rank trials on any of these (see :meth:`reported_metrics`).
     """
@@ -589,7 +610,9 @@ class OperatorTrainer:
         forward_adapter: Callable[[torch.nn.Module, Any, Mapping[str, Any]], Any] | None = None,
         validation_requires_grad: bool = False,
         validation_physics: bool = True,
+        validation_hook: ValidationHook | None = None,
     ) -> None:
+        self.validation_hook = validation_hook
         self.forward_adapter = forward_adapter
         self._adapter_takes_physics = (
             forward_adapter is not None
@@ -680,6 +703,8 @@ class OperatorTrainer:
                 optimizer=None,
                 physics=self.validation_physics,
             )
+            if self.validation_hook is not None:
+                validation_metrics.update(self._run_validation_hook(device, context.dtype))
             # Cumulative training-loop wall clock; per-batch float() calls sync CUDA.
             elapsed_seconds = time.perf_counter() - started
             history.record(epoch, "train", "elapsed_seconds", elapsed_seconds)
@@ -759,7 +784,25 @@ class OperatorTrainer:
         """
         names = ["objective", *(term.name for term in self.loss_terms)]
         names.extend(name for name in StreamingRegressionMetrics.NAMES if name not in names)
+        if self.validation_hook is not None:
+            clashes = set(self.validation_hook.names) & set(names)
+            if clashes:
+                raise ValueError(f"validation hook names {sorted(clashes)} clash with other metrics.")
+            names.extend(self.validation_hook.names)
         return tuple(names)
+
+    def _run_validation_hook(self, device: torch.device, dtype: torch.dtype) -> dict[str, float]:
+        """Run the :class:`ValidationHook` on the model in eval mode, without gradients."""
+        assert self.validation_hook is not None and self.model is not None
+        self.model.eval()
+        with torch.no_grad():
+            values = dict(self.validation_hook.compute(self.model, device, dtype))
+        if set(values) != set(self.validation_hook.names):
+            raise KeyError(
+                f"Validation hook returned {sorted(values)}; "
+                f"expected {sorted(self.validation_hook.names)}."
+            )
+        return {name: float(values[name]) for name in self.validation_hook.names}
 
     def reported_metrics(self) -> frozenset[str]:
         """Metric names in every epoch's report, any of which can be the tuning metric."""
