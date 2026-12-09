@@ -34,13 +34,8 @@ def sample(case: int, *, future_shift: float = 0.0) -> dict:
     inlet_species = torch.linspace(0.01, 0.1, 10).unsqueeze(0) + 0.001 * case
     inlet_velocity = torch.tensor([0.005 + 0.0001 * case])
     constants = {
-        "length": torch.tensor(1.5e-7),
-        "area": torch.tensor(1.0e-4),
-        "inlet_velocity": inlet_velocity[0],
-        "pressure_controller_K": torch.tensor(1.0e-12),
         "phi": torch.tensor(0.5 + 0.1 * case),
         "ar_o2_ratio": torch.tensor(0.02 + 0.001 * case),
-        "T0": inlet_temperature[0],
     }
     return {
         "input_fields": {
@@ -66,7 +61,7 @@ def test_adapter_full_grid_normalization_and_no_future_leakage() -> None:
     normalizer = fit_zscore_normalizer(training, FIELDS, CONSTANTS)
     adapter = fno.PFRFNOAdapter(training, normalizer)
     item = adapter[0]
-    assert item["x"].shape == (20, fno.GRID_POINTS)
+    assert item["x"].shape == (15, fno.GRID_POINTS)
     assert item["y"].shape == (13, fno.GRID_POINTS)
     assert item["z"].shape == (fno.GRID_POINTS,)
     torch.testing.assert_close(item["x"], item["x"][:, :1].expand_as(item["x"]))
@@ -180,7 +175,7 @@ def test_fno_canonical_cpu_run_checkpoint_and_plot(tmp_path) -> None:
         restored_normalizer.flattened_means["variable"],
         normalizer.flattened_means["variable"],
     )
-    assert checkpoint["metadata"]["input_channels"] == 20
+    assert checkpoint["metadata"]["input_channels"] == 15
     assert checkpoint["metadata"]["output_channels"] == 13
     assert checkpoint["metadata"]["grid_points"] == fno.GRID_POINTS
 

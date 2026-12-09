@@ -315,8 +315,8 @@ class PFRChainOfReactorsSim(CaseSimulator):
 
         # Define time, space, and other information vectors before solving.
         # Index 0 stores the prescribed inlet state at z = 0; indices 1..n_steps
-        # store the steady-state cells spanning dz..length so stride-4 sampling
-        # over n_steps=200 covers [0, length] inclusive (51 points).
+        # store the steady-state cells spanning dz..length, so any stride that
+        # divides n_steps samples both z = 0 and z = length.
         z = np.arange(n_steps + 1, dtype=float) * dz
         residence_time = np.zeros_like(z)
         velocity = np.zeros_like(z)
@@ -353,12 +353,7 @@ class PFRChainOfReactorsSim(CaseSimulator):
                 "velocity": velocity,
                 "residence_time": residence_time,
             },
-            constants=(
-                case.geometry
-                | case.controls
-                | case.mechanism_parameters
-                | {"T0": float(case.initial_conditions["gas/T"])}
-            ),
+            constants=case.geometry | case.controls | case.mechanism_parameters,
             metadata={
                 "wall_time": toc - tic,
                 "mechanism": self.mechanism_file_name,

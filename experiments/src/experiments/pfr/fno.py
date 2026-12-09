@@ -34,7 +34,9 @@ from experiments.pfr.common import (
 
 
 MODEL_ID = "fno"
-GRID_POINTS = 51
+# Points per case after striding: n_steps // COORDINATE_STRIDE + 1 = 200 // 2 + 1.
+# Change it with COORDINATE_STRIDE; the adapter rejects any other grid size.
+GRID_POINTS = 101
 
 
 class PFRFNOAdapter(Dataset):
