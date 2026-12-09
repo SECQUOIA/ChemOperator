@@ -19,12 +19,13 @@ from chem_operator.experiments import (
     LossTerm,
     OperatorTrainer,
     OperatorExperiment,
-    StreamingRegressionMetrics,
+    StreamingMultiFieldMetrics,
     parse_operator_args,
     reader_split,
     run_operator,
     split_max_cases,
 )
+from chem_operator.models import relative_l2_loss
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
 from experiments.pipe_flow.common import PROBLEM
 from experiments.pipe_flow.physics_data import (
@@ -211,22 +212,23 @@ def make_trainer(config, context, statistics):
     return OperatorTrainer(lambda cfg: model_from_config(cfg,context.device),config,
         batch_adapter=adapt,forward_adapter=forward,validation_requires_grad=True,
         loss_terms=[LossTerm("data_loss",lambda p,t,b: torch.nn.functional.mse_loss(p,t)),
+                    LossTerm("normalized_relative_l2",lambda p,t,b: relative_l2_loss(p,t,eps=1.0e-8),weight=0.0),
                     LossTerm("physics_loss",lambda p,t,b: b["physics_loss"],float(config.get("physics_weight",0)),physics=True)],
-        metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="relative_l2",
+        metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={"normalizer": {name: getattr(statistics,name).cpu() for name in
                             ("branch_mean","branch_std","velocity_mean","velocity_std")},
                              "pde_name": "HagenPoiseuille", "branch_names": list(BRANCH_NAMES)})
 
 
 def evaluate_run(trainer,data,context,statistics,cases=3):
-    scores = StreamingRegressionMetrics()
+    scores = StreamingMultiFieldMetrics(("velocity",), channel_axis=-1)
     stored = {k: [] for k in ("reference","prediction","coordinates")}
     started = time.perf_counter()
     with torch.no_grad():
         for batch in DataLoader(data,batch_size=int(trainer.config["batch_size"])):
-            prediction = trainer.model(batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
-            prediction = prediction * statistics.velocity_std + statistics.velocity_mean
-            scores.update(prediction,batch["reference"])
+            normalized = trainer.model(batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
+            prediction = normalized * statistics.velocity_std + statistics.velocity_mean
+            scores.update(prediction,batch["reference"],normalized_prediction=normalized,normalized_target=batch["y"])
             take = max(0,min(cases-len(stored["reference"]),len(prediction)))
             for i in range(take):
                 stored["prediction"].append(prediction[i].numpy())
@@ -261,7 +263,7 @@ def main() -> None:
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
-            tune_metric="best_valid_relative_l2",
+            tune_metric="best_valid_normalized_relative_l2",
         )
 
     for variant in args.variants:

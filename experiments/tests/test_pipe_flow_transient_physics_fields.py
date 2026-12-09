@@ -85,6 +85,10 @@ def test_training_evaluation_and_checkpoint(kind, data_dir, tmp_path):
                                             coordinate_names=("t", "r"),
                                             extra_metrics=script.physics_metrics)
         assert all(math.isfinite(value) for value in evaluation.metrics.values())
+        # Selection and the reported headline are the same per-case normalized quantity.
+        assert trainer.checkpoint_metric == "normalized_relative_l2"
+        assert evaluation.metrics["normalized_relative_l2"] == pytest.approx(
+            outcome.metrics["validation_normalized_relative_l2"], rel=1e-5)
         assert trainer.predict(valid, context).shape == (1, 1, 8, 8)
 
         metadata = torch.load(outcome.checkpoint, weights_only=True)["metadata"]

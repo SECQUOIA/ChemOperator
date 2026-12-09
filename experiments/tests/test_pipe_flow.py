@@ -193,6 +193,10 @@ def test_physics_deeponet_canonical_run(tmp_path):
     result = ExperimentRunner(context,operator_spec(args,PROBLEM,"physics_deeponet_physics")).run(
         trainer,data,data,data,config=config,evaluator=lambda t,d,c: model_script.evaluate_run(t,d,c,statistics,cases=2))
     assert result.evaluation.metrics["physics_loss"] >= 0
+    # Selection and the reported headline are the same per-case normalized quantity.
+    assert trainer.checkpoint_metric == "normalized_relative_l2"
+    assert result.evaluation.metrics["normalized_relative_l2"] == pytest.approx(
+        result.training.metrics["validation_normalized_relative_l2"], rel=1e-5)
     assert result.training.metadata["checkpoint_reload_verified"]
     assert load_run(context.paths.run_dir).manifest["status"] == "completed"
     assert all(path.is_file() for path in plot_operator_runs([context.paths.run_dir],tmp_path / "plots"))

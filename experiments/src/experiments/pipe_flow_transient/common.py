@@ -12,7 +12,7 @@ from ray import tune
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
-from chem_operator.models import DeepONetTrainingConfig
+from chem_operator.models import DeepONetTrainingConfig, relative_l2_loss
 from chem_operator.datasets import ChemOperatorDataset, TargetTransformConfig
 from experiments.paths import problem_paths
 from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
@@ -787,14 +787,15 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
                     config: Mapping[str, Any], normalizer, *, losses, informer: PhysicsInformer,
                     pde_name: str, radial_spacing: float, variant: str,
                     checkpoint_metadata: Mapping[str, Any], batch_adapter=None,
-                    metric_adapter=None) -> OperatorTrainer:
+                    metric_adapter=None, checkpoint_metric: str = "relative_l2") -> OperatorTrainer:
     """Build the data/physics trainer shared by the PhysicsNeMo scripts.
 
     ``losses(prediction, batch, normalizer, informer, pde_name=, radial_spacing=)``
     returns the physics and constraint losses. The ``data`` variant zeroes both
     weights and skips the residuals while training; validation still reports them.
     ``metric_adapter(prediction, target, batch)`` defaults to denormalizing both
-    as velocity states.
+    as velocity states. ``checkpoint_metric="normalized_relative_l2"`` adds that
+    per-case term at weight 0 so the trainer can select on it.
     """
     config = dict(config)
     if variant == "data":
@@ -816,18 +817,22 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
         return prediction
 
     options = {} if batch_adapter is None else {"batch_adapter": batch_adapter}
+    terms = [LossTerm("data_loss", lambda p, t, b: F.mse_loss(p, t))]
+    if checkpoint_metric == "normalized_relative_l2":
+        terms.append(LossTerm("normalized_relative_l2",
+                              lambda p, t, b: relative_l2_loss(p, t, eps=1.0e-8), weight=0.0))
+    terms += [
+        LossTerm("physics_loss", lambda p, t, b: b["physics_loss"], float(config["physics_weight"]), physics=True),
+        LossTerm("constraint_loss", lambda p, t, b: b["constraint_loss"], float(config["constraint_weight"]), physics=True),
+    ]
     return OperatorTrainer(
         build_model, config,
         forward_adapter=forward,
-        loss_terms=[
-            LossTerm("data_loss", lambda p, t, b: F.mse_loss(p, t)),
-            LossTerm("physics_loss", lambda p, t, b: b["physics_loss"], float(config["physics_weight"]), physics=True),
-            LossTerm("constraint_loss", lambda p, t, b: b["constraint_loss"], float(config["constraint_weight"]), physics=True),
-        ],
+        loss_terms=terms,
         metric_adapter=metric_adapter or (
             lambda p, t, b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity"))
         ),
-        checkpoint_metric="relative_l2",
+        checkpoint_metric=checkpoint_metric,
         checkpoint_metadata=checkpoint_metadata,
         **options,
     )

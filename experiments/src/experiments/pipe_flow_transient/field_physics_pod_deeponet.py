@@ -64,6 +64,7 @@ def make_trainer(config, context, normalizer, pod: PODTransform, *, pde_name: st
         losses=physics_losses,
         informer=make_physics_informer(pde_name, radial_spacing, context.device),
         pde_name=pde_name, radial_spacing=radial_spacing, variant=variant,
+        checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(), "pde_name": pde_name,
             "radial_spacing": radial_spacing,
@@ -98,7 +99,7 @@ def main():
                 coordinate_names=("t", "r"), cases=args.plot_cases,
                 extra_metrics=physics_metrics,
             ),
-            tune_metric="best_valid_relative_l2",
+            tune_metric="best_valid_normalized_relative_l2",
         )
 
     for variant in args.variants:
