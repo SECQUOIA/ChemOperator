@@ -114,8 +114,8 @@ def test_metrics_compare_next_profiles(mode, data_dir, normalizer):
     script = rollout_physics_deeponet
     config = {"branch_width": 16, "trunk_width": 16, "latent_width": 8, "depth": 2,
               "activation": "tanh", "learning_rate": 1e-3, "weight_decay": 0.0,
-              "batch_size": 2, "epochs": 1, "physics_weight": 1e-4,
-              "constraint_weight": 1e-4, "target": mode}
+              "batch_size": 2, "epochs": 1, "pde_weight": 1e-4,
+              "boundary_weight": 1e-4, "target": mode}
     trainer = script.make_trainer(config, SimpleNamespace(device=torch.device("cpu")), normalizer, 8,
                                   pde_name=PDE, radial_spacing=SPACING)
     inputs, encoded, batch = trainer.batch_adapter(first_batch(data_dir, normalizer),
@@ -137,8 +137,8 @@ def test_pod_deeponet_uses_the_basis_for_its_target(data_dir, normalizer):
     script = rollout_physics_pod_deeponet
     pods = {target: fit_rollout_pod(data_dir, normalizer, 8, target=target) for target in ROLLOUT_TARGETS}
     config = {"branch_width": 16, "depth": 2, "activation": "tanh", "learning_rate": 1e-3,
-              "weight_decay": 0.0, "batch_size": 2, "epochs": 1, "physics_weight": 1e-4,
-              "constraint_weight": 1e-4}
+              "weight_decay": 0.0, "batch_size": 2, "epochs": 1, "pde_weight": 1e-4,
+              "boundary_weight": 1e-4}
     context = SimpleNamespace(device=torch.device("cpu"))
     for target in ROLLOUT_TARGETS:
         assert script.select_pod(pods, {**config, "target": target}) is pods[target]

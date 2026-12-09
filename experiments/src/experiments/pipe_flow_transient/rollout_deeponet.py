@@ -20,6 +20,7 @@ from experiments.pipe_flow_transient.common import (
     rollout_architecture,
     rollout_search_space,
     run_rollout_experiment,
+    validation_trajectories,
 )
 
 MODEL_ID = "rollout_deeponet"
@@ -34,10 +35,10 @@ class RolloutDeepXDE(RolloutDeepXDEGrid):
 
 
 class RolloutDeepXDETrainer(RolloutTrainerBase):
-    def __init__(self, config, normalizer, n_radial: int):
+    def __init__(self, config, normalizer, n_radial: int, *, validation=None):
         super().__init__(
             config, normalizer, n_radial, model_id=MODEL_ID,
-            model_builder=RolloutDeepXDE,
+            model_builder=RolloutDeepXDE, validation=validation,
         )
 
     @classmethod
@@ -65,9 +66,10 @@ def search_space() -> dict[str, Any]:
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
     normalizer, n_radial = prepare_rollout_run(args)
+    validation = validation_trajectories(args, n_radial)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
-        lambda config, context: RolloutDeepXDETrainer(config, normalizer, n_radial),
+        lambda config, context: RolloutDeepXDETrainer(config, normalizer, n_radial, validation=validation),
         search_space(),
     )
 

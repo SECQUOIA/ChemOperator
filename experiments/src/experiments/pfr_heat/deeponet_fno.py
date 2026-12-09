@@ -20,7 +20,6 @@ from chem_operator.experiments import (
     OperatorTrainer,
     EvaluationOutcome,
     LossTerm,
-    StreamingRegressionMetrics,
     OperatorExperiment,
     parse_operator_args,
     run_operator,
@@ -34,11 +33,14 @@ from experiments.pfr_heat.common import (
     WALL_GAS,
     PROBLEM,
     WALL_OUTPUTS,
+    CoupledPFRHeatMetrics,
+    coupled_normalized_relative_l2,
     fit_training_normalizers,
     split_factory,
 )
 from experiments.pfr_heat.fno import (
     InformerCache,
+    PHYSICS_TERMS,
     PHYSICS_WEIGHT_KEYS,
     physical_predictions,
     physics_losses,
@@ -171,11 +173,11 @@ def search_space(variant="physics") -> dict[str, Any]:
         "wall_modes_z": tune.choice([8, 12, 16]),
         "wall_modes_r": tune.choice([4, 6]),
         "wall_latent_channels": tune.choice([8, 16, 24]),
-        "wall_n_layers": 3, #tune.choice([3, 4]),
+        "wall_n_layers": 3, # tune.choice([3, 4, 5]),
         "wall_padding": 4,
         "wall_decoder_layers": tune.choice([1, 2]),
         "wall_decoder_layer_size": tune.choice([16, 32]),
-        "learning_rate": tune.loguniform(1.0e-4, 3.0e-3),
+        "learning_rate": tune.loguniform(1e-4, 5e-3),
         "weight_decay": tune.loguniform(1.0e-8, 1.0e-4),
         "batch_size": tune.choice([8, 16, 32]),
     }
@@ -238,9 +240,7 @@ def make_trainer(
             )
         else:
             zero = prediction["pfr"].new_zeros(())
-            batch["physics_losses"] = {
-                name: zero for name in ("species", "gas", "solid", "bc")
-            }
+            batch["physics_losses"] = {name: zero for name in PHYSICS_TERMS}
         return prediction
 
     def metric(prediction, target, _batch):
@@ -251,23 +251,27 @@ def make_trainer(
             for values in (predicted, reference)
         )
 
-    terms = [LossTerm(
-        "data_loss",
-        lambda prediction, _target, batch: supervised_loss(prediction, batch),
-    )]
-    for name, key in (
-        ("species", "lambda_f"),
-        ("gas", "lambda_g"),
-        ("solid", "lambda_s"),
-        ("bc", "lambda_bc"),
-    ):
+    terms = [
+        LossTerm(
+            "domain_balanced_mse_loss",
+            lambda prediction, _target, batch: supervised_loss(prediction, batch),
+        ),
+        LossTerm(
+            "normalized_relative_l2",
+            lambda prediction, target, _batch: coupled_normalized_relative_l2(
+                prediction, target
+            ),
+            weight=0.0,
+        ),
+    ]
+    for stem in PHYSICS_TERMS:
         terms.append(
             LossTerm(
-                name + "_loss",
-                lambda _prediction, _target, batch, loss_name=name: batch[
+                f"{stem}_loss",
+                lambda _prediction, _target, batch, loss_name=stem: batch[
                     "physics_losses"
                 ][loss_name],
-                float(config[key]),
+                float(config[f"{stem}_weight"]),
                 physics=True,
             )
         )
@@ -279,7 +283,7 @@ def make_trainer(
         forward_adapter=forward,
         loss_terms=terms,
         metric_adapter=metric,
-        checkpoint_metric="relative_l2",
+        checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={
             "pfr_normalizer": pfr.state_dict(),
             "wall_normalizer": wall.state_dict(),
@@ -301,11 +305,7 @@ def make_trainer(
 # pylint: disable-next=too-many-arguments,too-many-locals,too-many-positional-arguments
 def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     """Evaluate physical-unit fields, residuals, and saved reconstructions."""
-    scores = StreamingRegressionMetrics()
-    fields = {
-        name: StreamingRegressionMetrics()
-        for name in PFR_OUTPUTS + WALL_OUTPUTS
-    }
+    metrics_acc = CoupledPFRHeatMetrics()
     stored = {
         name: []
         for name in (
@@ -342,18 +342,15 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
             target_pfr = torch.cat(
                 (target_physical[0], target_physical[1][:, None]), dim=1
             )
-            scores.update(
-                torch.cat(
-                    [value.flatten(1) for value in predicted_physical], dim=1
-                ),
-                torch.cat(
-                    [value.flatten(1) for value in target_physical], dim=1
-                ),
-            )
-            for index, name in enumerate(PFR_OUTPUTS):
-                fields[name].update(predicted_pfr[:, index], target_pfr[:, index])
-            fields["T_solid"].update(
-                predicted_physical[2], target_physical[2]
+            metrics_acc.update(
+                pfr_physical_pred=predicted_pfr,
+                pfr_physical_ref=target_pfr,
+                wall_physical_pred=predicted_physical[2][:, None],
+                wall_physical_ref=target_physical[2][:, None],
+                pfr_norm_pred=prediction["pfr"].detach().cpu(),
+                pfr_norm_ref=batch["pfr_y"].detach().cpu(),
+                wall_norm_pred=prediction["wall"].detach().cpu(),
+                wall_norm_ref=batch["wall_y"].detach().cpu(),
             )
             count = max(0, min(cases - len(stored["z"]), len(target_pfr)))
             for index in range(count):
@@ -367,11 +364,7 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
                 ):
                     stored[key].append(value[index].numpy())
     elapsed = time.perf_counter() - started
-    metrics = scores.compute()
-    for name, value in fields.items():
-        metrics.update(
-            {f"{name}/{key}": score for key, score in value.compute().items()}
-        )
+    metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update(
         {key: value for key, value in diagnostics.items() if key.endswith("_loss")}
@@ -405,7 +398,7 @@ def main():
             evaluate=lambda trainer, data, context: evaluate_run(
                 trainer, data, context, pfr, wall, args.plot_cases
             ),
-            tune_metric="best_valid_relative_l2",
+            tune_metric="best_valid_normalized_relative_l2",
         )
 
     for variant in args.variants:

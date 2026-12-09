@@ -386,7 +386,7 @@ class Tuner:
             )
         reported = frozenset(reported_metrics())
         metric = self.config.metric
-        if metric not in reported and _METRIC_ALIASES.get(metric) not in reported:
+        if metric not in reported and _outcome_name(metric) not in reported:
             raise ValueError(
                 f"Tuning metric {metric!r} is not reported by {type(trainer).__name__}; "
                 f"it reports {', '.join(sorted(reported))}."
@@ -495,11 +495,16 @@ def _local_ray_defaults() -> None:
     )
 
 
-# Tuning metrics that a trial without a reporter may supply under its outcome's name.
-_METRIC_ALIASES = {
-    "valid_relative_l2": "validation_relative_l2",
-    "best_valid_loss": "validation_loss",
-}
+def _outcome_name(metric: str) -> str | None:
+    """The name a trial without a reporter supplies ``metric`` under in its outcome.
+
+    Trainers return their kept-epoch validation values as ``validation_<name>``,
+    which stands in for a reported ``valid_<name>`` or ``best_valid_<name>``.
+    """
+    for prefix in ("best_valid_", "valid_"):
+        if metric.startswith(prefix):
+            return "validation_" + metric[len(prefix):]
+    return None
 
 
 def _metric_payload(
@@ -507,7 +512,7 @@ def _metric_payload(
 ) -> dict[str, float | int]:
     payload = dict(values)
     if metric not in payload:
-        alias = _METRIC_ALIASES.get(metric)
+        alias = _outcome_name(metric)
         if alias is not None and alias in payload:
             payload[metric] = payload[alias]
     if metric not in payload:

@@ -21,6 +21,7 @@ from chem_operator.experiments import (
     run_operator,
     split_max_cases,
 )
+from chem_operator.models import relative_l2_loss
 from experiments.pipe_flow.common import FIELDS, PROBLEM
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
@@ -119,9 +120,9 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "batch_size": tune.choice([64, 128, 256]),
     }
     if variant == "data":
-        space["physics_weight"] = 0.0
+        space.update(pde_weight=0.0, boundary_weight=0.0)
     elif variant == "physics":
-        space["physics_weight"] = tune.loguniform(1e-4, 1e-1)
+        space.update(pde_weight=tune.loguniform(1e-4, 1e-1), boundary_weight=tune.loguniform(1e-4, 1e-1))
     else:
         raise ValueError(f"Unknown variant {variant!r}.")
     return space
@@ -169,7 +170,8 @@ def physics_losses(
 def make_trainer(
     config: Mapping[str, Any], context: Any, statistics: Normalization
 ) -> OperatorTrainer:
-    weight = float(config.get("physics_weight", 0.0))
+    pde_weight = float(config.get("pde_weight", 0.0))
+    boundary_weight = float(config.get("boundary_weight", 0.0))
 
     def pde(prediction: torch.Tensor, _target: torch.Tensor, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
         return physics_losses(prediction, batch, statistics)[0]
@@ -186,12 +188,17 @@ def make_trainer(
         lambda values: model_from_config(values, context.device),
         config,
         loss_terms=(
-            LossTerm("data_loss", lambda prediction, target, _: nn.functional.mse_loss(prediction, target)),
-            LossTerm("pde_loss", pde, weight, physics=True),
-            LossTerm("boundary_loss", boundary, weight, physics=True),
+            LossTerm("normalized_mse_loss", lambda prediction, target, _: nn.functional.mse_loss(prediction, target)),
+            LossTerm(
+                "normalized_relative_l2",
+                lambda prediction, target, _: relative_l2_loss(prediction, target, eps=1.0e-8),
+                weight=0.0,
+            ),
+            LossTerm("pde_loss", pde, pde_weight, physics=True),
+            LossTerm("boundary_loss", boundary, boundary_weight, physics=True),
         ),
         metric_adapter=physical_metrics,
-        checkpoint_metric="data_loss",
+        checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={
             "normalizer": {
                 name: getattr(statistics, name).cpu()
@@ -231,7 +238,7 @@ def main() -> None:
                     if key in ("pde_loss", "boundary_loss")
                 },
             ),
-            tune_metric="best_valid_data_loss",
+            tune_metric="best_valid_normalized_relative_l2",
         )
 
     for variant in args.variants:

@@ -121,7 +121,7 @@ def write_run(directory: Path, model: str, *, reference_scale: float = 1.0) -> P
     store.write_history(
         (
             MetricEvent(1, "train", "objective", 1.0),
-            MetricEvent(1, "val", "relative_l2", 0.5),
+            MetricEvent(1, "val", "normalized_relative_l2", 0.5),
         )
     )
     store.write_metrics({"relative_l2": 0.4})
@@ -231,10 +231,11 @@ def test_cstr_comparison_uses_mean_per_case_errors(tmp_path, monkeypatch):
 
     runs = [write_run(tmp_path, model) for model in ("deeponet", "pod_deeponet", "fno")]
     for run in runs:
-        history = [MetricEvent(1, "val", "relative_l2", 0.55)]
+        history = [MetricEvent(1, "val", "normalized_relative_l2", 0.55)]
         if run.parent.name == "fno":
+            # The FNO's pooled physical relative_l2 must not be plotted with the per-case errors.
             history = [MetricEvent(1, "val", "relative_l2", math.sqrt(2 / 101)),
-                       MetricEvent(1, "val", "data_loss", 0.55)]
+                       MetricEvent(1, "val", "normalized_relative_l2", 0.55)]
         ArtifactStore(run).write_history(history)
     curves = []
     original_save = Figure.savefig

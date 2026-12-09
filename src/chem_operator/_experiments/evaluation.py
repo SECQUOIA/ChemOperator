@@ -12,7 +12,7 @@ import torch
 from chem_operator._models.deeponet import DeepONetTrainingConfig
 from chem_operator._normalization.base import Normalizer
 
-from .metrics import StreamingRegressionMetrics
+from .metrics import StreamingMultiFieldMetrics
 from .trainers import DeepONetTrainer
 from .types import EvaluationOutcome, RunContext
 
@@ -56,21 +56,33 @@ def evaluate_deeponet(
     )
     prediction = normalizer.denormalize_flattened(normalized_prediction, "variable")
     reference = normalizer.denormalize_flattened(normalized_reference, "variable")
-    metrics = StreamingRegressionMetrics()
-    metrics.update(prediction, reference)
-    count = min(reconstruction_cases, len(data))
     first = data[0]
+    labels = tuple(str(value) for value in first["labels"])
+    if prediction.ndim < 2 or prediction.shape[-1] != len(labels):
+        raise ValueError(
+            f"DeepONet output shape {tuple(prediction.shape)} does not match "
+            f"labels {labels!r}."
+        )
+    multi = StreamingMultiFieldMetrics(labels, channel_axis=-1)
+    multi.update(
+        prediction,
+        reference,
+        normalized_prediction=normalized_prediction,
+        normalized_target=normalized_reference,
+    )
+    computed_metrics = multi.compute()
+    count = min(reconstruction_cases, len(data))
     coordinates = np.stack(
         [np.asarray(data[index]["coordinate"]) for index in range(count)]
     )
     return EvaluationOutcome(
-        metrics=metrics.compute(),
+        metrics=computed_metrics,
         reconstructions={
             "case_ids": np.arange(count),
             "coordinates": coordinates,
             "reference": reference[:count].detach().cpu().numpy(),
             "prediction": prediction[:count].detach().cpu().numpy(),
-            "labels": np.asarray(tuple(str(value) for value in first["labels"])),
+            "labels": np.asarray(labels),
         },
         inference_seconds=inference_seconds,
     )

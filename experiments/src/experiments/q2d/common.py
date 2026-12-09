@@ -447,10 +447,19 @@ def make_trainer(
     return OperatorTrainer(
         lambda cfg: model_factory(cfg, context.device),
         config,
-        loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: relative_l2_loss(
-            prediction, target, eps=RELATIVE_L2_EPS,
-        ))],
-        checkpoint_metric="data_loss",
+        loss_terms=[
+            LossTerm("normalized_relative_l2_loss", lambda prediction, target, batch: relative_l2_loss(
+                prediction, target, eps=RELATIVE_L2_EPS,
+            )),
+            LossTerm(
+                "normalized_relative_l2",
+                lambda prediction, target, batch: relative_l2_loss(
+                    prediction, target, eps=RELATIVE_L2_EPS,
+                ),
+                weight=0.0,
+            ),
+        ],
+        checkpoint_metric="normalized_relative_l2",
         metric_adapter=lambda prediction, target, batch: (
             physical(prediction),
             physical(target),
@@ -493,7 +502,7 @@ def run_model(
         ),
         search_space=search_space,
         evaluate=evaluate_run,
-        tune_metric="best_valid_data_loss",
+        tune_metric="best_valid_normalized_relative_l2",
         after_run=partial(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
             geometry=geometry, shape=shape,
@@ -713,5 +722,5 @@ def run_deeponet(
         make_trainer=trainer_factory,
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
-        tune_metric="best_valid_loss",
+        tune_metric="best_valid_normalized_relative_l2",
     ))

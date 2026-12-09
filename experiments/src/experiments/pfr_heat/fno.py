@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
-from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics, split_max_cases
+from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, split_max_cases
 from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
@@ -25,6 +25,8 @@ from experiments.pfr_heat.common import (
     raw_dataset,
     fit_normalizers,
     CoupledPFRHeatDataset,
+    CoupledPFRHeatMetrics,
+    coupled_normalized_relative_l2,
     fit_training_normalizers,
     split_factory,
 )
@@ -185,13 +187,13 @@ def physics_losses(prediction, batch, pfr_normalizer, wall_normalizer, cache):
     flux_1 = (3 * solid[:, -1] - 4 * solid[:, -2] + solid[:, -3]) / (2 * dz)
     axial = 0.5 * (flux_0.square().mean() + flux_1.square().mean())
     return {
-        "species": torch.stack([
+        "species_pde": torch.stack([
             residuals[name].square().mean()
             for name in ("flow_a", "flow_b", "flow_c")
         ]).mean(),
-        "gas": residuals["gas_energy"].square().mean(),
-        "solid": wall_residual.square().mean(),
-        "bc": torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean(),
+        "gas_energy_pde": residuals["gas_energy"].square().mean(),
+        "wall_energy_pde": wall_residual.square().mean(),
+        "boundary": torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean(),
     }
 
 
@@ -202,22 +204,24 @@ def supervised_loss(prediction, batch):
     )
 
 
-PHYSICS_WEIGHT_KEYS = ("lambda_f", "lambda_g", "lambda_s", "lambda_bc")
+# Physics terms are "<stem>_loss", weighted by the tuned "<stem>_weight".
+PHYSICS_TERMS = ("species_pde", "gas_energy_pde", "wall_energy_pde", "boundary")
+PHYSICS_WEIGHT_KEYS = ("species_pde_weight", "gas_energy_pde_weight", "wall_energy_pde_weight", "boundary_weight")
 
 
 def search_space(variant="physics"):
     space = {
-        'pfr_modes': tune.choice([8, 12, 16]), 
-        'wall_modes_z': tune.choice([8, 12, 16]), 
-        'wall_modes_r': tune.choice([4, 6]), 
-        'latent_channels': tune.choice([8, 16, 24]), 
-        'n_layers': tune.choice([3, 4, 5]), 
-        'padding': 4, #tune.choice([0, 4]), 
-        'decoder_layers': tune.choice([1, 2]), 
-        'decoder_layer_size': tune.choice([16, 32]), 
-        'learning_rate': tune.loguniform(1e-4, 5e-3), 
-        'weight_decay': tune.loguniform(1.0e-8, 1.0e-4), 
-        'batch_size': tune.choice([8, 16, 32])
+        "pfr_modes": tune.choice([8, 12, 16]), 
+        "wall_modes_z": tune.choice([8, 12, 16]), 
+        "wall_modes_r": tune.choice([4, 6]), 
+        "latent_channels": tune.choice([8, 16, 24]), 
+        "n_layers": 3, # tune.choice([3, 4, 5]),
+        "padding": 4, #tune.choice([0, 4]), 
+        "decoder_layers": tune.choice([1, 2]), 
+        "decoder_layer_size": tune.choice([16, 32]), 
+        "learning_rate": tune.loguniform(1e-4, 5e-3), 
+        "weight_decay": tune.loguniform(1.0e-8, 1.0e-4), 
+        "batch_size": tune.choice([8, 16, 32])
     }
     if variant == "data":
         space.update({key: 0.0 for key in PHYSICS_WEIGHT_KEYS})
@@ -254,25 +258,30 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
             )
         else:
             zero = prediction["pfr"].new_zeros(())
-            batch["physics_losses"] = {
-                name: zero for name in ("species", "gas", "solid", "bc")
-            }
+            batch["physics_losses"] = {name: zero for name in PHYSICS_TERMS}
         return prediction
     def metric(p, t, batch):
         pp, tt = physical_predictions(p, pfr, wall), physical_predictions(t, pfr, wall)
         return tuple(torch.cat([v.flatten(1) for v in values], dim=1) for values in (pp,tt))
-    terms = [LossTerm("data_loss", lambda p,t,b: supervised_loss(p,b))]
-    for name, key in (("species", "lambda_f"), ("gas", "lambda_g"), ("solid", "lambda_s"), ("bc", "lambda_bc")):
-        terms.append(LossTerm(name + "_loss", lambda p,t,b,n=name: b["physics_losses"][n], float(config[key]), physics=True))
+    terms = [
+        LossTerm("domain_balanced_mse_loss", lambda p, t, b: supervised_loss(p, b)),
+        LossTerm(
+            "normalized_relative_l2",
+            lambda p, t, _b: coupled_normalized_relative_l2(p, t),
+            weight=0.0,
+        ),
+    ]
+    for stem in PHYSICS_TERMS:
+        terms.append(LossTerm(f"{stem}_loss", lambda p,t,b,n=stem: b["physics_losses"][n],
+                              float(config[f"{stem}_weight"]), physics=True))
     return OperatorTrainer(lambda cfg: model_from_config(cfg,pfr,wall,context.device), config,
         batch_adapter=adapt, forward_adapter=forward, loss_terms=terms, metric_adapter=metric,
-        checkpoint_metric="relative_l2",
+        checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
 def evaluate_run(trainer, data, context, pfr, wall, cases=2):
-    scores = StreamingRegressionMetrics()
-    fields = {name: StreamingRegressionMetrics() for name in PFR_OUTPUTS + WALL_OUTPUTS}
+    metrics_acc = CoupledPFRHeatMetrics()
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
     started = time.perf_counter()
     with torch.no_grad():
@@ -282,17 +291,23 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
             ref = torch.cat((tt[0], tt[1][:,None]), dim=1)
-            scores.update(torch.cat([v.flatten(1) for v in pp],dim=1), torch.cat([v.flatten(1) for v in tt],dim=1))
-            for i,name in enumerate(PFR_OUTPUTS): fields[name].update(pred[:,i], ref[:,i])
-            fields["T_solid"].update(pp[2],tt[2])
+            metrics_acc.update(
+                pfr_physical_pred=pred,
+                pfr_physical_ref=ref,
+                wall_physical_pred=pp[2][:, None],
+                wall_physical_ref=tt[2][:, None],
+                pfr_norm_pred=prediction["pfr"].detach().cpu(),
+                pfr_norm_ref=batch["pfr_y"].detach().cpu(),
+                wall_norm_pred=prediction["wall"].detach().cpu(),
+                wall_norm_ref=batch["wall_y"].detach().cpu(),
+            )
             count = max(0,min(cases-len(stored["z"]), len(ref)))
             for i in range(count):
                 for key,value in (("pfr_reference",ref),("pfr_prediction",pred),("wall_reference",tt[2][:,None]),
                                   ("wall_prediction",pp[2][:,None]),("z",batch["z"]),("r",batch["r"])):
                     stored[key].append(value[i].numpy())
     elapsed = time.perf_counter()-started
-    metrics = scores.compute()
-    for name,value in fields.items(): metrics.update({f"{name}/{k}": v for k,v in value.compute().items()})
+    metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
     return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
@@ -315,7 +330,7 @@ def main():
             evaluate=lambda trainer,data,context: evaluate_run(
                 trainer,data,context,pfr,wall,args.plot_cases
             ),
-            tune_metric="best_valid_relative_l2",
+            tune_metric="best_valid_normalized_relative_l2",
         )
 
     for variant in args.variants:
