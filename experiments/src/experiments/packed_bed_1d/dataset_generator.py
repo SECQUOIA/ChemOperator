@@ -421,6 +421,16 @@ class PackedBed1DSim(CaseSimulator):
                 "surface_phase": self.surface_phase_name,
                 "gas_species": model.gas.species_names,
                 "surface_species": model.surf.species_names,
+                "units": {
+                    "z": "m",
+                    "rhou": "kg/(m^2 s)",
+                    "P": "Pa",
+                    "T": "K",
+                    "Y": "-",
+                    "X": "-",
+                    "Z": "-",
+                    "velocity": "m/s",
+                },
                 "solver_parameters": deepcopy(case.solver_parameters),
             },
         )
