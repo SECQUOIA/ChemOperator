@@ -260,13 +260,3 @@ including early stopping; `training_metadata.best_epoch` identifies the selected
 checkpoint. For multi-seed runs, read these fields from each `seeds/<seed>/manifest.json`.
 The existing `random_seed`, `tuning_seed`, and `seeds` fields identify the runs;
 `provenance.data_loading` and `provenance.tuning_resources` describe their resources.
-
-### Archival datasets and checkpoints (external publication gate)
-
-When freezing a benchmark release, publish the frozen HDF5 splits and trained
-checkpoints to a persistent external repository (such as Zenodo or Hugging
-Face) together with the pinned Git commit SHA and the SHA-256 dataset
-fingerprints recorded in `manifest.json["dataset_fingerprints"]`. Archival
-publication and DOI pinning are tracked separately under Issue #52 once final
-benchmark runs complete; until that external archive is published, no archive
-DOI or URL is claimed in this repository.
