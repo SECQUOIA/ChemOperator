@@ -138,15 +138,12 @@ def _cpu_model_name() -> str:
 def hardware_metadata(device: str | torch.device) -> dict[str, Any]:
     """Describe the hardware visible to the current process."""
     resolved = resolve_device(device)
-    vm = psutil.virtual_memory()
     cpu_model = _cpu_model_name()
     metadata: dict[str, Any] = {
         "platform": platform.platform(),
-        "processor": cpu_model,
         "cpu_model": cpu_model,
         "logical_cpu_count": os.cpu_count(),
-        "total_ram_bytes": int(vm.total),
-        "available_ram_bytes": int(vm.available),
+        "total_ram_bytes": int(psutil.virtual_memory().total),
         "device_type": resolved.type,
     }
     if resolved.type == "cuda":

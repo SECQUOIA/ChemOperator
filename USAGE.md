@@ -252,7 +252,7 @@ no options, checks a processed batch and reconstruction round trip, and writes
 
 Every canonical run writes a validated `manifest.json` recording the Git commit,
 worktree state, dependency lock hash, and hardware. Hardware includes the CPU
-model, logical CPU count, system RAM (`total_ram_bytes`, `available_ram_bytes`),
+model (`cpu_model`), logical CPU count, total system RAM (`total_ram_bytes`),
 and GPU details when CUDA is active.
 
 `training_metadata.executed_epochs` records the number of epochs actually run,

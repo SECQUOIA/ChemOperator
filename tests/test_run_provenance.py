@@ -18,11 +18,8 @@ def test_hardware_metadata_includes_system_ram_and_cpu_model(
     meta = hardware_metadata("cpu")
     assert isinstance(meta["total_ram_bytes"], int)
     assert meta["total_ram_bytes"] > 0
-    assert isinstance(meta["available_ram_bytes"], int)
-    assert 0 <= meta["available_ram_bytes"] <= meta["total_ram_bytes"]
     assert meta["logical_cpu_count"] is None or meta["logical_cpu_count"] > 0
     assert isinstance(meta["cpu_model"], str) and len(meta["cpu_model"]) > 0
-    assert meta["processor"] == meta["cpu_model"]
 
     # Architecture-only or empty platform.processor() on Linux falls back to /proc/cpuinfo
     fake_cpuinfo = tmp_path / "cpuinfo"
@@ -41,7 +38,6 @@ def test_hardware_metadata_includes_system_ram_and_cpu_model(
     monkeypatch.setattr(device_module, "Path", _patched_path)
     meta_linux = hardware_metadata("cpu")
     assert meta_linux["cpu_model"] == "AMD EPYC 7763 64-Core Processor"
-    assert meta_linux["processor"] == "AMD EPYC 7763 64-Core Processor"
     assert meta_linux["device_name"] == "AMD EPYC 7763 64-Core Processor"
 
     # Empty processor + missing cpuinfo + empty machine falls back explicitly to "unavailable"
