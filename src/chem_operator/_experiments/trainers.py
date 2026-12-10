@@ -27,7 +27,7 @@ from chem_operator._models.deeponet import (
 from chem_operator._models.pod import PODTransform
 from chem_operator._models.training import train_deeponet_lazy
 
-from .device import resolve_device, seed_worker
+from .device import ForwardTimer, resolve_device, seed_worker
 from .metrics import History, MetricEvent, StreamingRegressionMetrics
 from .types import RunContext, TrainingOutcome
 
@@ -289,14 +289,22 @@ class DeepONetTrainer:
             },
         )
 
-    def predict(self, data: Any, context: RunContext) -> torch.Tensor:
+    def predict(
+        self,
+        data: Any,
+        context: RunContext,
+        *,
+        batch_size: int | None = None,
+        timer: ForwardTimer | None = None,
+    ) -> torch.Tensor:
+        """Predict normalized outputs; ``timer`` accumulates the model calls."""
         if self.model is None or self.coordinate_scaler is None:
             raise RuntimeError("Fit or load a DeepONet checkpoint before prediction.")
         device = resolve_device(context.device)
         self.model.to(device=device, dtype=context.dtype).eval()
         loader = make_deeponet_dataloader(
             data,
-            batch_size=self.config.batch_size,
+            batch_size=self.config.batch_size if batch_size is None else batch_size,
             shuffle=False,
             coordinate_scaler=self.coordinate_scaler,
             target_transform=self.target_transform,
@@ -312,7 +320,7 @@ class DeepONetTrainer:
             for batch in loader:
                 branch = batch["branch"].to(device=device, dtype=context.dtype)
                 trunk = batch["trunk"].to(device=device, dtype=context.dtype)
-                prediction = self.model((branch, trunk))
+                prediction = self.model((branch, trunk)) if timer is None else timer(self.model, (branch, trunk))
                 if self.pod is not None:
                     prediction = self.pod.unflatten_tensor(prediction)
                 else:
@@ -940,14 +948,22 @@ class OperatorTrainer:
             generator=torch.Generator(device="cpu").manual_seed(seed),
         )
 
-    def predict(self, data: Any, context: RunContext) -> Any:
+    def predict(
+        self,
+        data: Any,
+        context: RunContext,
+        *,
+        batch_size: int | None = None,
+        timer: ForwardTimer | None = None,
+    ) -> Any:
+        """Predict normalized outputs; ``timer`` accumulates the model calls."""
         if self.model is None:
             raise RuntimeError("Fit or load an FNO checkpoint before prediction.")
         device = resolve_device(context.device)
         _move_operator_model(self.model, device, context.dtype).eval()
         loader = self._loader(
             data,
-            batch_size=int(self.config["batch_size"]),
+            batch_size=int(self.config["batch_size"]) if batch_size is None else batch_size,
             shuffle=False,
             seed=context.seed,
             context=context,
@@ -956,7 +972,8 @@ class OperatorTrainer:
         with torch.no_grad():
             for raw_batch in loader:
                 inputs, _, _ = self.batch_adapter(raw_batch, device, context.dtype)
-                predictions.append(_detach_cpu(_call_model(self.model, inputs)))
+                output = _call_model(self.model, inputs) if timer is None else timer(_call_model, self.model, inputs)
+                predictions.append(_detach_cpu(output))
         if not predictions:
             raise RuntimeError("Prediction loader produced no batches.")
         return _concatenate_batches(predictions)

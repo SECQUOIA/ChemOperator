@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Mapping
 
 import numpy as np
@@ -12,11 +11,14 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
+    DEFAULT_EVALUATION_BATCH_SIZE,
     EvaluationOutcome,
+    ForwardTimer,
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
     StreamingMultiFieldMetrics,
+    TimingRecorder,
     parse_operator_args,
     reader_split,
     run_operator,
@@ -177,10 +179,9 @@ def evaluate(
         "reference": [],
         "prediction": [],
     }
-    started = time.perf_counter()
-    predicted = trainer.predict(data, context)
-    inference_seconds = time.perf_counter() - started
-    loader = DataLoader(data, batch_size=int(trainer.config["batch_size"]))
+    timer = ForwardTimer(context.device)
+    predicted = trainer.predict(data, context, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, timer=timer)
+    loader = DataLoader(data, batch_size=DEFAULT_EVALUATION_BATCH_SIZE)
     offset = 0
     for batch in loader:
         count = len(batch["y"])
@@ -208,13 +209,15 @@ def evaluate(
             **{name: np.asarray(values) for name, values in arrays.items()},
             "labels": np.asarray(data.labels),
         },
-        inference_seconds=inference_seconds,
+        inference_seconds=timer.seconds,
     )
 
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    normalizer = prepare_normalizer(args)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = prepare_normalizer(args)
 
     def open_split(split, cache):
         return reader_split(
@@ -233,7 +236,7 @@ def main() -> None:
         search_space=search_space(),
         evaluate=evaluate_run,
         tune_metric="best_valid_normalized_relative_l2",
-    ))
+    ), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

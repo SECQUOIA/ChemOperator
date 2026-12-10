@@ -15,6 +15,7 @@ from chem_operator.experiments import (
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
+    TimingRecorder,
     evaluate_fields,
     parse_operator_args,
     reader_split,
@@ -214,8 +215,10 @@ def make_trainer(
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
-    training = load_physics_split(args.data_dir, "train", split_max_cases(args, "train"))
-    statistics = fit_physics_normalization(training)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        training = load_physics_split(args.data_dir, "train", split_max_cases(args, "train"))
+        statistics = fit_physics_normalization(training)
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
@@ -242,7 +245,7 @@ def main() -> None:
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

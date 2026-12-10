@@ -9,7 +9,7 @@ import torch
 
 from chem_operator.models import DeepXDEPODDeepONet, PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
-from chem_operator.experiments import parse_operator_args, split_max_cases
+from chem_operator.experiments import TimingRecorder, parse_operator_args, split_max_cases
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     PROBLEM,
@@ -72,14 +72,18 @@ def search_space(pod: PODTransform) -> dict[str, Any]:
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    normalizer, n_radial = prepare_rollout_run(args)
-    pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, split_max_cases(args, "train"))
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer, n_radial = prepare_rollout_run(args)
+    with prep.measure("pod_seconds"):
+        pod = fit_rollout_pod(args.data_dir, normalizer, n_radial, split_max_cases(args, "train"))
     validation = validation_trajectories(args, n_radial)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: PODRolloutDeepXDETrainer(config, normalizer, n_radial, pod,
                                                          validation=validation),
         search_space(pod),
+        prep_timings=prep.timings,
     )
 
 

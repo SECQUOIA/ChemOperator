@@ -259,6 +259,7 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
     def run_case(  # pylint: disable=too-many-locals
         self, case: CaseParameters
     ) -> SimulationRecord:
+        case_tic = time.perf_counter()
         radius = float(case.geometry["radius"])
         length = float(case.geometry["length"])
         pressure_drop = float(case.controls["pressure_drop"])
@@ -290,7 +291,7 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
         viscous_time_scale = radius**2 / kinematic_viscosity
         pressure_gradient = -pressure_drop / length
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
         normalized_velocity = self.dimensionless_velocity(
             n_time_points=n_time_points,
             n_radial_points=n_radial_points,
@@ -311,7 +312,7 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
             )
         )
         flow_rate = normalized_flow_rate * diagnostics["steady_flow_rate"]
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         return SimulationRecord(
             coordinates={
@@ -333,7 +334,9 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
                 }
             ),
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": solver_toc - solver_tic,
+                "case_wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
                 "equation": "transient Hagen-Poiseuille startup flow",
                 "solver": "analytical Fourier-Bessel series",
                 "reference": STARTUP_REFERENCE,

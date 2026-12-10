@@ -54,6 +54,8 @@ from chem_operator._experiments import (
     default_batch_size,
     default_fno_batch_adapter,
     default_metric_adapter,
+    DEFAULT_EVALUATION_BATCH_SIZE,
+    ForwardTimer,
     deeponet_training_config,
     dependency_lock_hash,
     final_metrics,

@@ -42,8 +42,8 @@ from .data_loading import (
     estimate_cache_nbytes,
     resolve_data_cache,
 )
-from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker
-from .evaluation import deeponet_training_config, evaluate_deeponet
+from .device import ForwardTimer, hardware_metadata, resolve_device, resolve_dtype, seed_worker
+from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE, deeponet_training_config, evaluate_deeponet
 from .metrics import (
     History,
     MetricEvent,
@@ -135,6 +135,8 @@ __all__ = [
     "default_batch_size",
     "default_fno_batch_adapter",
     "default_metric_adapter",
+    "DEFAULT_EVALUATION_BATCH_SIZE",
+    "ForwardTimer",
     "deeponet_training_config",
     "dependency_lock_hash",
     "final_metrics",

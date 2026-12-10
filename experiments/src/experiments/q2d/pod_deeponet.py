@@ -9,7 +9,7 @@ import torch
 
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import parse_operator_args, split_max_cases
+from chem_operator.experiments import TimingRecorder, parse_operator_args, split_max_cases
 from experiments.q2d.common import (
     PROBLEM,
     deeponet_data,
@@ -49,11 +49,14 @@ def search_space(pod_components: int) -> dict[str, Any]:
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
     train_cases = split_max_cases(args, "train")
-    normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, train_cases)
-    pod = prepare_pod(args.data_dir, normalizer, geometry, coordinates, train_cases)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer, geometry, coordinates = prepare_deeponet_data(args.data_dir, train_cases)
+    with prep.measure("pod_seconds"):
+        pod = prepare_pod(args.data_dir, normalizer, geometry, coordinates, train_cases)
     run_deeponet(
         args, MODEL_ID, search_space(pod.n_components), normalizer, geometry,
-        coordinates, pod=pod,
+        coordinates, pod=pod, prep_timings=prep.timings,
     )
 
 

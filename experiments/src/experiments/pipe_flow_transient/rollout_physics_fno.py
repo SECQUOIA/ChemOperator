@@ -16,7 +16,7 @@ from physicsnemo.models.fno import FNO
 from ray import tune
 from torch import nn
 
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, split_max_cases
+from chem_operator.experiments import OperatorExperiment, TimingRecorder, parse_operator_args, run_operator, split_max_cases
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     FIELD_NAMES,
@@ -107,7 +107,9 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
     pde_name, n_radial, radial_spacing = rollout_grid(args)
     dataset_factory = rollout_split_factory(args, normalizer, n_radial)
     validation = validation_trajectories(args, n_radial)
@@ -130,7 +132,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

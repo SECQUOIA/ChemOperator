@@ -9,6 +9,7 @@ from ray import tune
 
 from chem_operator.experiments import (
     OperatorExperiment,
+    TimingRecorder,
     parse_operator_args,
     run_operator,
     split_max_cases,
@@ -80,7 +81,9 @@ def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     train_cases = split_max_cases(args, "train")
-    normalizer = fit_normalizer(args.data_dir, train_cases)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = fit_normalizer(args.data_dir, train_cases)
     # One sample per case: the PDE name and first profile match the rollout
     # windows without reading every one-step pair.
     raw = raw_dataset(args.data_dir, "train", full_trajectory=True, max_cases=train_cases)
@@ -115,7 +118,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

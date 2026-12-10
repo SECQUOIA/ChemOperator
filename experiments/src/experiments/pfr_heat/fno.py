@@ -1,7 +1,6 @@
 """Coupled PhysicsNeMo FNO reactor and FNO wall experiment."""
 
 from __future__ import annotations
-import time
 from physicsnemo.models.fno import FNO
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 from ray import tune
@@ -11,9 +10,10 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, split_max_cases
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator
+from chem_operator.experiments import ForwardTimer, OperatorExperiment, TimingRecorder, parse_operator_args, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
+    EVALUATION_BATCH_SIZE,
     PROBLEM,
     PFR_INPUTS,
     PFR_OUTPUTS,
@@ -283,10 +283,11 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
 def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     metrics_acc = CoupledPFRHeatMetrics()
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
-    started = time.perf_counter()
+    model = trainer.model.to(context.device).eval()
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
-            prediction = trainer.model(batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
+        for batch in DataLoader(data, batch_size=EVALUATION_BATCH_SIZE):
+            prediction = timer(model, batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
             pp = tuple(v.cpu() for v in physical_predictions(prediction, pfr, wall))
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
@@ -306,17 +307,18 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
                 for key,value in (("pfr_reference",ref),("pfr_prediction",pred),("wall_reference",tt[2][:,None]),
                                   ("wall_prediction",pp[2][:,None]),("z",batch["z"]),("r",batch["r"])):
                     stored[key].append(value[i].numpy())
-    elapsed = time.perf_counter()-started
     metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
     return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
-        "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, elapsed)
+        "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, timer.seconds)
 
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -334,7 +336,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 if __name__ == "__main__":
     main()

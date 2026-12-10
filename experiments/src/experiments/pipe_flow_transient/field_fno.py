@@ -7,7 +7,7 @@ from neuralop.models import FNO
 from ray import tune
 import torch
 from chem_operator.experiments import OperatorTrainer, LossTerm, split_max_cases
-from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args
+from chem_operator.experiments import OperatorExperiment, TimingRecorder, run_operator, evaluate_fields, parse_operator_args
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
@@ -58,7 +58,9 @@ def make_trainer(config, context, normalizer):
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__)
-    normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = fit_normalizer(args.data_dir, split_max_cases(args, "train"))
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=field_split_factory(args, normalizer),
@@ -66,7 +68,7 @@ def main():
         search_space=search_space(),
         evaluate=lambda trainer, data, context: evaluate_fields(trainer, data, context,
             labels=FIELD_NAMES, coordinate_names=("t", "r"), cases=args.plot_cases),
-        tune_metric="best_valid_normalized_relative_l2"))
+        tune_metric="best_valid_normalized_relative_l2"), prep_timings=prep.timings)
 
 if __name__ == "__main__":
     main()

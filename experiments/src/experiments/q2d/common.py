@@ -28,6 +28,7 @@ from chem_operator.experiments import (
     OperatorExperiment,
     OperatorProblem,
     RunContext,
+    TimingRecorder,
     deeponet_training_config,
     evaluate_fields,
     reader_split,
@@ -477,8 +478,10 @@ def run_model(
     ``after_run`` receives the trainer and result, plus the prepared data
     directory, normalizer, geometry, and training shape as keyword arguments.
     """
-    normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5",
-                                                 split_max_cases(args, "train"))
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5",
+                                                     split_max_cases(args, "train"))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
@@ -491,7 +494,7 @@ def run_model(
     def evaluate_run(trainer: OperatorTrainer, data: FNOAdapter, context: Any):
         return evaluate_fields(
             trainer, data, context, labels=OUTPUT_LABELS, coordinate_names=COORDINATE_NAMES,
-            cases=args.plot_cases, normalized_relative_l2=True,
+            cases=args.plot_cases, batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
         )
 
     run_operator(args, PROBLEM, OperatorExperiment(
@@ -507,7 +510,7 @@ def run_model(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
             geometry=geometry, shape=shape,
         ) if after_run is not None else None,
-    ))
+    ), prep_timings=prep.timings)
 
 
 class Q2DDeepONetAdapter(Dataset):
@@ -681,8 +684,8 @@ def evaluate_q2d_deeponet(
         trainer, _DeepONetFields(data, adapter), context,
         labels=adapter.labels, coordinate_names=COORDINATE_NAMES, cases=cases,
         batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
-        predict=lambda trained, _, run_context: adapter.field_output(
-            trained.predict(data, run_context)
+        predict=lambda trained, _, run_context, timer: adapter.field_output(
+            trained.predict(data, run_context, batch_size=EVALUATION_BATCH_SIZE, timer=timer)
         ),
     )
 
@@ -696,6 +699,7 @@ def run_deeponet(
     coordinates: tuple[torch.Tensor, torch.Tensor],
     *,
     pod: PODTransform | None = None,
+    prep_timings: Mapping[str, float] | None = None,
 ) -> RunContext:
     """Run the fixed-mesh DeepXDE tuning and final training on the shared workflow."""
     shape = tuple(len(value) for value in coordinates)
@@ -723,4 +727,4 @@ def run_deeponet(
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
         tune_metric="best_valid_normalized_relative_l2",
-    ))
+    ), prep_timings=prep_timings)

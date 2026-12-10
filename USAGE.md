@@ -141,6 +141,26 @@ Each record from `comparison_records(...)` carries the fraction as
 fraction. Plot `--recent`, `--train-config recent`, and the paper tables skip
 runs below 1, so pass ablation runs explicitly.
 
+### Timings
+
+A run's `manifest.json` records these under `timings`, besides tuning and final
+training time:
+
+- `preprocessing_seconds`: one-time work before tuning, such as fitting the
+  normalizer and POD bases, itemized in `provenance.preprocessing_timings`. A
+  multi-seed run records it once, on the parent.
+- `inference_seconds`: time spent in model calls on the test set, synchronized
+  on GPUs, at a fixed evaluation batch size (16; pfr_heat and Q2D use their own
+  smaller size). Rollouts count only their recursive rollouts. Older runs also
+  timed data loading and metrics, so their values aren't comparable.
+- `evaluation_seconds`: the whole test evaluation, including data loading,
+  metrics and physics diagnostics.
+
+Each generated case keeps `wall_time` as before: the solver alone, or the whole
+solver wrapper for Q2D. Newly generated cases also record `solver_wall_time` (the
+solver alone) and `case_wall_time` (the whole case). The Q2D cost model adds
+`preprocessing_seconds` to the offline cost.
+
 ## Plotting
 
 Use repeated `--run` paths to compare compatible runs, or `--recent` to select

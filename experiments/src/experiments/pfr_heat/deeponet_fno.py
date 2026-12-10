@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -17,15 +16,18 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from chem_operator.experiments import (
+    ForwardTimer,
     OperatorTrainer,
     EvaluationOutcome,
     LossTerm,
     OperatorExperiment,
+    TimingRecorder,
     parse_operator_args,
     run_operator,
     split_max_cases,
 )
 from experiments.pfr_heat.common import (
+    EVALUATION_BATCH_SIZE,
     EXPECTED_PDES,
     PFR_INPUTS,
     PFR_OUTPUTS,
@@ -317,12 +319,12 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
             "r",
         )
     }
-    started = time.perf_counter()
+    model = trainer.model.to(context.device).eval()
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(
-            data, batch_size=int(trainer.config["batch_size"])
-        ):
-            prediction = trainer.model(
+        for batch in DataLoader(data, batch_size=EVALUATION_BATCH_SIZE):
+            prediction = timer(
+                model,
                 batch["pfr_branch"].to(context.device),
                 batch["z"].to(context.device),
                 batch["wall_conditions"].to(context.device),
@@ -363,7 +365,6 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
                     ("r", batch["r"]),
                 ):
                     stored[key].append(value[index].numpy())
-    elapsed = time.perf_counter() - started
     metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update(
@@ -377,14 +378,16 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
             "pfr_labels": np.asarray(PFR_OUTPUTS),
             "wall_labels": np.asarray(WALL_OUTPUTS),
         },
-        elapsed,
+        timer.seconds,
     )
 
 
 def main():
     """Tune, train, and evaluate a canonical hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -402,7 +405,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant))
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

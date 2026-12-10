@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,9 +11,14 @@ import torch
 from chem_operator._models.deeponet import DeepONetTrainingConfig
 from chem_operator._normalization.base import Normalizer
 
+from .device import ForwardTimer
 from .metrics import StreamingMultiFieldMetrics
 from .trainers import DeepONetTrainer
 from .types import EvaluationOutcome, RunContext
+
+# Inference is timed at one batch size for every model, so tuned training batch
+# sizes don't confound latency comparisons.
+DEFAULT_EVALUATION_BATCH_SIZE = 16
 
 
 def deeponet_training_config(
@@ -48,9 +52,8 @@ def evaluate_deeponet(
 ) -> EvaluationOutcome:
     if reconstruction_cases < 1:
         raise ValueError("reconstruction_cases must be positive.")
-    started = time.perf_counter()
-    normalized_prediction = trainer.predict(data, context)
-    inference_seconds = time.perf_counter() - started
+    timer = ForwardTimer(context.device)
+    normalized_prediction = trainer.predict(data, context, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, timer=timer)
     normalized_reference = torch.stack(
         [torch.as_tensor(data[index]["target"]) for index in range(len(data))]
     )
@@ -84,8 +87,8 @@ def evaluate_deeponet(
             "prediction": prediction[:count].detach().cpu().numpy(),
             "labels": np.asarray(labels),
         },
-        inference_seconds=inference_seconds,
+        inference_seconds=timer.seconds,
     )
 
 
-__all__ = ["deeponet_training_config", "evaluate_deeponet"]
+__all__ = ["DEFAULT_EVALUATION_BATCH_SIZE", "deeponet_training_config", "evaluate_deeponet"]

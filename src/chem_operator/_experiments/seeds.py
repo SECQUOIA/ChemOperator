@@ -127,6 +127,7 @@ def train_final(
     tuning: TuningOutcome | None,
     train_one: SeedTrainer,
     train_config_source: str = "best",
+    preprocessing_seconds: float | None = None,
 ) -> tuple[ExperimentResult, ...]:
     """Run final training once (flat) or once per ``stages.seeds`` (nested)."""
     if stages.seeds is None:
@@ -141,6 +142,7 @@ def train_final(
         config=config,
         tuning=tuning,
         train_config_source=train_config_source,
+        preprocessing_seconds=preprocessing_seconds,
     )
 
 

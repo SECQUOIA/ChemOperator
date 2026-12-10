@@ -33,7 +33,7 @@ class _StubTrainer:
     def __init__(self, prediction: torch.Tensor):
         self._prediction = prediction
 
-    def predict(self, data, context):
+    def predict(self, data, context, *, batch_size=None, timer=None):
         return self._prediction
 
 
