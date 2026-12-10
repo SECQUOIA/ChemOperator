@@ -142,6 +142,8 @@ def test_run_seeds_writes_nested_children_and_parent_summary(tmp_path: Path) -> 
     parent = runner.artifacts.read_manifest()
     assert parent["status"] == "completed"
     assert parent["seeds"] == [1, 3]
+    assert "requested_seeds" not in parent["provenance"]
+    assert "executed_epochs_by_seed" not in parent["provenance"]
     assert parent["tuning_seed"] == 1
     assert parent["random_seed"] == 1
     assert parent["provenance"]["train_config_source"] == "unit-test"
@@ -152,6 +154,8 @@ def test_run_seeds_writes_nested_children_and_parent_summary(tmp_path: Path) -> 
         child = ArtifactStore(root.seed_child(seed))
         manifest = child.read_manifest()
         assert manifest["random_seed"] == seed
+        assert manifest["training_metadata"]["executed_epochs"] == 1
+        assert manifest["training_metadata"]["best_epoch"] == 1
         assert manifest["provenance"]["parent_run_id"] == "multi"
         assert child.read_best_config()["seed"] == seed
         child.validate_complete()
@@ -166,7 +170,13 @@ def test_run_seeds_resumes_by_skipping_completed_children(tmp_path: Path) -> Non
     runner = ExperimentRunner(root, spec(tmp_path))
     runner.run_seeds((1,), train_one, config={"seed": 1})
     first_stamp = ArtifactStore(root.seed_child(1)).read_manifest()["completed_at"]
+    # Extending with a different CLI seed must retain the original tuning seed.
+    changed_context = RunContext.create(
+        tmp_path, problem="synthetic", model="fno", run_id="multi", seed=9, device="cpu"
+    )
+    runner = ExperimentRunner(changed_context, spec(tmp_path))
     results = runner.run_seeds((1, 2), train_one, config={"seed": 1})
+    assert runner.artifacts.read_manifest()["tuning_seed"] == 1
     assert [result.context.seed for result in results] == [2]
     assert ArtifactStore(root.seed_child(1)).read_manifest()["completed_at"] == first_stamp
     assert runner.artifacts.read_manifest()["seeds"] == [1, 2]

@@ -180,6 +180,7 @@ def test_operator_trainer_implements_contract_and_verifies_checkpoint(
     assert isinstance(trainer, Trainer)
     run_context = context(tmp_path, "fno")
     outcome = trainer.fit(TinyFields(), TinyFields(), run_context)
+    assert outcome.metadata["executed_epochs"] == 2
     assert outcome.metadata["checkpoint_reload_verified"] is True
     assert outcome.checkpoint.name == "checkpoint.pt"
     assert {event.metric for event in outcome.history} >= {
@@ -202,7 +203,8 @@ def test_workflow_stages_reject_invalid_plot_count() -> None:
         WorkflowStages(plot_cases=0)
 
 
-def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("epoch_source", ["trainer", "sparse_history", "history_fallback"])
+def test_experiment_runner_publishes_complete_run(tmp_path: Path, monkeypatch, epoch_source: str) -> None:
     run_context = context(tmp_path, "fno")
     spec = ExperimentSpec(
         problem_id="synthetic",
@@ -223,7 +225,12 @@ def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
     )
     trainer = OperatorTrainer(
         lambda config: torch.nn.Conv2d(1, 1, kernel_size=1),
-        {"epochs": 1, "batch_size": 2, "learning_rate": 1.0e-2},
+        {
+            "epochs": 10,
+            "batch_size": 2,
+            "learning_rate": 0.0,
+        },
+        early_stopping_patience=1,
     )
 
     def evaluate(trained, data, evaluation_context):
@@ -245,6 +252,21 @@ def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
             inference_seconds=started,
         )
 
+    if epoch_source != "trainer":
+        from dataclasses import replace
+
+        original_fit = trainer.fit
+
+        def fit(*args, **kwargs):
+            outcome = original_fit(*args, **kwargs)
+            if epoch_source == "sparse_history":
+                return replace(outcome, history=tuple(e for e in outcome.history if e.epoch == 1))
+            metadata = dict(outcome.metadata)
+            metadata.pop("executed_epochs")
+            return replace(outcome, metadata=metadata)
+
+        monkeypatch.setattr(trainer, "fit", fit)
+
     runner = ExperimentRunner(run_context, spec)
     runner.start(timings={"tuning_seconds": 2.5})
     from dataclasses import replace
@@ -263,6 +285,10 @@ def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
     loaded = load_run(result.context.paths.run_dir)
     assert loaded.manifest["timings"]["tuning_seconds"] == 2.5
     assert loaded.manifest["parameter_count"] == 2
+    # A fixed model selects epoch 1, then stops at epoch 2 despite a budget of 10.
+    assert loaded.manifest["training_metadata"]["executed_epochs"] == 2
+    assert loaded.manifest["training_metadata"]["best_epoch"] == 1
+    assert "executed_epochs" not in loaded.manifest["provenance"]
     assert loaded.metrics[0]["metric"] == "relative_l2"
 
 

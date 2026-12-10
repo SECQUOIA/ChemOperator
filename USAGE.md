@@ -247,3 +247,16 @@ For a preprocessing diagnostic on configured reactor datasets, run
 `uv run python experiments/src/experiments/diagnostics/processing.py`. It takes
 no options, checks a processed batch and reconstruction round trip, and writes
 `experiments/src/experiments/diagnostics/processing.png`.
+
+## Run provenance
+
+Every canonical run writes a validated `manifest.json` recording the Git commit,
+worktree state, dependency lock hash, and hardware. Hardware includes the CPU
+model (`cpu_model`), logical CPU count, total system RAM (`total_ram_bytes`),
+and GPU details when CUDA is active.
+
+`training_metadata.executed_epochs` records the number of epochs actually run,
+including early stopping; `training_metadata.best_epoch` identifies the selected
+checkpoint. For multi-seed runs, read these fields from each `seeds/<seed>/manifest.json`.
+The existing `random_seed`, `tuning_seed`, and `seeds` fields identify the runs;
+`provenance.data_loading` and `provenance.tuning_resources` describe their resources.

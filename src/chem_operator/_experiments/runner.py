@@ -223,7 +223,15 @@ class ExperimentRunner:
             self.artifacts.update_manifest(
                 parameter_count=parameter_count,
                 timings=offline_timings,
-                training_metadata=dict(training.metadata),
+                training_metadata={
+                    **dict(training.metadata),
+                    "executed_epochs": (
+                        int(training.metadata["executed_epochs"])
+                        if training.metadata.get("executed_epochs") is not None
+                        else max((event.epoch for event in training.history), default=0)
+                    ),
+                    "best_epoch": int(training.best_epoch),
+                },
             )
             started = time.perf_counter()
             evaluation = evaluator(trainer, test, self.context)
@@ -287,7 +295,11 @@ class ExperimentRunner:
         try:
             manifest = self.artifacts.read_manifest()
             self.artifacts.update_manifest(
-                tuning_seed=self.context.seed,
+                tuning_seed=(
+                    self.context.seed
+                    if tuning is not None
+                    else manifest.get("tuning_seed", manifest["random_seed"])
+                ),
                 provenance={
                     **manifest.get("provenance", {}),
                     "train_config_source": train_config_source,
