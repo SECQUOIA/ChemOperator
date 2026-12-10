@@ -389,9 +389,6 @@ class CMRSim(CaseSimulator):
                 metadata_extra={
                     "mechanism": case.mechanism_parameters.get("GASCTIFILE_LUMEN"),
                     "solver_mode": "tutorial_reference",
-                    "wall_time_scope": "tutorial_reference",
-                    "solver_wall_time": None,
-                    "solver_wall_time_scope": "unavailable",
                     "solver_parameters": deepcopy(case.solver_parameters),
                 },
             )
@@ -438,10 +435,7 @@ class CMRSim(CaseSimulator):
                 {
                     "wall_time": toc - tic,
                     "case_wall_time": toc - tic,
-                    "case_wall_time_scope": "end_to_end_wrapper",
                     "solver_wall_time": solver_toc - solver_tic,
-                    "wall_time_scope": "end_to_end_wrapper",
-                    "solver_wall_time_scope": "solver_subprocess",
                     "solver_command": command,
                     "solver_stdout": completed.stdout[-4000:],
                     "solver_stderr": completed.stderr[-4000:],

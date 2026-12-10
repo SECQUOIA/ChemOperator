@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
-from argparse import Namespace
-from dataclasses import replace
 import json
 import subprocess
 import sys
+from argparse import Namespace
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
+from experiments.q2d import common, deeponet, fno, plot, pod_deeponet
+from experiments.q2d.dataset_generator import CMRSim
 
 from chem_operator.datasets import SimulationDatasetGenerator, SimulationRecord
 from chem_operator.experiments import (
-    DeepONetTrainer, ExperimentRunner, RunContext, deeponet_training_config,
-    evaluate_fields, load_run, operator_spec, unwrap_dataset, validate_model_comparison,
+    DeepONetTrainer,
+    ExperimentRunner,
+    RunContext,
+    deeponet_training_config,
+    evaluate_fields,
+    load_run,
+    operator_spec,
+    unwrap_dataset,
+    validate_model_comparison,
 )
-from experiments.q2d.dataset_generator import CMRSim
 from chem_operator.normalization import normalizer_from_state_dict
-from experiments.q2d import common, deeponet, fno, plot, pod_deeponet
 
 
 def record(offset=0.0):
@@ -132,7 +139,7 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
         predictions = torch.stack([test[i]["target"] for i in range(len(test))])
 
         class SavedPredictions:
-            def predict(self, data, context, *, batch_size=None):
+            def predict(self, data, context, *, batch_size=None, timer=None):
                 return predictions
 
         # Simulate DeepXDE changing the default device without requiring CUDA.
@@ -157,7 +164,7 @@ def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp
 
     def evaluate(test, predictions, *, layout):
         class SavedPredictions:
-            def predict(self, data, context, *, batch_size=None):
+            def predict(self, data, context, *, batch_size=None, timer=None):
                 return predictions
 
         if layout == "fields":
@@ -168,7 +175,7 @@ def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp
             SavedPredictions(), adapter.dataset, context, labels=adapter.labels,
             coordinate_names=common.COORDINATE_NAMES, cases=2,
             batch_size=common.EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
-            predict=lambda trained, _, run_context: adapter.field_output(
+            predict=lambda trained, _, run_context, timer: adapter.field_output(
                 trained.predict(test, run_context)),
         )
 

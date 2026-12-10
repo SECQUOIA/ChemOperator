@@ -141,6 +141,26 @@ Each record from `comparison_records(...)` carries the fraction as
 fraction. Plot `--recent`, `--train-config recent`, and the paper tables skip
 runs below 1, so pass ablation runs explicitly.
 
+### Timings
+
+A run's `manifest.json` records these under `timings`, besides tuning and final
+training time:
+
+- `preprocessing_seconds`: one-time work before tuning, such as fitting the
+  normalizer and POD bases, itemized in `provenance.preprocessing_timings`. A
+  multi-seed run records it once, on the parent.
+- `inference_seconds`: time spent in model calls on the test set, synchronized
+  on GPUs, at a fixed evaluation batch size (16; pfr_heat and Q2D use their own
+  smaller size). Rollouts count only their recursive rollouts. Older runs also
+  timed data loading and metrics, so their values aren't comparable.
+- `evaluation_seconds`: the whole test evaluation, including data loading,
+  metrics and physics diagnostics.
+
+Each generated case keeps `wall_time` as before: the solver alone, or the whole
+solver wrapper for Q2D. Newly generated cases also record `solver_wall_time` (the
+solver alone) and `case_wall_time` (the whole case). The Q2D cost model adds
+`preprocessing_seconds` to the offline cost.
+
 ## Plotting
 
 Use repeated `--run` paths to compare compatible runs, or `--recent` to select
@@ -227,60 +247,3 @@ For a preprocessing diagnostic on configured reactor datasets, run
 `uv run python experiments/src/experiments/diagnostics/processing.py`. It takes
 no options, checks a processed batch and reconstruction round trip, and writes
 `experiments/src/experiments/diagnostics/processing.png`.
-
-## Timing boundaries and cost reconciliation
-
-Canonical runs separate wall-clock durations into explicit manifest stages:
-
-- `timings.preprocessing_seconds` (`T_prep`): one-time training-split normalizer
-  fitting plus optional incremental POD basis construction (recorded once on
-  multi-seed parents, with component breakdown in
-  `provenance.preprocessing_timings`). Included in `offline_cost_seconds()` and
-  Q2D break-even calculations (`T_data + T_prep + T_tune + T_final_train`).
-- `timings.inference_seconds` (`T_inf`): synchronized pure model forward or
-  recursive rollout forward execution (`evaluation_metadata.inference_scope` is
-  `"model_forward"` or `"recursive_rollout_forward"`, or `"predict_wall"` when
-  an external prediction callback omits forward-only instrumentation), using a
-  fixed evaluation batch size (`evaluation_metadata.inference_batch_size`) so
-  tuned training batch sizes do not confound latency comparisons. Custom
-  prediction callbacks own their batch sizing and record `null` when it is not
-  known to the evaluator. Recursive rollouts use the shared trajectory groups
-  and record their sizes in `inference_batch_sizes`. These forward-only
-  measurements are not comparable
-  with legacy runs that included data loading, transfers, or metric computation;
-  manuscript timing tables must use the planned common rerun.
-- `timings.evaluation_seconds`: full held-out evaluation wall time including
-  DataLoader I/O, host-device transfers, denormalization, streaming metrics, and
-  optional physics-residual diagnostics.
-
-### Controlled `pfr_heat` data vs. physics inference timing
-
-`CoupledFNO`, `CoupledDeepONetFNO`, and `CoupledPODDeepONetFNO` execute the
-same `forward()` graph for `data` and `physics` variants (physics loss weights
-`lambda_*` are unused at inference). Controlled CPU and CUDA benchmarks with
-identical inputs, batch size, device, dtype, `model.eval()`, and device
-synchronization show comparable forward-only `T_inf` for `data` and `physics`
-variants (0.91-1.07x on CPU and 0.57-0.84x on CUDA on the archived `best_config`
-architectures), whereas bundling uncached lazy HDF5 reads (`preload=False`)
-inside the legacy `DataLoader` timer adds roughly 3-4 ms/case on top of a
-~1-2 ms/case forward pass. Because historical manifests did not record
-`data_cache` flags directly, data-loading and caching differences (or host I/O
-contention) are the primary mechanism supported by this benchmark to explain
-the archived 3.4-4.1x gap; isolating synchronized forward execution eliminates
-that confounder going forward.
-
-### Reference solver timing (`T_ref` vs. `T_data / N_retained`)
-
-`wall_time` retains its historical meaning: solver/analytical execution for
-CSTR, PFR, packed-bed, PFR-heat, and pipe-flow generators, and end-to-end wrapper
-time for Q2D solver runs. New records add `case_wall_time` / `case_wall_time_scope`
-for end-to-end case duration and `solver_wall_time` / `solver_wall_time_scope`
-for isolated solver/analytical execution. Q2D tutorial-reference records have no
-new solver measurement. Existing datasets are not rewritten. Primary Q2D
-break-even calculations match end-to-end
-`case_wall_time_s` against end-to-end `data_generation_seconds` (`T_data`),
-while emitting parallel `solver_only_*` metrics only when `solver_wall_time` is
-present across all records (never falling back silently to end-to-end times).
-Differences between historical `T_data / N_retained` and split-level `T_ref`
-reflect end-to-end wrapper overhead (input preparation, subprocess launch, CSV
-parsing), split composition, and mean-versus-median skew on stiff cases.

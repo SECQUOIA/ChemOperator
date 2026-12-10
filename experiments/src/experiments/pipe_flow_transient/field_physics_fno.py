@@ -1,13 +1,11 @@
 """Tune and train data-only or physics-informed PhysicsNeMo FNOs for transient pipe-flow velocity fields."""
 
 from __future__ import annotations
-
-import time
 from typing import Any, Mapping
 from physicsnemo.models.fno import FNO
 from ray import tune
 import torch
-from chem_operator.experiments import OperatorExperiment, run_operator, evaluate_fields, parse_operator_args, split_max_cases
+from chem_operator.experiments import OperatorExperiment, TimingRecorder, run_operator, evaluate_fields, parse_operator_args, split_max_cases
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     FIELD_NAMES,
@@ -84,9 +82,9 @@ def make_trainer(config, context, normalizer, *, pde_name, radial_spacing, varia
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     train_cases = split_max_cases(args, "train")
-    prep_started = time.perf_counter()
-    normalizer = fit_normalizer(args.data_dir, train_cases)
-    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = fit_normalizer(args.data_dir, train_cases)
     with open_field_split(args.data_dir, "train", normalizer, max_cases=train_cases) as data:
         pde_name, spacing = dataset_pde_name(data.dataset), adapter_radial_spacing(data)
     dataset_factory = field_split_factory(args, normalizer)
@@ -109,7 +107,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 if __name__ == "__main__":
     main()

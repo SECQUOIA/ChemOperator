@@ -1,7 +1,6 @@
 """Coupled PhysicsNeMo FNO reactor and FNO wall experiment."""
 
 from __future__ import annotations
-import time
 from physicsnemo.models.fno import FNO
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 from ray import tune
@@ -11,9 +10,10 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
 from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, split_max_cases
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, ForwardTimer
+from chem_operator.experiments import ForwardTimer, OperatorExperiment, TimingRecorder, parse_operator_args, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
+    EVALUATION_BATCH_SIZE,
     PROBLEM,
     PFR_INPUTS,
     PFR_OUTPUTS,
@@ -22,7 +22,6 @@ from experiments.pfr_heat.common import (
     WALL_OUTPUTS,
     PHYSICS_CONSTANTS,
     EXPECTED_PDES,
-    EVALUATION_BATCH_SIZE,
     raw_dataset,
     fit_normalizers,
     CoupledPFRHeatDataset,
@@ -212,16 +211,16 @@ PHYSICS_WEIGHT_KEYS = ("species_pde_weight", "gas_energy_pde_weight", "wall_ener
 
 def search_space(variant="physics"):
     space = {
-        "pfr_modes": tune.choice([8, 12, 16]),
-        "wall_modes_z": tune.choice([8, 12, 16]),
-        "wall_modes_r": tune.choice([4, 6]),
-        "latent_channels": tune.choice([8, 16, 24]),
+        "pfr_modes": tune.choice([8, 12, 16]), 
+        "wall_modes_z": tune.choice([8, 12, 16]), 
+        "wall_modes_r": tune.choice([4, 6]), 
+        "latent_channels": tune.choice([8, 16, 24]), 
         "n_layers": 3, # tune.choice([3, 4, 5]),
-        "padding": 4, #tune.choice([0, 4]),
-        "decoder_layers": tune.choice([1, 2]),
-        "decoder_layer_size": tune.choice([16, 32]),
-        "learning_rate": tune.loguniform(1e-4, 5e-3),
-        "weight_decay": tune.loguniform(1.0e-8, 1.0e-4),
+        "padding": 4, #tune.choice([0, 4]), 
+        "decoder_layers": tune.choice([1, 2]), 
+        "decoder_layer_size": tune.choice([16, 32]), 
+        "learning_rate": tune.loguniform(1e-4, 5e-3), 
+        "weight_decay": tune.loguniform(1.0e-8, 1.0e-4), 
         "batch_size": tune.choice([8, 16, 32])
     }
     if variant == "data":
@@ -281,20 +280,14 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
-def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int = EVALUATION_BATCH_SIZE):
-    from chem_operator.experiments import validate_positive_batch_size
-
-    resolved_batch_size = validate_positive_batch_size(batch_size)
-    model = trainer.model.to(context.device).eval()
+def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     metrics_acc = CoupledPFRHeatMetrics()
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
-    eval_started = time.perf_counter()
-    forward_timer = ForwardTimer(context.device)
+    model = trainer.model.to(context.device).eval()
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=resolved_batch_size):
-            pfr_x = batch["pfr_x"].to(context.device)
-            wall_conditions = batch["wall_conditions"].to(context.device)
-            prediction = forward_timer(model, pfr_x, wall_conditions)
+        for batch in DataLoader(data, batch_size=EVALUATION_BATCH_SIZE):
+            prediction = timer(model, batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
             pp = tuple(v.cpu() for v in physical_predictions(prediction, pfr, wall))
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
@@ -317,25 +310,15 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
     metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
-    evaluation_seconds = time.perf_counter() - eval_started
-    return EvaluationOutcome(
-        metrics,
-        {**{k: np.asarray(v) for k,v in stored.items()},
-         "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)},
-        forward_timer.seconds,
-        metadata={
-            "evaluation_seconds": evaluation_seconds,
-            "inference_scope": "model_forward",
-            "inference_batch_size": resolved_batch_size,
-        },
-    )
+    return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
+        "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, timer.seconds)
 
 
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    prep_started = time.perf_counter()
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
-    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -353,7 +336,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 if __name__ == "__main__":
     main()

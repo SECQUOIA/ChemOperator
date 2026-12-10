@@ -2,14 +2,12 @@
 
 from .artifacts import (
     ARTIFACT_SCHEMA_VERSION,
-    OPTIONAL_TIMINGS,
     ArtifactStore,
     ArtifactValidationError,
     build_manifest,
     dependency_lock_hash,
     fingerprint_path,
     git_provenance,
-    offline_cost_seconds,
     validate_manifest,
 )
 from .comparison import (
@@ -44,16 +42,15 @@ from .data_loading import (
     estimate_cache_nbytes,
     resolve_data_cache,
 )
-from .device import ForwardTimer, hardware_metadata, resolve_device, resolve_dtype, seed_worker, synchronize_device
-from .evaluation import (
-    DEFAULT_EVALUATION_BATCH_SIZE,
-    deeponet_training_config,
-    evaluate_deeponet,
-    measure_prediction_forward,
-    validate_non_negative_timing,
-    validate_positive_batch_size,
+from .device import ForwardTimer, hardware_metadata, resolve_device, resolve_dtype, seed_worker
+from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE, deeponet_training_config, evaluate_deeponet
+from .metrics import (
+    History,
+    MetricEvent,
+    StreamingMultiFieldMetrics,
+    StreamingRegressionMetrics,
+    TimingRecorder,
 )
-from .metrics import History, MetricEvent, StreamingMultiFieldMetrics, StreamingRegressionMetrics, TimingRecorder
 from .runner import ExperimentResult, ExperimentRunner, ExperimentSpec, SeedTrainer
 from .seeds import recent_tuned_run, resolve_train_config, train_final
 from .trainers import (
@@ -91,7 +88,6 @@ __all__ = [
     "reader_split",
     "CachedSplit",
     "ARTIFACT_SCHEMA_VERSION",
-    "OPTIONAL_TIMINGS",
     "AggregateSeries",
     "ArtifactStore",
     "ArtifactValidationError",
@@ -139,23 +135,19 @@ __all__ = [
     "default_batch_size",
     "default_fno_batch_adapter",
     "default_metric_adapter",
-    "ForwardTimer",
     "DEFAULT_EVALUATION_BATCH_SIZE",
+    "ForwardTimer",
     "deeponet_training_config",
     "dependency_lock_hash",
     "final_metrics",
     "fingerprint_path",
     "evaluate_deeponet",
-    "measure_prediction_forward",
-    "validate_non_negative_timing",
-    "validate_positive_batch_size",
     "git_provenance",
     "hardware_metadata",
     "load_run",
     "manifest_train_fraction",
     "metric_matrix",
     "mse_loss_term",
-    "offline_cost_seconds",
     "read_best_config",
     "read_reconstructions",
     "read_tuning_progress",
@@ -170,7 +162,6 @@ __all__ = [
     "estimate_cache_nbytes",
     "resolve_data_cache",
     "seed_worker",
-    "synchronize_device",
     "shared_history",
     "train_config_source_chain",
     "train_final",

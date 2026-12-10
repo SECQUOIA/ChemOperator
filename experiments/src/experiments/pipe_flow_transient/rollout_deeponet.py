@@ -10,7 +10,7 @@ from ray import tune
 
 from chem_operator.models import make_deepxde_deeponet
 from chem_operator.normalization import normalizer_from_state_dict
-from chem_operator.experiments import parse_operator_args
+from chem_operator.experiments import TimingRecorder, parse_operator_args
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     PROBLEM,
@@ -65,12 +65,15 @@ def search_space() -> dict[str, Any]:
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    normalizer, n_radial = prepare_rollout_run(args)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer, n_radial = prepare_rollout_run(args)
     validation = validation_trajectories(args, n_radial)
     run_rollout_experiment(
         args, normalizer, n_radial, MODEL_ID,
         lambda config, context: RolloutDeepXDETrainer(config, normalizer, n_radial, validation=validation),
         search_space(),
+        prep_timings=prep.timings,
     )
 
 

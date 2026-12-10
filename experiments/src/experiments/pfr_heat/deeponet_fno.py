@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -17,14 +16,15 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from chem_operator.experiments import (
+    ForwardTimer,
     OperatorTrainer,
     EvaluationOutcome,
     LossTerm,
     OperatorExperiment,
+    TimingRecorder,
     parse_operator_args,
     run_operator,
     split_max_cases,
-    ForwardTimer,
 )
 from experiments.pfr_heat.common import (
     EVALUATION_BATCH_SIZE,
@@ -305,9 +305,8 @@ def make_trainer(
 
 
 # pylint: disable-next=too-many-arguments,too-many-locals,too-many-positional-arguments
-def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int = EVALUATION_BATCH_SIZE):
+def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     """Evaluate physical-unit fields, residuals, and saved reconstructions."""
-    model = trainer.model.to(context.device).eval()
     metrics_acc = CoupledPFRHeatMetrics()
     stored = {
         name: []
@@ -320,19 +319,16 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
             "r",
         )
     }
-    from chem_operator.experiments import validate_positive_batch_size
-
-    resolved_batch_size = validate_positive_batch_size(batch_size)
-    eval_started = time.perf_counter()
-    forward_timer = ForwardTimer(context.device)
+    model = trainer.model.to(context.device).eval()
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(
-            data, batch_size=resolved_batch_size
-        ):
-            pfr_branch = batch["pfr_branch"].to(context.device)
-            z = batch["z"].to(context.device)
-            wall_conditions = batch["wall_conditions"].to(context.device)
-            prediction = forward_timer(model, pfr_branch, z, wall_conditions)
+        for batch in DataLoader(data, batch_size=EVALUATION_BATCH_SIZE):
+            prediction = timer(
+                model,
+                batch["pfr_branch"].to(context.device),
+                batch["z"].to(context.device),
+                batch["wall_conditions"].to(context.device),
+            )
             predicted_physical = tuple(
                 value.cpu()
                 for value in physical_predictions(prediction, pfr, wall)
@@ -374,7 +370,6 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
     metrics.update(
         {key: value for key, value in diagnostics.items() if key.endswith("_loss")}
     )
-    evaluation_seconds = time.perf_counter() - eval_started
     return EvaluationOutcome(
         metrics,
         {
@@ -383,21 +378,16 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2, *, batch_size: int 
             "pfr_labels": np.asarray(PFR_OUTPUTS),
             "wall_labels": np.asarray(WALL_OUTPUTS),
         },
-        forward_timer.seconds,
-        metadata={
-            "evaluation_seconds": evaluation_seconds,
-            "inference_scope": "model_forward",
-            "inference_batch_size": resolved_batch_size,
-        },
+        timer.seconds,
     )
 
 
 def main():
     """Tune, train, and evaluate a canonical hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
-    prep_started = time.perf_counter()
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
-    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -415,7 +405,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

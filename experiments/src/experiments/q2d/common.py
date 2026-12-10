@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from functools import partial
 import math
 import re
-import time
 from typing import Any
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
@@ -29,6 +28,7 @@ from chem_operator.experiments import (
     OperatorExperiment,
     OperatorProblem,
     RunContext,
+    TimingRecorder,
     deeponet_training_config,
     evaluate_fields,
     reader_split,
@@ -476,13 +476,12 @@ def run_model(
     """Run Q2D tuning, final training, and test evaluation.
 
     ``after_run`` receives the trainer and result, plus the prepared data
-    directory, normalizer, geometry, and training shape as keyword arguments
-    and ``preprocessing_seconds``.
+    directory, normalizer, geometry, and training shape as keyword arguments.
     """
-    norm_started = time.perf_counter()
-    normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5", split_max_cases(args, "train"))
-    normalizer_seconds = time.perf_counter() - norm_started
-    prep_timings = {"normalizer_seconds": normalizer_seconds}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5",
+                                                     split_max_cases(args, "train"))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
@@ -495,10 +494,10 @@ def run_model(
     def evaluate_run(trainer: OperatorTrainer, data: FNOAdapter, context: Any):
         return evaluate_fields(
             trainer, data, context, labels=OUTPUT_LABELS, coordinate_names=COORDINATE_NAMES,
-            cases=args.plot_cases, normalized_relative_l2=True,
+            cases=args.plot_cases, batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
         )
 
-    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
+    run_operator(args, PROBLEM, OperatorExperiment(
         model_id=model_id,
         open_split=dataset_factory,
         make_trainer=lambda config, context: make_trainer(
@@ -509,9 +508,9 @@ def run_model(
         tune_metric="best_valid_normalized_relative_l2",
         after_run=partial(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
-            geometry=geometry, shape=shape, preprocessing_seconds=normalizer_seconds,
+            geometry=geometry, shape=shape,
         ) if after_run is not None else None,
-    ))
+    ), prep_timings=prep.timings)
 
 
 class Q2DDeepONetAdapter(Dataset):
@@ -681,17 +680,13 @@ def evaluate_q2d_deeponet(
     reader is never read again.
     """
     adapter = unwrap_dataset(data)
-
-    def predict_fields(trained, _, run_context):
-        return adapter.field_output(
-            trained.predict(data, run_context, batch_size=EVALUATION_BATCH_SIZE)
-        )
-
     return evaluate_fields(
         trainer, _DeepONetFields(data, adapter), context,
         labels=adapter.labels, coordinate_names=COORDINATE_NAMES, cases=cases,
         batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
-        predict=predict_fields,
+        predict=lambda trained, _, run_context, timer: adapter.field_output(
+            trained.predict(data, run_context, batch_size=EVALUATION_BATCH_SIZE, timer=timer)
+        ),
     )
 
 
@@ -725,11 +720,11 @@ def run_deeponet(
             pin_memory=context.device.type == "cuda", checkpoint_metadata=metadata,
         )
 
-    return run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
+    return run_operator(args, PROBLEM, OperatorExperiment(
         model_id=model_id,
         open_split=dataset_factory,
         make_trainer=trainer_factory,
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
         tune_metric="best_valid_normalized_relative_l2",
-    ))
+    ), prep_timings=prep_timings)

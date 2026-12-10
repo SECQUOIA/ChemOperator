@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Mapping
 
 import numpy as np
@@ -14,12 +13,13 @@ from torch.utils.data import DataLoader, Dataset
 from chem_operator.experiments import (
     DEFAULT_EVALUATION_BATCH_SIZE,
     EvaluationOutcome,
+    ForwardTimer,
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
     StreamingMultiFieldMetrics,
+    TimingRecorder,
     parse_operator_args,
-    measure_prediction_forward,
     reader_split,
     run_operator,
     split_max_cases,
@@ -166,19 +166,12 @@ def evaluate(
     context: Any,
     *,
     reconstruction_cases: int = 2,
-    batch_size: int | None = DEFAULT_EVALUATION_BATCH_SIZE,
 ) -> EvaluationOutcome:
     """Score the full test set and retain bounded DeepONet-layout plot arrays."""
     if reconstruction_cases < 1:
         raise ValueError("reconstruction_cases must be positive.")
     if trainer.model is None:
         raise RuntimeError("Train or load an FNO before evaluation.")
-    from chem_operator.experiments import (
-        validate_positive_batch_size,
-    )
-
-    raw_batch_size = trainer.config["batch_size"] if batch_size is None else batch_size
-    resolved_batch_size = validate_positive_batch_size(raw_batch_size)
     metrics = StreamingMultiFieldMetrics(data.labels, channel_axis=-1)
     arrays: dict[str, list[Any]] = {
         "case_ids": [],
@@ -186,16 +179,9 @@ def evaluate(
         "reference": [],
         "prediction": [],
     }
-    eval_started = time.perf_counter()
-    predicted, inference_seconds, predict_seconds, inference_scope = (
-        measure_prediction_forward(
-            trainer,
-            data,
-            context,
-            batch_size=resolved_batch_size,
-        )
-    )
-    loader = DataLoader(data, batch_size=resolved_batch_size)
+    timer = ForwardTimer(context.device)
+    predicted = trainer.predict(data, context, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, timer=timer)
+    loader = DataLoader(data, batch_size=DEFAULT_EVALUATION_BATCH_SIZE)
     offset = 0
     for batch in loader:
         count = len(batch["y"])
@@ -217,28 +203,21 @@ def evaluate(
             arrays["reference"].append(reference[index].numpy())
             arrays["prediction"].append(prediction[index].numpy())
         offset += count
-    evaluation_seconds = time.perf_counter() - eval_started
     return EvaluationOutcome(
         metrics=metrics.compute(),
         reconstructions={
             **{name: np.asarray(values) for name, values in arrays.items()},
             "labels": np.asarray(data.labels),
         },
-        inference_seconds=inference_seconds,
-        metadata={
-            "evaluation_seconds": evaluation_seconds,
-            "predict_wall_seconds": predict_seconds,
-            "inference_scope": inference_scope,
-            "inference_batch_size": resolved_batch_size,
-        },
+        inference_seconds=timer.seconds,
     )
 
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    norm_started = time.perf_counter()
-    normalizer = prepare_normalizer(args)
-    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = prepare_normalizer(args)
 
     def open_split(split, cache):
         return reader_split(
@@ -250,14 +229,14 @@ def main() -> None:
     def evaluate_run(trainer, data, context):
         return evaluate(trainer, data, context, reconstruction_cases=args.plot_cases)
 
-    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
+    run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=open_split,
         make_trainer=lambda config, context: make_trainer(config, context, normalizer),
         search_space=search_space(),
         evaluate=evaluate_run,
         tune_metric="best_valid_normalized_relative_l2",
-    ))
+    ), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

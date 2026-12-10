@@ -3,7 +3,6 @@
 import argparse
 from functools import partial
 import gc
-import time
 from typing import Any
 
 from experiments.pfr.common import (
@@ -19,6 +18,7 @@ from ray import tune
 from chem_operator.experiments import (
     DeepONetTrainer,
     OperatorExperiment,
+    TimingRecorder,
     deeponet_training_config,
     evaluate_deeponet,
     parse_operator_args,
@@ -64,16 +64,11 @@ def prepare_pod(normalizer: ZScoreNormalizer, args: argparse.Namespace) -> PODTr
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    norm_started = time.perf_counter()
-    normalizer = prepare_normalizer(args)
-    normalizer_seconds = time.perf_counter() - norm_started
-    pod_started = time.perf_counter()
-    pod = prepare_pod(normalizer, args)
-    pod_seconds = time.perf_counter() - pod_started
-    prep_timings = {
-        "normalizer_seconds": normalizer_seconds,
-        "pod_seconds": pod_seconds,
-    }
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = prepare_normalizer(args)
+    with prep.measure("pod_seconds"):
+        pod = prepare_pod(normalizer, args)
 
     def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
@@ -85,14 +80,14 @@ def main() -> None:
             checkpoint_metadata={"normalizer": normalizer.state_dict()},
         )
 
-    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
+    run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=split_factory(args, normalizer),
         make_trainer=make_trainer,
         search_space=search_space(pod.n_components),
         evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
         tune_metric="best_valid_normalized_relative_l2",
-    ))
+    ), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

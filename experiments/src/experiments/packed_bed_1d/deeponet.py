@@ -1,7 +1,6 @@
 """Tune and train a direct DeepONet for packed-bed profiles."""
 
 from functools import partial
-import time
 from typing import Any
 
 from experiments.packed_bed_1d.common import (
@@ -15,6 +14,7 @@ from ray import tune
 from chem_operator.experiments import (
     DeepONetTrainer,
     OperatorExperiment,
+    TimingRecorder,
     deeponet_training_config,
     evaluate_deeponet,
     parse_operator_args,
@@ -41,9 +41,9 @@ def search_space() -> dict[str, Any]:
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__)
-    norm_started = time.perf_counter()
-    normalizer = prepare_normalizer(args)
-    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = prepare_normalizer(args)
 
     def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
@@ -54,14 +54,14 @@ def main() -> None:
             checkpoint_metadata={"normalizer": normalizer.state_dict()},
         )
 
-    run_operator(args, PROBLEM, prep_timings=prep_timings, experiment=OperatorExperiment(
+    run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=split_factory(args, normalizer),
         make_trainer=make_trainer,
         search_space=search_space(),
         evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
         tune_metric="best_valid_normalized_relative_l2",
-    ))
+    ), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

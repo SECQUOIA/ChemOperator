@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import time
 from typing import Any
 
 import numpy as np
@@ -17,15 +16,16 @@ from torch.utils.data import DataLoader
 from chem_operator.experiments import (
     DEFAULT_EVALUATION_BATCH_SIZE,
     EvaluationOutcome,
+    ForwardTimer,
     LossTerm,
     OperatorTrainer,
     OperatorExperiment,
     StreamingMultiFieldMetrics,
+    TimingRecorder,
     parse_operator_args,
     reader_split,
     run_operator,
     split_max_cases,
-    ForwardTimer,
 )
 from chem_operator.models import relative_l2_loss
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
@@ -222,58 +222,34 @@ def make_trainer(config, context, statistics):
                              "pde_name": "HagenPoiseuille", "branch_names": list(BRANCH_NAMES)})
 
 
-def evaluate_run(
-    trainer,
-    data,
-    context,
-    statistics,
-    cases=3,
-    *,
-    batch_size: int = DEFAULT_EVALUATION_BATCH_SIZE,
-):
-    from chem_operator.experiments import validate_positive_batch_size
-
-    resolved_batch_size = validate_positive_batch_size(batch_size)
-    model = trainer.model.to(context.device).eval()
+def evaluate_run(trainer,data,context,statistics,cases=3):
     scores = StreamingMultiFieldMetrics(("velocity",), channel_axis=-1)
     stored = {k: [] for k in ("reference","prediction","coordinates")}
-    eval_started = time.perf_counter()
-    forward_timer = ForwardTimer(context.device)
+    model = trainer.model.to(context.device).eval()
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=resolved_batch_size):
-            branch = batch["branch"].to(context.device)
-            coords = batch["coordinates"].to(context.device)
-            radius = batch["radius"].to(context.device)
-            normalized = forward_timer(model, branch, coords, radius).cpu()
+        for batch in DataLoader(data,batch_size=DEFAULT_EVALUATION_BATCH_SIZE):
+            normalized = timer(model,batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
             prediction = normalized * statistics.velocity_std + statistics.velocity_mean
-            scores.update(prediction, batch["reference"], normalized_prediction=normalized, normalized_target=batch["y"])
+            scores.update(prediction,batch["reference"],normalized_prediction=normalized,normalized_target=batch["y"])
             take = max(0,min(cases-len(stored["reference"]),len(prediction)))
             for i in range(take):
                 stored["prediction"].append(prediction[i].numpy())
                 stored["reference"].append(batch["reference"][i].numpy())
                 stored["coordinates"].append(batch["coordinates"][i].numpy())
     diagnostics = trainer.evaluate_losses(data, context)
-    evaluation_seconds = time.perf_counter() - eval_started
-    return EvaluationOutcome(
-        {**scores.compute(), "pde_loss": diagnostics["pde_loss"]},
-        {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},
-        forward_timer.seconds,
-        metadata={
-            "evaluation_seconds": evaluation_seconds,
-            "inference_scope": "model_forward",
-            "inference_batch_size": resolved_batch_size,
-        },
-    )
+    return EvaluationOutcome({**scores.compute(), "pde_loss": diagnostics["pde_loss"]},
+        {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},timer.seconds)
 
 
 def main() -> None:
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
     verify_exact_residual()
-    prep_started = time.perf_counter()
-    statistics = fit_physics_normalization(
-        load_physics_split(args.data_dir, "train", split_max_cases(args, "train")))
-    prep_timings = {"normalizer_seconds": time.perf_counter() - prep_started}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        statistics = fit_physics_normalization(
+            load_physics_split(args.data_dir, "train", split_max_cases(args, "train")))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
@@ -295,7 +271,7 @@ def main() -> None:
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

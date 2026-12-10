@@ -89,7 +89,7 @@ def test_cstr_and_pfr_fno_evaluators_emit_all_three_canonical_metric_families(
         trainer = SimpleNamespace(
             model=nn.Identity(),
             config={"batch_size": 2},
-            predict=lambda data, ctx, p=pred_norm, *, batch_size=None: p,
+            predict=lambda data, ctx, p=pred_norm, *, batch_size=None, timer=None: p,
         )
         outcome = module.evaluate(trainer, dataset, context, reconstruction_cases=1)
         _assert_canonical_keys(outcome.metrics, labels)

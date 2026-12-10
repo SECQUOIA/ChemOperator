@@ -44,16 +44,6 @@ MetricAdapter = Callable[
 BatchSize = Callable[[Any, Mapping[str, Any]], int]
 
 
-def validate_positive_batch_size(value: Any, name: str = "batch_size") -> int:
-    """Validate a positive non-boolean integer batch size."""
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise TypeError(f"{name} must be a positive integer, got {type(value).__name__}.")
-    result = int(value)
-    if result < 1:
-        raise ValueError(f"{name} must be positive.")
-    return result
-
-
 def count_parameters(model: torch.nn.Module) -> int:
     """Count trainable parameters without making model-family assumptions."""
     return sum(
@@ -305,19 +295,16 @@ class DeepONetTrainer:
         context: RunContext,
         *,
         batch_size: int | None = None,
+        timer: ForwardTimer | None = None,
     ) -> torch.Tensor:
+        """Predict normalized outputs; ``timer`` accumulates the model calls."""
         if self.model is None or self.coordinate_scaler is None:
             raise RuntimeError("Fit or load a DeepONet checkpoint before prediction.")
-        effective_batch_size = (
-            self.config.batch_size if batch_size is None else validate_positive_batch_size(batch_size)
-        )
-        if effective_batch_size < 1:
-            raise ValueError("batch_size must be positive.")
         device = resolve_device(context.device)
         self.model.to(device=device, dtype=context.dtype).eval()
         loader = make_deeponet_dataloader(
             data,
-            batch_size=effective_batch_size,
+            batch_size=self.config.batch_size if batch_size is None else batch_size,
             shuffle=False,
             coordinate_scaler=self.coordinate_scaler,
             target_transform=self.target_transform,
@@ -326,7 +313,6 @@ class DeepONetTrainer:
             seed=context.seed,
         )
         predictions: list[torch.Tensor] = []
-        forward_timer = ForwardTimer(device)
         # DeepXDE can select CUDA as PyTorch's default device on import.
         # DataLoader sampling uses a CPU generator; keep its allocations on
         # CPU and move model inputs to the requested device explicitly below.
@@ -334,7 +320,7 @@ class DeepONetTrainer:
             for batch in loader:
                 branch = batch["branch"].to(device=device, dtype=context.dtype)
                 trunk = batch["trunk"].to(device=device, dtype=context.dtype)
-                prediction = forward_timer(self.model, (branch, trunk))
+                prediction = self.model((branch, trunk)) if timer is None else timer(self.model, (branch, trunk))
                 if self.pod is not None:
                     prediction = self.pod.unflatten_tensor(prediction)
                 else:
@@ -345,7 +331,6 @@ class DeepONetTrainer:
                 predictions.append(prediction.detach().cpu())
         if not predictions:
             raise RuntimeError("Prediction loader produced no batches.")
-        self._last_predict_forward_seconds = forward_timer.seconds
         return torch.cat(predictions)
 
     def resolved_config(self) -> dict[str, Any]:
@@ -969,33 +954,28 @@ class OperatorTrainer:
         context: RunContext,
         *,
         batch_size: int | None = None,
+        timer: ForwardTimer | None = None,
     ) -> Any:
+        """Predict normalized outputs; ``timer`` accumulates the model calls."""
         if self.model is None:
             raise RuntimeError("Fit or load an FNO checkpoint before prediction.")
-        effective_batch_size = (
-            int(self.config["batch_size"]) if batch_size is None else validate_positive_batch_size(batch_size)
-        )
-        if effective_batch_size < 1:
-            raise ValueError("batch_size must be positive.")
         device = resolve_device(context.device)
         _move_operator_model(self.model, device, context.dtype).eval()
         loader = self._loader(
             data,
-            batch_size=effective_batch_size,
+            batch_size=int(self.config["batch_size"]) if batch_size is None else batch_size,
             shuffle=False,
             seed=context.seed,
             context=context,
         )
         predictions: list[Any] = []
-        forward_timer = ForwardTimer(device)
         with torch.no_grad():
             for raw_batch in loader:
                 inputs, _, _ = self.batch_adapter(raw_batch, device, context.dtype)
-                output = forward_timer(_call_model, self.model, inputs)
+                output = _call_model(self.model, inputs) if timer is None else timer(_call_model, self.model, inputs)
                 predictions.append(_detach_cpu(output))
         if not predictions:
             raise RuntimeError("Prediction loader produced no batches.")
-        self._last_predict_forward_seconds = forward_timer.seconds
         return _concatenate_batches(predictions)
 
     def resolved_config(self) -> dict[str, Any]:

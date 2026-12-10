@@ -11,15 +11,16 @@ import pytest
 import torch
 from torch.utils.data import Dataset
 
+from chem_operator._experiments import WorkflowStages
 from chem_operator.experiments import (
     ArtifactStore,
     ArtifactValidationError,
     EvaluationOutcome,
     ExperimentRunner,
     ExperimentSpec,
-    OperatorTrainer,
     LossTerm,
     MetricEvent,
+    OperatorTrainer,
     RunContext,
     StreamingRegressionMetrics,
     Trainer,
@@ -30,7 +31,6 @@ from chem_operator.experiments import (
     shared_history,
     validate_model_comparison,
 )
-from chem_operator._experiments import WorkflowStages
 
 
 def context(tmp_path: Path, model: str = "tiny") -> RunContext:
@@ -505,7 +505,7 @@ def test_evaluate_fields_accepts_external_predictions_and_normalized_scores(
     outcome = evaluate_fields(
         SavedPredictions(), data, context(tmp_path), labels=("f",), coordinate_names=(),
         cases=1, batch_size=2, normalized_relative_l2=True,
-        predict=lambda trainer, selected, run_context: calls.append(selected) or trainer.predict(selected, run_context),
+        predict=lambda trainer, selected, run_context, timer: calls.append(selected) or trainer.predict(selected, run_context),
     )
     assert calls == [data]
     assert outcome.metrics["normalized_relative_l2"] == pytest.approx(0.5)
@@ -523,5 +523,5 @@ def test_evaluate_fields_accepts_external_predictions_and_normalized_scores(
     with pytest.raises(ValueError, match="returned 1 cases for 2 references"):
         evaluate_fields(
             ShortPredictions(), data, context(tmp_path), labels=("f",), coordinate_names=(),
-            predict=lambda trainer, selected, run_context: trainer.predict(selected, run_context),
+            predict=lambda trainer, selected, run_context, timer: trainer.predict(selected, run_context),
         )

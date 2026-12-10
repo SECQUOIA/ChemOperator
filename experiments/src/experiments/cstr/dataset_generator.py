@@ -257,9 +257,6 @@ class CSTRSim(CaseSimulator):
                 "wall_time": solver_toc - solver_tic,
                 "case_wall_time": time.perf_counter() - case_tic,
                 "solver_wall_time": solver_toc - solver_tic,
-                "wall_time_scope": "solver_integration",
-                "case_wall_time_scope": "end_to_end_case",
-                "solver_wall_time_scope": "solver_integration",
                 "mechanism": self.mechanism_file_name,
                 "gas_species": list(gas.species_names),
                 "units": {

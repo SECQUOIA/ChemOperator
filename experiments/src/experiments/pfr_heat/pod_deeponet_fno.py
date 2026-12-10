@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import time
 from typing import Any
 
 import torch
@@ -14,7 +13,13 @@ from ray import tune
 from torch import nn
 from torch.utils.data import Dataset
 
-from chem_operator.experiments import OperatorExperiment, parse_operator_args, run_operator, split_max_cases
+from chem_operator.experiments import (
+    OperatorExperiment,
+    TimingRecorder,
+    parse_operator_args,
+    run_operator,
+    split_max_cases,
+)
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from experiments.pfr_heat import deeponet_fno
 from experiments.pfr_heat.common import (
@@ -166,16 +171,11 @@ def main():
     """Tune, train, and evaluate a canonical POD hybrid experiment run."""
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     train_cases = split_max_cases(args, "train")
-    norm_started = time.perf_counter()
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, train_cases)
-    normalizer_seconds = time.perf_counter() - norm_started
-    pod_started = time.perf_counter()
-    pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, train_cases)
-    pod_seconds = time.perf_counter() - pod_started
-    prep_timings = {
-        "normalizer_seconds": normalizer_seconds,
-        "pod_seconds": pod_seconds,
-    }
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        pfr, wall, shape = fit_training_normalizers(args.data_dir, train_cases)
+    with prep.measure("pod_seconds"):
+        pod = fit_reactor_pod(args.data_dir, pfr, wall, shape, train_cases)
     dataset_factory = split_factory(args, pfr, wall, shape)
 
     def experiment(variant):
@@ -193,7 +193,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

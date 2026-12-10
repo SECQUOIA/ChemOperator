@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from ray import tune
 import torch
-from chem_operator.experiments import parse_operator_args, synchronize_device
+from chem_operator.experiments import ArtifactStore, fingerprint_path, parse_operator_args
 from chem_operator.models import FNOAdapter
 from chem_operator.normalization import ZScoreNormalizer
 from experiments.q2d.common import (
@@ -77,6 +77,11 @@ def evaluation_input(
     return normalized.reshape(-1, 1, 1).expand(-1, *shape).contiguous()
 
 
+def _synchronize(device: torch.device) -> None:
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+
+
 def complete_fno_evaluation(
     model: FNO,
     physical_input: torch.Tensor,
@@ -110,10 +115,10 @@ def inference_latency(
                 output_shape,
                 device=device,
             )
-        synchronize_device(device)
+        _synchronize(device)
         durations = []
         for _ in range(LATENCY_REPEATS):
-            synchronize_device(device)
+            _synchronize(device)
             tic = time.perf_counter()
             complete_fno_evaluation(
                 model,
@@ -122,7 +127,7 @@ def inference_latency(
                 output_shape,
                 device=device,
             )
-            synchronize_device(device)
+            _synchronize(device)
             durations.append(time.perf_counter() - tic)
     return float(np.median(durations))
 
@@ -160,12 +165,7 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
                     "T0_K": t0,
                     "SCCM": sccm,
                     "normalized_relative_l2": float(global_l2.cpu()[0]),
-                    "solver_wall_time_s": (
-                        float(metadata["solver_wall_time"])
-                        if metadata.get("solver_wall_time") is not None
-                        else float("nan")
-                    ),
-                    "case_wall_time_s": float(metadata.get("case_wall_time", metadata["wall_time"])),
+                    "solver_wall_time_s": float(metadata["wall_time"]),
                     "fno_wall_time_s": inference_latency(
                         model,
                         physical["x"],
@@ -190,29 +190,18 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
     )
 
 
-def dataset_generation_costs(data_dir) -> dict[str, Any]:
-    """Return end-to-end and optional solver-only simulation costs for train+valid."""
-    result: dict[str, Any] = {}
-    all_case_times: list[float] = []
-    all_solver_times: list[float] = []
-    has_all_solver_times = True
+def dataset_generation_costs(data_dir) -> dict[str, float | int]:
+    """Return numerical-simulation costs for training and validation data."""
+    result: dict[str, float | int] = {}
+    total_seconds = 0.0
+    total_cases = 0
     for split in ("train", "valid"):
         dataset = raw_dataset(data_dir / f"{PROBLEM_ID}_{split}.h5")
         try:
-            wall_times: list[float] = []
-            solver_times: list[float] = []
-            for index in range(len(dataset)):
-                meta = dataset[index]["metadata"]
-                wall_times.append(float(meta.get("case_wall_time", meta["wall_time"])))
-                raw_solver = meta.get("solver_wall_time")
-                if raw_solver is None:
-                    has_all_solver_times = False
-                else:
-                    sval = float(raw_solver)
-                    if not math.isfinite(sval) or sval < 0.0:
-                        has_all_solver_times = False
-                    else:
-                        solver_times.append(sval)
+            wall_times = [
+                float(dataset[index]["metadata"]["wall_time"])
+                for index in range(len(dataset))
+            ]
         finally:
             dataset.close()
         if not wall_times or any(
@@ -224,59 +213,42 @@ def dataset_generation_costs(data_dir) -> dict[str, Any]:
         split_seconds = sum(wall_times)
         result[f"{split}_data_generation_seconds"] = split_seconds
         result[f"{split}_data_cases"] = len(wall_times)
-        all_case_times.extend(wall_times)
-        if has_all_solver_times:
-            all_solver_times.extend(solver_times)
-    total_seconds = float(sum(all_case_times))
-    total_cases = len(all_case_times)
+        total_seconds += split_seconds
+        total_cases += len(wall_times)
     result["data_generation_seconds"] = total_seconds
     result["data_generation_cases"] = total_cases
-    result["mean_case_wall_time_s"] = total_seconds / total_cases
-    result["median_case_wall_time_s"] = float(np.median(all_case_times))
-    if has_all_solver_times and len(all_solver_times) == total_cases:
-        solver_total = float(sum(all_solver_times))
-        result["solver_data_generation_seconds"] = solver_total
-        result["mean_solver_wall_time_s"] = solver_total / total_cases
-    else:
-        result["solver_data_generation_seconds"] = None
-        result["mean_solver_wall_time_s"] = None
     return result
 
 
 def _resolution_cost_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
     """Aggregate benchmark costs for each exact axial-radial resolution."""
-    if "case_wall_time_s" not in frame.columns:
-        raise ValueError(
-            "Mesh benchmark frame must include 'case_wall_time_s' for consistent "
-            "end-to-end cost-model comparisons."
+    summary = (
+        frame.groupby(["n_z", "n_r"], as_index=False, sort=True)
+        .agg(
+            mesh_points=("mesh_points", "first"),
+            benchmark_cases=("case_index", "size"),
+            numerical_solver_seconds=("solver_wall_time_s", "mean"),
+            fno_evaluation_seconds=("fno_wall_time_s", "mean"),
+            normalized_relative_l2=("normalized_relative_l2", "mean"),
         )
+        .sort_values(["mesh_points", "n_z", "n_r"], ignore_index=True)
+    )
     records: list[dict[str, Any]] = []
-    for (n_z, n_r), group in frame.groupby(["n_z", "n_r"], sort=True):
-        case_mean = float(group["case_wall_time_s"].mean())
-        solver_only_mean: float | None = None
-        if "solver_wall_time_s" in group.columns:
-            solver_vals = group["solver_wall_time_s"].to_numpy(dtype=float)
-            if solver_vals.size > 0 and np.all(np.isfinite(solver_vals)):
-                solver_only_mean = float(np.mean(solver_vals))
+    for row in summary.itertuples(index=False):
         records.append(
             {
-                "n_z": int(n_z),
-                "n_r": int(n_r),
-                "mesh_points": int(group["mesh_points"].iloc[0]),
-                "benchmark_cases": int(len(group)),
-                "numerical_case_seconds": case_mean,
-                "numerical_solver_seconds": case_mean,
-                "solver_only_numerical_seconds": solver_only_mean,
-                "fno_evaluation_seconds": float(group["fno_wall_time_s"].mean()),
-                "normalized_relative_l2": float(
-                    group["normalized_relative_l2"].mean()
+                "n_z": int(row.n_z),
+                "n_r": int(row.n_r),
+                "mesh_points": int(row.mesh_points),
+                "benchmark_cases": int(row.benchmark_cases),
+                "numerical_solver_seconds": float(
+                    row.numerical_solver_seconds
                 ),
+                "fno_evaluation_seconds": float(row.fno_evaluation_seconds),
+                "normalized_relative_l2": float(row.normalized_relative_l2),
             }
         )
-    return sorted(
-        records,
-        key=lambda record: (record["mesh_points"], record["n_z"], record["n_r"]),
-    )
+    return records
 
 
 def _representative_resolutions(
@@ -336,50 +308,26 @@ def build_cost_model(
     data_costs = dataset_generation_costs(data_dir)
     offline_seconds = (
         float(data_costs["data_generation_seconds"])
-        + float(preprocessing_seconds)
+        + preprocessing_seconds
         + ray_tuning_seconds
         + final_training_seconds
-    )
-    solver_data_seconds = data_costs.get("solver_data_generation_seconds")
-    solver_only_offline_seconds = (
-        float(solver_data_seconds)
-        + float(preprocessing_seconds)
-        + ray_tuning_seconds
-        + final_training_seconds
-        if solver_data_seconds is not None
-        else None
     )
     records = _resolution_cost_records(frame)
     for record in records:
         difference = (
-            record["numerical_case_seconds"]
+            record["numerical_solver_seconds"]
             - record["fno_evaluation_seconds"]
         )
         record["break_even_evaluations"] = (
             offline_seconds / difference if difference > 0.0 else None
         )
         record["asymptotic_speedup"] = (
-            record["numerical_case_seconds"]
+            record["numerical_solver_seconds"]
             / record["fno_evaluation_seconds"]
         )
-        solver_only_num = record["solver_only_numerical_seconds"]
-        if solver_only_offline_seconds is not None and solver_only_num is not None:
-            solver_diff = solver_only_num - record["fno_evaluation_seconds"]
-            record["solver_only_break_even_evaluations"] = (
-                solver_only_offline_seconds / solver_diff
-                if solver_diff > 0.0
-                else None
-            )
-            record["solver_only_asymptotic_speedup"] = (
-                solver_only_num / record["fno_evaluation_seconds"]
-            )
-        else:
-            record["solver_only_break_even_evaluations"] = None
-            record["solver_only_asymptotic_speedup"] = None
     representatives = _representative_resolutions(records, training_shape)
     return {
         "definitions": {
-            "reference_timing_scope": "end_to_end_wrapper",
             "fno_total": (
                 "T_data + T_prep + T_tune + T_final_train + "
                 "N * t_FNO(resolution)"
@@ -390,33 +338,18 @@ def build_cost_model(
             ),
             "speedup": "T_num(N, resolution) / T_FNO(N, resolution)",
             "data_generation_source": (
-                "sum of per-case end-to-end case_wall_time (legacy Q2D wall_time) metadata across retained "
-                "training and validation records (matching numerical_case_seconds)"
-            ),
-            "solver_only_scope": (
-                "optional parallel comparison using solver_wall_time (subprocess-only "
-                "duration) when present on all train/valid and benchmark records; "
-                "unavailable legacy records remain null without falling back to wall_time"
-            ),
-            "t_ref_reconciliation": (
-                "data_generation_seconds / data_generation_cases averages retained-case "
-                "end-to-end case_wall_time (legacy Q2D wall_time) across training and validation splits (including "
-                "wrapper I/O and CSV parsing, excluding rejected attempts and HDF5 "
-                "serialization outside the per-case timer). Comparing against a separate "
-                "generation wall-clock total or split-specific median/solver-only T_ref "
-                "requires recording total generation duration and rejected-attempt counts."
+                "sum of per-case solver wall_time metadata for the complete "
+                "training and validation datasets"
             ),
             "preprocessing_scope": (
-                "elapsed wall time for training-only normalizer fitting and "
-                "optional incremental POD basis construction (T_prep)"
+                "elapsed wall time for fitting the training-split normalizer"
             ),
             "ray_tuning_scope": (
                 "elapsed wall time around all Ray Tune trials, including "
                 "pruned or unsuccessful trials"
             ),
             "resolution_aggregation": (
-                "mean per-case end-to-end case_wall_time (legacy Q2D wall_time) (numerical_case_seconds, aliased as "
-                "numerical_solver_seconds for plotting compatibility) for each exact (n_z, n_r) mesh"
+                "mean per-case wall time for each exact (n_z, n_r) mesh"
             ),
             "fno_evaluation_includes": [
                 "input normalization",
@@ -431,7 +364,6 @@ def build_cost_model(
         "ray_tuning_seconds": float(ray_tuning_seconds),
         "final_training_seconds": float(final_training_seconds),
         "offline_seconds": float(offline_seconds),
-        "solver_only_offline_seconds": solver_only_offline_seconds,
         "amortized_evaluation_counts": list(AMORTIZED_EVALUATION_COUNTS),
         "representative_resolutions": [
             {
@@ -458,56 +390,30 @@ def search_space():
 
 MODEL_ID = "fno"
 
-def save_benchmarks(
-    trainer,
-    result,
-    *,
-    data_dir,
-    normalizer,
-    geometry,
-    shape,
-    preprocessing_seconds: float | None = None,
-):
-    from chem_operator.experiments import (
-        ArtifactStore,
-        fingerprint_path,
-        validate_non_negative_timing,
-    )
+def offline_timings(context) -> dict[str, Any]:
+    """Return the run's manifest timings, with a seed member's shared costs taken from its parent.
+
+    Seed members share the parent's tuning and preprocessing, and their own
+    manifests record neither.
+    """
+    timings = ArtifactStore(context).read_manifest()["timings"]
+    if context.paths.is_seed_child:
+        parent = ArtifactStore(context.paths.root_run_dir).read_manifest()["timings"]
+        timings = {**timings, "tuning_seconds": parent["tuning_seconds"],
+                   "preprocessing_seconds": parent.get("preprocessing_seconds")}
+    return timings
+
+
+def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
     output = result.context.paths.run_dir
     mesh_files = discover_mesh_files(data_dir)
     frame = benchmark_meshes(trainer.model,normalizer,geometry,mesh_files,device=result.context.device)
     frame.to_csv(output / "mesh_benchmark.csv",index=False)
     store = ArtifactStore(result.context)
-    timings = store.read_manifest()["timings"]
-    parent_timings: dict[str, Any] = {}
-    if result.context.paths.is_seed_child:
-        parent_store = ArtifactStore(result.context.paths.root_run_dir)
-        if parent_store.paths.manifest.is_file():
-            parent_timings = parent_store.read_manifest().get("timings", {})
-    raw_prep = timings.get("preprocessing_seconds")
-    if raw_prep is None:
-        raw_prep = (
-            preprocessing_seconds
-            if preprocessing_seconds is not None
-            else parent_timings.get("preprocessing_seconds")
-        )
-    resolved_prep = (
-        validate_non_negative_timing(raw_prep, "preprocessing_seconds")
-        if raw_prep is not None
-        else 0.0
-    )
-    raw_tuning = timings.get("tuning_seconds")
-    if not raw_tuning and parent_timings.get("tuning_seconds") is not None:
-        raw_tuning = parent_timings["tuning_seconds"]
-    resolved_tuning = validate_non_negative_timing(raw_tuning or 0.0, "ray_tuning_seconds")
-    costs = build_cost_model(
-        frame,
-        shape,
-        ray_tuning_seconds=resolved_tuning,
-        final_training_seconds=timings["final_training_seconds"],
-        data_dir=data_dir,
-        preprocessing_seconds=resolved_prep,
-    )
+    timings = offline_timings(result.context)
+    costs = build_cost_model(frame,shape,ray_tuning_seconds=timings["tuning_seconds"],
+                            final_training_seconds=timings["final_training_seconds"],data_dir=data_dir,
+                            preprocessing_seconds=timings.get("preprocessing_seconds") or 0.0)
     (output / "cost_model.json").write_text(json.dumps(costs,indent=2,allow_nan=False)+"\n")
     provenance = {item.path.name: fingerprint_path(item.path) for item in mesh_files}
     coarse,ci,fine,fi = find_superresolution_pair(mesh_files,normalizer,geometry,shape)

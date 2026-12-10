@@ -1,73 +1,24 @@
-"""Shared DeepONet configuration and held-out evaluation helpers."""
+"""Reusable physical-unit evaluators and configuration adapters."""
 
 from __future__ import annotations
 
-import math
-import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
 import torch
 
-from .._models.deeponet import DeepONetTrainingConfig
-from .._normalization.base import Normalizer
-from .device import synchronize_device
+from chem_operator._models.deeponet import DeepONetTrainingConfig
+from chem_operator._normalization.base import Normalizer
+
+from .device import ForwardTimer
 from .metrics import StreamingMultiFieldMetrics
-from .trainers import DeepONetTrainer, validate_positive_batch_size
+from .trainers import DeepONetTrainer
 from .types import EvaluationOutcome, RunContext
 
+# Inference is timed at one batch size for every model, so tuned training batch
+# sizes don't confound latency comparisons.
 DEFAULT_EVALUATION_BATCH_SIZE = 16
-
-
-def validate_non_negative_timing(value: Any, name: str) -> float:
-    """Validate a finite non-negative non-boolean timing value in seconds."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
-        raise TypeError(f"{name} must be a finite non-negative number, got {type(value).__name__}.")
-    result = float(value)
-    if not math.isfinite(result) or result < 0.0:
-        raise ValueError(f"{name} must be finite and non-negative.")
-    return result
-
-
-def measure_prediction_forward(
-    trainer: Any,
-    data: Any,
-    context: RunContext,
-    *,
-    batch_size: int | None = DEFAULT_EVALUATION_BATCH_SIZE,
-    predict: Callable[..., Any] | None = None,
-) -> tuple[Any, float, float, str]:
-    """Return prediction, forward seconds, wall seconds, and timing scope.
-
-    Custom ``predict(trainer, data, context)`` callbacks own their batch sizing.
-    The standard path passes ``batch_size`` directly to the trainer.
-    When ``trainer`` populates a valid finite non-negative
-    ``_last_predict_forward_seconds`` during prediction, returns that
-    forward-only measurement with ``scope="model_forward"``. Otherwise falls
-    back to synchronized wall-clock duration with ``scope="predict_wall"`` so
-    bundled data-loading or transfer overhead is never mislabeled as pure model
-    forward execution.
-    """
-    if hasattr(trainer, "_last_predict_forward_seconds"):
-        trainer._last_predict_forward_seconds = None
-    synchronize_device(context.device)
-    started = time.perf_counter()
-    predicted = (
-        trainer.predict(data, context, batch_size=batch_size)
-        if predict is None else predict(trainer, data, context)
-    )
-    synchronize_device(context.device)
-    wall_seconds = time.perf_counter() - started
-    measured = getattr(trainer, "_last_predict_forward_seconds", None)
-    if (
-        not isinstance(measured, bool)
-        and isinstance(measured, (int, float))
-        and math.isfinite(float(measured))
-        and float(measured) >= 0.0
-    ):
-        return predicted, float(measured), wall_seconds, "model_forward"
-    return predicted, wall_seconds, wall_seconds, "predict_wall"
 
 
 def deeponet_training_config(
@@ -75,7 +26,6 @@ def deeponet_training_config(
     *,
     display_every: int = 10,
 ) -> DeepONetTrainingConfig:
-    """Build a :class:`DeepONetTrainingConfig` from a hyperparameter mapping."""
     return DeepONetTrainingConfig(
         loss=str(config.get("loss", "relative_l2")),
         epochs=max(1, int(config["epochs"])),
@@ -99,21 +49,11 @@ def evaluate_deeponet(
     *,
     normalizer: Normalizer,
     reconstruction_cases: int = 2,
-    batch_size: int | None = DEFAULT_EVALUATION_BATCH_SIZE,
 ) -> EvaluationOutcome:
     if reconstruction_cases < 1:
         raise ValueError("reconstruction_cases must be positive.")
-    validated_batch_size = (
-        validate_positive_batch_size(batch_size) if batch_size is not None else None
-    )
-    eval_started = time.perf_counter()
-    normalized_prediction, inference_seconds, predict_seconds, inference_scope = (
-        measure_prediction_forward(trainer, data, context, batch_size=validated_batch_size)
-    )
-    resolved_batch_size = validated_batch_size
-    if resolved_batch_size is None:
-        configured = getattr(getattr(trainer, "config", None), "batch_size", None)
-        resolved_batch_size = validate_positive_batch_size(configured) if configured is not None else None
+    timer = ForwardTimer(context.device)
+    normalized_prediction = trainer.predict(data, context, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, timer=timer)
     normalized_reference = torch.stack(
         [torch.as_tensor(data[index]["target"]) for index in range(len(data))]
     )
@@ -138,7 +78,6 @@ def evaluate_deeponet(
     coordinates = np.stack(
         [np.asarray(data[index]["coordinate"]) for index in range(count)]
     )
-    evaluation_seconds = time.perf_counter() - eval_started
     return EvaluationOutcome(
         metrics=computed_metrics,
         reconstructions={
@@ -148,19 +87,8 @@ def evaluate_deeponet(
             "prediction": prediction[:count].detach().cpu().numpy(),
             "labels": np.asarray(labels),
         },
-        inference_seconds=inference_seconds,
-        metadata={
-            "evaluation_seconds": evaluation_seconds,
-            "predict_wall_seconds": predict_seconds,
-            "inference_scope": inference_scope,
-            "inference_batch_size": resolved_batch_size,
-        },
+        inference_seconds=timer.seconds,
     )
 
 
-__all__ = [
-    "DEFAULT_EVALUATION_BATCH_SIZE",
-    "deeponet_training_config",
-    "evaluate_deeponet",
-    "measure_prediction_forward",
-]
+__all__ = ["DEFAULT_EVALUATION_BATCH_SIZE", "deeponet_training_config", "evaluate_deeponet"]

@@ -8,14 +8,12 @@ and initial, wall and centreline losses as ``field_physics_fno``.
 
 from __future__ import annotations
 
-import time
-
 from typing import Any, Mapping
 
 import torch
 from ray import tune
 
-from chem_operator.experiments import OperatorExperiment, evaluate_fields, parse_operator_args, run_operator, split_max_cases
+from chem_operator.experiments import OperatorExperiment, TimingRecorder, evaluate_fields, parse_operator_args, run_operator, split_max_cases
 from chem_operator.models import PODTransform
 from experiments.pipe_flow_transient.common import (
     FIELD_NAMES,
@@ -79,14 +77,13 @@ def make_trainer(config, context, normalizer, pod: PODTransform, *, pde_name: st
 def main():
     args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
     train_cases = split_max_cases(args, "train")
-    norm_started = time.perf_counter()
-    normalizer = fit_normalizer(args.data_dir, train_cases)
-    prep_timings = {"normalizer_seconds": time.perf_counter() - norm_started}
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = fit_normalizer(args.data_dir, train_cases)
     with open_field_split(args.data_dir, "train", normalizer, max_cases=train_cases) as data:
         pde_name, spacing = dataset_pde_name(data.dataset), adapter_radial_spacing(data)
-    pod_started = time.perf_counter()
-    pod = fit_field_pod(args.data_dir, normalizer, train_cases)
-    prep_timings["pod_seconds"] = time.perf_counter() - pod_started
+    with prep.measure("pod_seconds"):
+        pod = fit_field_pod(args.data_dir, normalizer, train_cases)
     print(f"Field POD: {pod.n_components} components explain "
           f"{pod.cumulative_explained_variance:.6f} of the variance.")
     dataset_factory = field_split_factory(args, normalizer)
@@ -109,7 +106,7 @@ def main():
         )
 
     for variant in args.variants:
-        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep_timings)
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

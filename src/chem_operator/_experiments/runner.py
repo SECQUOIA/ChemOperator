@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
-import math
 from pathlib import Path
+import time
 from typing import Any
 
 from .artifacts import ArtifactStore, build_manifest
@@ -191,33 +191,21 @@ class ExperimentRunner:
     ) -> ExperimentResult:
         """Train, evaluate and write the run's artifacts, then mark it completed.
 
+        ``preprocessing_seconds``, when given, is recorded as the run's one-time
+        preprocessing cost. ``evaluation_seconds`` is the wall time of the whole
+        ``evaluator`` call, while the evaluator's ``inference_seconds`` covers
+        model calls only.
+
         With ``complete=False`` the run stays ``running``: the caller does any
         follow-up work and then calls :meth:`complete` with the returned result.
         """
-        initial_timings: dict[str, float] = {"data_generation_seconds": data_generation_seconds}
-        if preprocessing_seconds is not None:
-            if isinstance(preprocessing_seconds, bool) or not isinstance(
-                preprocessing_seconds, (int, float)
-            ):
-                raise TypeError("preprocessing_seconds must be a finite non-negative number.")
-            resolved_prep = float(preprocessing_seconds)
-            if not math.isfinite(resolved_prep) or resolved_prep < 0.0:
-                raise ValueError("preprocessing_seconds must be finite and non-negative.")
-            initial_timings["preprocessing_seconds"] = resolved_prep
-        self.start(timings=initial_timings)
+        self.start(timings={"data_generation_seconds": data_generation_seconds})
         try:
-            manifest_timings = self.artifacts.read_manifest()["timings"]
-            if preprocessing_seconds is None and manifest_timings.get("preprocessing_seconds") is not None:
-                resolved_prep = float(manifest_timings["preprocessing_seconds"])
-            elif preprocessing_seconds is not None:
-                resolved_prep = float(preprocessing_seconds)
-            else:
-                resolved_prep = None
             self.artifacts.write_best_config(config)
             if tuning is None:
                 if not self.artifacts.paths.tuning_trials.is_file():
                     self.artifacts.write_tuning_trials(())
-                tuning_seconds = float(manifest_timings.get("tuning_seconds") or 0.0)
+                tuning_seconds = float(self.artifacts.read_manifest()["timings"].get("tuning_seconds") or 0.0)
             else:
                 self.artifacts.write_tuning_trials(tuning.trials)
                 tuning_seconds = tuning.tuning_seconds
@@ -229,43 +217,31 @@ class ExperimentRunner:
             parameter_count = int(
                 training.metadata.get("n_params", training.metadata.get("parameter_count", 0))
             )
-            update_timings: dict[str, float] = {"tuning_seconds": tuning_seconds, **training.timings}
-            if resolved_prep is not None:
-                update_timings["preprocessing_seconds"] = resolved_prep
+            offline_timings = {"tuning_seconds": tuning_seconds, **training.timings}
+            if preprocessing_seconds is not None:
+                offline_timings["preprocessing_seconds"] = preprocessing_seconds
             self.artifacts.update_manifest(
                 parameter_count=parameter_count,
-                timings=update_timings,
+                timings=offline_timings,
                 training_metadata=dict(training.metadata),
             )
+            started = time.perf_counter()
             evaluation = evaluator(trainer, test, self.context)
+            evaluation_seconds = time.perf_counter() - started
             self.artifacts.write_metrics(evaluation.metrics)
             self.artifacts.write_reconstructions(**evaluation.reconstructions)
             self.artifacts.update_manifest(evaluation_metadata=dict(evaluation.metadata))
-            final_timings: dict[str, float] = {
-                "data_generation_seconds": data_generation_seconds,
-                "tuning_seconds": tuning_seconds,
-                "final_training_seconds": float(training.timings.get("final_training_seconds", 0.0)),
-                "inference_seconds": evaluation.inference_seconds,
-            }
-            if resolved_prep is not None:
-                final_timings["preprocessing_seconds"] = resolved_prep
-            if "evaluation_seconds" in evaluation.metadata:
-                raw_eval_s = evaluation.metadata["evaluation_seconds"]
-                if (
-                    isinstance(raw_eval_s, bool)
-                    or not isinstance(raw_eval_s, (int, float))
-                    or not math.isfinite(float(raw_eval_s))
-                    or float(raw_eval_s) < 0.0
-                ):
-                    raise ValueError(
-                        "evaluation_seconds must be a finite non-negative number."
-                    )
-                final_timings["evaluation_seconds"] = float(raw_eval_s)
             result = ExperimentResult(
                 self.context,
                 training,
                 evaluation,
-                timings=final_timings,
+                timings={
+                    "data_generation_seconds": data_generation_seconds,
+                    "tuning_seconds": tuning_seconds,
+                    "final_training_seconds": float(training.timings.get("final_training_seconds", 0.0)),
+                    "inference_seconds": evaluation.inference_seconds,
+                    "evaluation_seconds": evaluation_seconds,
+                },
             )
             if complete:
                 self.artifacts.mark_completed(timings=result.timings)
@@ -305,23 +281,11 @@ class ExperimentRunner:
         requested = tuple(int(seed) for seed in seeds)
         if not requested or len(set(requested)) != len(requested):
             raise ValueError("seeds must be non-empty and unique.")
-        if preprocessing_seconds is not None:
-            if isinstance(preprocessing_seconds, bool) or not isinstance(
-                preprocessing_seconds, (int, float)
-            ):
-                raise TypeError("preprocessing_seconds must be a finite non-negative number.")
-            resolved_prep: float | None = float(preprocessing_seconds)
-            if not math.isfinite(resolved_prep) or resolved_prep < 0.0:
-                raise ValueError("preprocessing_seconds must be finite and non-negative.")
-        else:
-            resolved_prep = None
         # Before touching any artifact, so a rejected resume leaves the group valid.
         self._check_seed_group_config(config)
         self.start(allow_completed=True)
         try:
             manifest = self.artifacts.read_manifest()
-            if resolved_prep is None and manifest["timings"].get("preprocessing_seconds") is not None:
-                resolved_prep = float(manifest["timings"]["preprocessing_seconds"])
             self.artifacts.update_manifest(
                 tuning_seed=self.context.seed,
                 provenance={
@@ -339,10 +303,11 @@ class ExperimentRunner:
             else:
                 self.artifacts.write_tuning_trials(tuning.trials)
                 tuning_seconds = tuning.tuning_seconds
-            early_parent_timings: dict[str, float] = {"tuning_seconds": tuning_seconds}
-            if resolved_prep is not None:
-                early_parent_timings["preprocessing_seconds"] = resolved_prep
-            self.artifacts.update_manifest(timings=early_parent_timings)
+            # Recorded before the seeds train, so a member can read the shared costs.
+            shared_timings = {"tuning_seconds": tuning_seconds}
+            if preprocessing_seconds is not None:
+                shared_timings["preprocessing_seconds"] = preprocessing_seconds
+            self.artifacts.update_manifest(timings=shared_timings)
             results: list[ExperimentResult] = []
             for seed in requested:
                 child = self.context.seed_child(seed)
@@ -359,26 +324,21 @@ class ExperimentRunner:
             training_seconds = 0.0
             inference_seconds = 0.0
             evaluation_seconds = 0.0
-            has_evaluation_seconds = False
             for seed in completed:
                 timings = ArtifactStore(self.context.seed_child(seed)).read_manifest()["timings"]
                 training_seconds += float(timings.get("final_training_seconds") or 0.0)
                 inference_seconds += float(timings.get("inference_seconds") or 0.0)
-                if timings.get("evaluation_seconds") is not None:
-                    evaluation_seconds += float(timings["evaluation_seconds"])
-                    has_evaluation_seconds = True
-            parent_timings: dict[str, float] = {
-                "data_generation_seconds": float(manifest["timings"].get("data_generation_seconds") or 0.0),
-                "tuning_seconds": tuning_seconds,
-                "final_training_seconds": training_seconds,
-                "inference_seconds": inference_seconds,
-            }
-            if resolved_prep is not None:
-                parent_timings["preprocessing_seconds"] = resolved_prep
-            if has_evaluation_seconds:
-                parent_timings["evaluation_seconds"] = evaluation_seconds
+                evaluation_seconds += float(timings.get("evaluation_seconds") or 0.0)
             self.artifacts.update_manifest(seeds=list(completed))
-            self.artifacts.mark_completed(timings=parent_timings)
+            self.artifacts.mark_completed(
+                timings={
+                    "data_generation_seconds": float(manifest["timings"].get("data_generation_seconds") or 0.0),
+                    "tuning_seconds": tuning_seconds,
+                    "final_training_seconds": training_seconds,
+                    "inference_seconds": inference_seconds,
+                    "evaluation_seconds": evaluation_seconds,
+                }
+            )
             return tuple(results)
         except BaseException as error:
             self.artifacts.mark_failed(error)

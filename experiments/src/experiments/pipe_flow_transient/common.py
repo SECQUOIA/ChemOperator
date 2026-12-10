@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 import math
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -22,19 +21,18 @@ from chem_operator.models import PhysicsNeMoDeepONet, PhysicsNeMoPODDeepONet, PO
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
 from chem_operator.experiments import (
-    DEFAULT_EVALUATION_BATCH_SIZE,
-    EvaluationOutcome,
-    LossTerm,
+    ForwardTimer,
     OperatorExperiment,
     OperatorProblem,
     OperatorTrainer,
+    EvaluationOutcome,
+    LossTerm,
     StreamingMultiFieldMetrics,
     StreamingRegressionMetrics,
     ValidationHook,
-    split_max_cases,
     reader_split,
     run_operator,
-    ForwardTimer,
+    split_max_cases
 )
 
 FIELD_NAMES = ("velocity",)
@@ -492,12 +490,13 @@ def validation_trajectories(args, n_radial: int) -> tuple[RolloutTrajectories, .
 
 def recursive_rollout(model: nn.Module, target: RolloutTarget, normalizer: ZScoreNormalizer,
                       trajectories: RolloutTrajectories, device: torch.device,
-                      dtype: torch.dtype, *, forward_timer: ForwardTimer | None = None) -> torch.Tensor:
+                      dtype: torch.dtype, *, timer: ForwardTimer | None = None) -> torch.Tensor:
     """Roll every trajectory out from its first profile; return physical velocity on the CPU.
 
     All trajectories advance together, one forward call per time step, and
     ``target`` decodes each output into the next physical profile. The result
     has the shape of ``trajectories.reference``; its first profile is the given one.
+    ``timer``, if given, accumulates the model calls.
     """
     constants = trajectories.constants.to(device=device, dtype=dtype)
     times = trajectories.times.to(device=device, dtype=dtype)
@@ -506,8 +505,8 @@ def recursive_rollout(model: nn.Module, target: RolloutTarget, normalizer: ZScor
     profiles = [current]
     for step in range(1, times.shape[1]):
         branch = rollout_branch(normalizer, current, constants, times[:, step - 1], times[:, step])
-        predicted = model(branch, x) if forward_timer is None else forward_timer(model, branch, x)
-        current = target.decode(predicted, current)
+        output = model(branch, x) if timer is None else timer(model, branch, x)
+        current = target.decode(output, current)
         profiles.append(current)
     return torch.stack(profiles, dim=1).to(device="cpu", dtype=trajectories.reference.dtype)
 
@@ -568,24 +567,21 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
     output becomes the next profile; trainers without one predict states. The
     recursive scores come from :func:`recursive_rollout` and
     :func:`rollout_scores`, the same code that selects epochs in validation.
+    ``inference_seconds`` is the model-call time of the recursive rollouts only.
     """
     model = trainer.model.to(context.device).eval()
     dtype = getattr(context, "dtype", torch.float32)
     target = rollout_target(trainer.config, normalizer)
     one_step = StreamingRegressionMetrics()
-    started = time.perf_counter()
-    forward_timer = ForwardTimer(context.device)
-    teacher_forced_timer = ForwardTimer(context.device)
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=DEFAULT_EVALUATION_BATCH_SIZE):
-            predicted = teacher_forced_timer(
-                model, batch["branch"].to(context.device), batch["x"].to(context.device),
-            )
+        for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
+            predicted = model(batch["branch"].to(context.device), batch["x"].to(context.device))
             predicted = target.decode(predicted.cpu(), batch["current"])
             reference = normalizer.denormalize(batch["y"], "velocity")
             one_step.update(predicted, reference)
         groups = load_rollout_trajectories(data_dir, "test", n_radial, max_cases)
-        predictions = [recursive_rollout(model, target, normalizer, group, context.device, dtype, forward_timer=forward_timer)
+        predictions = [recursive_rollout(model, target, normalizer, group, context.device, dtype, timer=timer)
                        for group in groups]
     scores = {f"one_step_{key}": value for key, value in one_step.compute().items()}
     scores.update(rollout_scores([(prediction, group.reference)
@@ -606,14 +602,7 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
         scores,
         {**{key: np.asarray(value) for key, value in arrays.items()},
          "labels": np.asarray(FIELD_NAMES), "coordinate_names": np.asarray(("t", "r"))},
-        forward_timer.seconds,
-        metadata={
-            "evaluation_seconds": time.perf_counter() - started,
-            "teacher_forced_inference_seconds": teacher_forced_timer.seconds,
-            "inference_scope": "recursive_rollout_forward",
-            "inference_batch_size": len(groups[0].positions) if len(groups) == 1 else None,
-            "inference_batch_sizes": [len(group.positions) for group in groups],
-        },
+        timer.seconds,
     )
 
 
@@ -724,15 +713,12 @@ def rollout_search_space() -> dict[str, Any]:
 def prepare_rollout_run(args):
     """Fit training-only preprocessing; return the normalizer and the radial node count."""
     train_cases = split_max_cases(args, "train")
-    norm_started = time.perf_counter()
     normalizer = fit_rollout_normalizer(args.data_dir, train_cases)
-    normalizer_seconds = time.perf_counter() - norm_started
     raw = rollout_raw_dataset(args.data_dir, "train", max_cases=train_cases)
     try:
         n_radial = int(raw[0]["input_fields"]["velocity"].shape[-1])
     finally:
         raw.close()
-    args.prep_timings = {"normalizer_seconds": normalizer_seconds}
     return normalizer, n_radial
 
 
@@ -740,9 +726,6 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
                            model_id: str, trainer_factory, search_space, *,
                            prep_timings: Mapping[str, float] | None = None) -> None:
     """Run the common tuning, training, and rollout evaluation workflow."""
-    resolved_prep = dict(getattr(args, "prep_timings", None) or {})
-    if prep_timings is not None:
-        resolved_prep.update(prep_timings)
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=model_id,
         open_split=rollout_split_factory(args, normalizer, n_radial),
@@ -754,7 +737,7 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
         ),
         tune_metric=ROLLOUT_TUNE_METRIC,
         protocol=ROLLOUT_PROTOCOL,
-    ), prep_timings=resolved_prep or None)
+    ), prep_timings=prep_timings)
 
 
 # ---------------------------------------------------------------------------
