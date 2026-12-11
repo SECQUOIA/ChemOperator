@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 
 artifacts/
+paper/
 
 experiments/src/experiments/**/results/
 experiments/src/experiments/q2d/runs/
