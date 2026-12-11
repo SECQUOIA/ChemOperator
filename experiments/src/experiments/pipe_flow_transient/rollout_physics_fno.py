@@ -20,7 +20,6 @@ from chem_operator.experiments import OperatorExperiment, TimingRecorder, parse_
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     FIELD_NAMES,
-    PHYSICS_WEIGHT_KEYS,
     PROBLEM,
     ROLLOUT_FNO_CHANNELS,
     ROLLOUT_PROTOCOL,
@@ -28,7 +27,6 @@ from experiments.pipe_flow_transient.common import (
     evaluate_rollout_run as evaluate_run,
     fit_rollout_normalizer as fit_normalizer,
     make_physics_informer,
-    open_rollout_split,
     physics_search_space,
     rollout_fno_channels,
     rollout_grid,

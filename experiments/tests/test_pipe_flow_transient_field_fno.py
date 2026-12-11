@@ -4,12 +4,9 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import math
-from dataclasses import replace
 
-import numpy as np
 import pytest
 import torch
-from matplotlib.axes import Axes
 from neuralop.models import FNO
 
 from chem_operator.datasets import SimulationDatasetGenerator
@@ -19,12 +16,11 @@ from experiments.pipe_flow_transient.dataset_generator import (
 )
 from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient import field_fno as FNO_SCRIPT
-from experiments.pipe_flow_transient.common import open_field_split
+from experiments.pipe_flow_transient.common import open_field_split, raw_dataset
 
 
 CONSTANT_NAMES = FNO_SCRIPT.CONSTANT_NAMES
 FIELD_NAMES = FNO_SCRIPT.FIELD_NAMES
-raw_dataset = FNO_SCRIPT.raw_dataset
 
 
 @pytest.fixture(scope="module", name="fno_data_dir")

@@ -18,7 +18,6 @@ from chem_operator.models import PODTransform
 from experiments.pipe_flow_transient.common import (
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
-    PHYSICS_WEIGHT_KEYS,
     PROBLEM,
     FieldPODDeepONet,
     adapter_radial_spacing,

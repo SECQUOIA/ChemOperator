@@ -4,7 +4,7 @@ from pathlib import Path
 import argparse
 import json
 import math
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 # Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
 from experiments.paths import example_paths
 import numpy as np

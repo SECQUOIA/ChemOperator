@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from types import SimpleNamespace
 
 os.environ.setdefault("WARP_CACHE_PATH", "/tmp/warp")
@@ -19,14 +18,12 @@ from experiments.pfr_heat.dataset_generator import PFRHeatSim
 from experiments.pfr_heat import deeponet_fno as HYBRID_SCRIPT
 from experiments.pfr_heat import fno as FNO_SCRIPT
 from experiments.pfr_heat import pod_deeponet_fno as POD_SCRIPT
+from experiments.pfr_heat.common import CoupledPFRHeatDataset, fit_normalizers, raw_dataset
 
-CoupledPFRHeatDataset = FNO_SCRIPT.CoupledPFRHeatDataset
 InformerCache = FNO_SCRIPT.InformerCache
 PFR_OUTPUTS = FNO_SCRIPT.PFR_OUTPUTS
-fit_normalizers = FNO_SCRIPT.fit_normalizers
 model_from_config = FNO_SCRIPT.model_from_config
 physics_losses = FNO_SCRIPT.physics_losses
-raw_dataset = FNO_SCRIPT.raw_dataset
 
 
 def _small_case(simulator: PFRHeatSim, **overrides):

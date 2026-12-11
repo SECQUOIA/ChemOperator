@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextlib import ExitStack
 import math
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -74,8 +73,8 @@ def test_training_checkpoint_and_recursive_evaluation(kind, target, data_dir, tm
     normalizer = script.fit_normalizer(data_dir)
     pod = fit_rollout_pod(data_dir, normalizer, 8, target=target) if kind == "pod_deeponet" else None
     splits = ExitStack()
-    train = splits.enter_context(script.open_rollout_split(data_dir, "train", normalizer, 8))
-    valid = splits.enter_context(script.open_rollout_split(data_dir, "valid", normalizer, 8))
+    train = splits.enter_context(common.open_rollout_split(data_dir, "train", normalizer, 8))
+    valid = splits.enter_context(common.open_rollout_split(data_dir, "valid", normalizer, 8))
     context = RunContext.create(tmp_path, problem="pipe_flow_transient",
                                 model=script.MODEL_IDS["physics"], run_id="test", seed=42)
     try:
@@ -113,7 +112,7 @@ def test_data_variant_skips_training_physics(kind, data_dir, monkeypatch):
                         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     context = SimpleNamespace(device=torch.device("cpu"))
     trainer = trainer_for(kind, config, context, normalizer, pod=pod, variant="data")
-    assert all(trainer.config[key] == 0.0 for key in script.PHYSICS_WEIGHT_KEYS)
+    assert all(trainer.config[key] == 0.0 for key in common.PHYSICS_WEIGHT_KEYS)
     model = trainer.model_factory(trainer.config).train()
     batch = {}
     prediction = trainer.forward_adapter(model, (torch.zeros(2, 15), torch.linspace(0, 1, 8).expand(2, 8)), batch)

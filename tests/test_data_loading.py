@@ -11,12 +11,10 @@ import h5py
 import numpy as np
 import pytest
 import torch
-from torch.utils.data import TensorDataset
 
 from chem_operator._experiments import data_loading
-from chem_operator._experiments.trainers import _resolve_num_workers
 from chem_operator.datasets import ChemOperatorDataset
-from chem_operator.experiments import OperatorTrainer, RunContext, add_run_arguments
+from chem_operator.experiments import RunContext, add_run_arguments
 from chem_operator._experiments import resolve_data_cache, run_context_from_namespace
 
 

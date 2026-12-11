@@ -1,16 +1,14 @@
-import os
-from pathlib import Path
 import time
 from copy import deepcopy
-from collections.abc import Iterable, Sequence, Callable, Mapping
-from typing import Any, Literal, Protocol
+from collections.abc import Mapping
+from typing import Any
 
 import cantera as ct
 import numpy as np
 
 from chem_operator.utils import get_mechanism_file
-from chem_operator.datasets import CaseParameters, CaseSimulator, SimulationRecord, SimulationDatasetGenerator
-from chem_operator.sampling import ParameterSpec, Constant, Grid, Uniform
+from chem_operator.datasets import CaseParameters, CaseSimulator, SimulationRecord
+from chem_operator.sampling import ParameterSpec
 
 class CSTRSim(CaseSimulator):
     name = "cstr"

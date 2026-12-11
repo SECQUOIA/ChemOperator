@@ -13,7 +13,7 @@ from chem_operator._experiments.artifacts import ArtifactStore, build_manifest
 from chem_operator._experiments.metrics import MetricEvent
 from chem_operator._experiments.types import RunContext
 from chem_operator.plotting import (
-    add_plot_run_arguments, comparison_groups, plot_selected_runs, print_plot_paths,
+    add_plot_run_arguments, comparison_groups, plot_selected_runs,
     select_plot_runs, set_log_xscale, plot_operator_fields,
 )
 

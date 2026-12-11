@@ -33,7 +33,6 @@ from chem_operator._experiments import (
     run_context_from_namespace,
     tuning_resources,
 )
-from chem_operator._experiments import operator_workflow
 from chem_operator._experiments.tuning import _record_tuning_summary
 
 DEFAULT_RESOURCES = {

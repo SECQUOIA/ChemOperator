@@ -17,7 +17,6 @@ from chem_operator.experiments import OperatorExperiment, TimingRecorder, evalua
 from experiments.pipe_flow_transient.common import (
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
-    PHYSICS_WEIGHT_KEYS,
     PROBLEM,
     FieldDeepONet,
     adapter_radial_spacing,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 
 from experiments.paths import example_paths
 from chem_operator.plotting import (

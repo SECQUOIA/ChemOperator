@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 import math
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +16,7 @@ from chem_operator.models import PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient import field_physics_deeponet, field_physics_pod_deeponet
-from experiments.pipe_flow_transient.common import field_trunk_grid, fit_field_pod
+from experiments.pipe_flow_transient.common import PHYSICS_WEIGHT_KEYS, field_trunk_grid, fit_field_pod
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
 
 PDE = "TransientHagenPoiseuille"
@@ -110,7 +109,7 @@ def test_data_variant_skips_training_physics(kind, data_dir, monkeypatch):
                         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     context = SimpleNamespace(device=torch.device("cpu"))
     trainer = trainer_for(kind, config, context, normalizer, 1 / 7, pod=pod, variant="data")
-    assert all(trainer.config[key] == 0.0 for key in script.PHYSICS_WEIGHT_KEYS)
+    assert all(trainer.config[key] == 0.0 for key in PHYSICS_WEIGHT_KEYS)
     model = trainer.model_factory(trainer.config).train()
     batch = {}
     prediction = trainer.forward_adapter(model, torch.zeros(2, 4, 8, 8), batch)

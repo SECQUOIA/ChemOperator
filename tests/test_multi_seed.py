@@ -18,8 +18,6 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     ExperimentRunner,
     ExperimentSpec,
-    OperatorExperiment,
-    OperatorProblem,
     OperatorTrainer,
     RunContext,
     add_run_arguments,
