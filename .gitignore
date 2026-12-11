@@ -28,6 +28,7 @@ artifacts/
 paper/**/*.png
 paper/**/*.pdf
 paper/**/*.tex
+paper/**/*.txt
 
 # experiment figures
 experiments/src/experiments/*/results/
