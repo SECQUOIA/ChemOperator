@@ -244,54 +244,36 @@ rollouts. Trials are ranked on the next profile's error either way, and
 `best_config.json` records the chosen target. The POD-DeepONet fits a basis
 for each target before tuning.
 
-### Shared physics residual diagnostics and comparison export
+### Shared physics residual diagnostics
 
-Every physics benchmark (`pipe_flow`, `pipe_flow_transient`, and `pfr_heat`)
-logs held-out PDE and boundary-condition residuals on a shared discrete stencil
-for both `data` and `physics` variants alongside the discrete residual of the
-held-out analytical or BVP reference solution (`reference_shared_*`). On
-transient pipe flow, rollout evaluations report teacher-forced backward-stencil
-residuals (`teacher_forced_physics_loss`, `teacher_forced_constraint_loss`)
-separately from recursive-trajectory centered-stencil residuals
-(`recursive_shared_*`).
+The `pipe_flow`, `pipe_flow_transient`, and `pfr_heat` evaluators report
+held-out PDE and boundary residuals alongside the discrete residuals of the
+analytical or BVP reference solution (`reference_shared_*`). These reference
+values show the discretization floor on the same held-out grid; they need not
+be zero. Residual calculations are excluded from model inference timing.
 
-Export the unified data-only vs. physics-informed LaTeX table, frozen run
-fingerprints (`run_fingerprints`), and coverage audit (excluding `--max-cases`
-smoke runs and `--train-fraction < 1.0` reduced-data ablations by default, and
-preferring higher seed counts before timestamp tie-breaking):
+Steady-pipe FNO and PhysicsNeMo DeepONet predictions use the same centered
+finite-difference PDE stencil and second-order one-sided centerline derivative
+for `shared_*` diagnostics. DeepONet's training `pde_loss` uses automatic
+differentiation instead, so it need not equal `shared_pde_residual_mse`.
+Uniform-grid validation happens in FNO's CPU data adapter and DeepONet's
+evaluation loop, outside the differentiable training loss.
 
-```bash
-uv run python -m experiments.physics_comparison \
-  --runs-root artifacts/runs \
-  --output-dir paper/tables \
-  --target-seeds 5
-```
+Transient-pipe field predictions and recursive trajectories use centered time
+differences and meshless radial differences for the shared PDE residual.
+Rollout `teacher_forced_physics_loss` and `teacher_forced_constraint_loss`
+evaluate one-step predictions from reference inputs, using a backward time
+difference. The `recursive_shared_*` metrics evaluate predictions fed back
+through the complete trajectory, using centered time differences; the two
+sets differ in both inputs and stencil.
 
-To regenerate matched `pfr_heat` tuning-progress figures verified against the
-persisted frozen table snapshot (`data_vs_physics_comparison.json`, including
-`best_config.json`, `tuning_trials.csv`, and `metrics.csv` SHA-256 hashes), pass
-every frozen `pfr_heat` run present in the snapshot:
+Field `shared_bc_residual_mse` averages initial-condition, wall, and centerline
+terms. Rollout `recursive_shared_bc_residual_mse` averages only wall and
+centerline terms, since the initial state is supplied. The corresponding
+rollout `reference_shared_bc_residual_mse` uses the same two-term average.
 
-```bash
-uv run python -m experiments.pfr_heat.plot \
-  --run artifacts/runs/pfr_heat/fno_data/<run_id> \
-  --run artifacts/runs/pfr_heat/fno_physics/<run_id> \
-  --run artifacts/runs/pfr_heat/deeponet_fno_data/<run_id> \
-  --run artifacts/runs/pfr_heat/deeponet_fno_physics/<run_id> \
-  --run artifacts/runs/pfr_heat/pod_deeponet_fno_data/<run_id> \
-  --run artifacts/runs/pfr_heat/pod_deeponet_fno_physics/<run_id> \
-  --tuning-progress \
-  --verify-comparison-json paper/tables/data_vs_physics_comparison.json
-```
-
-To plot a verified subset of runs against a complete comparison snapshot (for
-example only FNO data vs. physics), add `--allow-table-subset` (or pass the
-subset explicitly via `--verify-table-run`).
-
-Running the full 5-seed physics-informed benchmark matrix on a single frozen
-commit (including steady-pipe PhysicsNeMo DeepONet, transient-pipe
-data/physics variants, and PFR-with-wall `POD-DeepONet--FNO`) remains a
-compute-run gate tracked on Issue #49.
+Full five-seed benchmark execution and publication figures remain tracked in
+Issue #49.
 
 ### Q2D
 

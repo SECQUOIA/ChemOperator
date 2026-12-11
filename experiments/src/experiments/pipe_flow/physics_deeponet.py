@@ -233,6 +233,13 @@ def evaluate_run(trainer,data,context,statistics,cases=3):
     timer = ForwardTimer(context.device)
     with torch.no_grad():
         for batch in DataLoader(data,batch_size=DEFAULT_EVALUATION_BATCH_SIZE):
+            # Only shared FD diagnostics require a uniform grid; training uses autodiff.
+            radial = batch["coordinates"][:, :, 0]
+            differences = radial[:, 1:] - radial[:, :-1]
+            if radial.shape[-1] < 3 or torch.any(differences <= 0.0) or not torch.allclose(
+                differences, differences[:, :1].expand_as(differences), rtol=1.0e-4, atol=1.0e-7
+            ):
+                raise ValueError("Shared steady-pipe residual requires a strictly increasing uniform radial grid.")
             normalized = timer(model,batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
             prediction = normalized * statistics.velocity_std + statistics.velocity_mean
             scores.update(prediction,batch["reference"],normalized_prediction=normalized,normalized_target=batch["y"])

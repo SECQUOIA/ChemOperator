@@ -1,12 +1,8 @@
 """Plot saved canonical operator runs without loading models or datasets."""
 from pathlib import Path
 import argparse
-import csv
-import json
-from collections.abc import Sequence
 from chem_operator.experiments import load_run, read_reconstructions
 from experiments.paths import example_paths
-from experiments.physics_comparison import run_identity_fingerprint, verify_matched_runs
 from chem_operator.plotting import (
     add_plot_run_arguments, member_plot_dirs, select_plot_runs, plot_selected_runs,
     print_plot_paths, use_publication_style,
@@ -227,131 +223,6 @@ def plot_pfr_profiles(run_path, output_dir, *, cases=2):
     return tuple(saved)
 
 
-def _best_so_far_trial_curve(run_dir: Path) -> tuple[list[int], list[float]]:
-    """Read Optuna trial best-so-far validation metric trajectory from ``tuning_trials.csv``."""
-    import math
-
-    trials_path = run_dir / "tuning_trials.csv"
-    if not trials_path.is_file():
-        return [], []
-    values: list[float] = []
-    with trials_path.open(encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream):
-            status = str(row.get("status") or "").strip().upper()
-            if status in {"ERROR", "FAILED", "CRASHED"}:
-                continue
-            raw = row.get("value")
-            if raw in (None, ""):
-                raw = row.get("metric")
-            if raw in (None, ""):
-                continue
-            try:
-                val = float(raw)
-            except ValueError:
-                continue
-            if math.isfinite(val):
-                values.append(val)
-    if not values:
-        return [], []
-    best_so_far: list[float] = []
-    running = values[0]
-    for val in values:
-        running = min(running, val)
-        best_so_far.append(running)
-    return list(range(1, len(best_so_far) + 1)), best_so_far
-
-
-def plot_matched_tuning_progress(
-    run_dirs: Sequence[str | Path],
-    output_path: str | Path,
-    *,
-    expected_table_runs: Sequence[str | Path] | None = None,
-    comparison_json: str | Path | None = None,
-    allow_subset: bool = False,
-    title: str = "PFR with Wall Heat Conduction: Matched Tuning Progress",
-) -> tuple[Path, Path]:
-    """Plot tuning-progress comparison strictly from verified frozen runs.
-
-    When ``comparison_json`` (from :func:`export_physics_comparison`) or
-    ``expected_table_runs`` is supplied, calls :func:`verify_matched_runs`
-    first so unmatched or post-export modified runs fail loudly. Pass
-    ``allow_subset=True`` to plot a verified subset of runs against a full
-    comparison snapshot. Every requested run must supply a non-empty, finite
-    ``tuning_trials.csv`` trajectory; otherwise ``ValueError`` is raised
-    listing the missing runs so the figure and ``<stem>_provenance.json``
-    sidecar always agree.
-    """
-    import matplotlib.pyplot as plt
-
-    if not run_dirs:
-        raise ValueError("run_dirs must be non-empty.")
-    verified = expected_table_runs is not None or comparison_json is not None
-    if verified:
-        fingerprints = verify_matched_runs(
-            expected_table_runs,
-            run_dirs,
-            comparison_json=comparison_json,
-            allow_subset=allow_subset,
-        )
-    else:
-        fingerprints = [run_identity_fingerprint(path) for path in run_dirs]
-
-    trajectories: list[tuple[str, list[int], list[float]]] = []
-    missing_trials: list[str] = []
-    for path in run_dirs:
-        run = load_run(path, require_complete=True)
-        trials, curve = _best_so_far_trial_curve(run.path)
-        if not trials:
-            missing_trials.append(str(run.path))
-            continue
-        label = f"{run.manifest['model_id']} ({run.path.name})"
-        trajectories.append((label, trials, curve))
-
-    if missing_trials:
-        raise ValueError(
-            "Missing or empty tuning_trials.csv trajectories for verified run(s): "
-            + ", ".join(missing_trials)
-        )
-
-    dest = Path(output_path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    figure, axis = plt.subplots(figsize=(7.5, 4.2))
-    all_positive = all(val > 0.0 for _, _, curve in trajectories for val in curve)
-    for label, trials, curve in trajectories:
-        axis.plot(trials, curve, marker="o", markersize=3.5, label=label)
-
-    axis.set_xlabel("Completed tuning trial")
-    axis.set_ylabel("Best-so-far validation metric")
-    if all_positive:
-        axis.set_yscale("log")
-    axis.set_title(title)
-    axis.grid(alpha=0.25)
-    axis.legend(fontsize=8)
-    figure.tight_layout()
-    figure.savefig(dest, dpi=160)
-    plt.close(figure)
-
-    sidecar_path = dest.with_name(f"{dest.stem}_provenance.json")
-    sidecar_path.write_text(
-        json.dumps(
-            {
-                "figure": dest.name,
-                "verified_against_table_runs": verified,
-                "comparison_json": (
-                    str(Path(comparison_json).resolve())
-                    if comparison_json is not None
-                    else None
-                ),
-                "runs": fingerprints,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    return dest, sidecar_path
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_plot_run_arguments(parser, root=PATHS.root, problem_id=PROBLEM_ID,
@@ -360,37 +231,6 @@ def main():
         "--wall-field-plot", action=argparse.BooleanOptionalAction,
         default=True,
         help="Plot the 2x2 wall temperature / profile figure (default: on).",
-    )
-    parser.add_argument(
-        "--tuning-progress",
-        action="store_true",
-        help="Also export a matched tuning-progress comparison figure and provenance sidecar.",
-    )
-    parser.add_argument(
-        "--verify-table-run",
-        dest="verify_table_runs",
-        action="append",
-        type=Path,
-        default=None,
-        help="Expected frozen table run directory (repeatable) to verify against plotted runs.",
-    )
-    parser.add_argument(
-        "--verify-comparison-json",
-        dest="verify_comparison_json",
-        type=Path,
-        default=None,
-        help=(
-            "Path to a frozen data_vs_physics_comparison.json snapshot whose "
-            "persisted run_fingerprints must match the plotted runs."
-        ),
-    )
-    parser.add_argument(
-        "--allow-table-subset",
-        action="store_true",
-        help=(
-            "Allow plotting a verified subset of runs present in "
-            "--verify-comparison-json (still rejects unknown or modified runs)."
-        ),
     )
     args = parser.parse_args()
     use_publication_style(use_tex=args.use_tex)
@@ -407,15 +247,6 @@ def main():
                 paths.extend(plot_wall_field_profiles(
                     member.path, member_dir, cases=args.cases
                 ))
-    if args.tuning_progress:
-        fig_path, sidecar = plot_matched_tuning_progress(
-            [run.path for run in runs],
-            args.output_dir / "comparisons" / "pfr_heat_tuning_progress.png",
-            expected_table_runs=args.verify_table_runs,
-            comparison_json=args.verify_comparison_json,
-            allow_subset=args.allow_table_subset,
-        )
-        paths.extend((fig_path, sidecar))
     print_plot_paths(paths)
 
 

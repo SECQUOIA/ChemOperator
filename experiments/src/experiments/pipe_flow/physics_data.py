@@ -169,6 +169,8 @@ def steady_pipe_shared_residuals(
     ``[batch, 1, nr]``), uniform centerline-to-wall ``radial`` coordinates of shape
     ``[batch, nr]`` (or ``[batch, nr, 1]``), and per-case ``radius``, ``viscosity``,
     and ``pressure_gradient`` scalars of shape ``[batch]`` (or ``[batch, 1]``).
+    Callers validate the grid in the CPU dataset adapter (FNO) or evaluation
+    loop (DeepONet), keeping data-dependent checks out of the training loss.
     Returns scalar tensors for ``shared_pde_residual_mse``,
     ``shared_centerline_residual_mse``, ``shared_wall_residual_mse``, and
     ``shared_bc_residual_mse``.
@@ -198,13 +200,7 @@ def steady_pipe_shared_residuals(
     mu = viscosity.reshape(-1).to(device=vel.device, dtype=vel.dtype)
     dpdz = pressure_gradient.reshape(-1).to(device=vel.device, dtype=vel.dtype)
 
-    diffs = rad[:, 1:] - rad[:, :-1]
-    if torch.any(diffs <= 0.0) or not torch.allclose(
-        diffs, diffs[:, :1].expand_as(diffs), rtol=1.0e-4, atol=1.0e-7
-    ):
-        raise ValueError("Shared steady-pipe residual requires a strictly increasing uniform radial grid.")
-
-    spacing = diffs[:, :1]
+    spacing = rad[:, 1:2] - rad[:, :1]
     first = (vel[:, 2:] - vel[:, :-2]) / (2.0 * spacing)
     second = (vel[:, 2:] - 2.0 * vel[:, 1:-1] + vel[:, :-2]) / spacing.square()
     residual = mu[:, None] * (rad[:, 1:-1] * second + first) - dpdz[:, None] * rad[:, 1:-1]

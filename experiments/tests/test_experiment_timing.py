@@ -20,6 +20,7 @@ from experiments.pfr_heat import fno as pfr_heat_fno
 from experiments.pfr_heat.common import EVALUATION_BATCH_SIZE, PFR_OUTPUTS, WALL_OUTPUTS
 from experiments.pfr_heat.dataset_generator import PFRHeatSim
 from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
+from experiments.pipe_flow import physics_deeponet as steady_deeponet
 from experiments.pipe_flow_transient import common as transient
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
@@ -126,6 +127,32 @@ def identity_normalizer(variables, constants=()) -> ZScoreNormalizer:
         variable_field_order=variables,
         constant_field_order=constants,
     )
+
+
+def test_steady_deeponet_timing_excludes_residual_calculations(tmp_path, monkeypatch):
+    monkeypatch.setattr(steady_deeponet, "ForwardTimer", CountingTimer)
+    calls = []
+
+    def residuals(*args):
+        calls.append("residual")
+        return {"shared_pde_residual_mse": torch.tensor(0.25)}
+
+    monkeypatch.setattr(steady_deeponet, "steady_pipe_shared_residuals", residuals)
+
+    class Model(nn.Module):
+        def forward(self, branch, coordinates, radius):
+            calls.append("model")
+            return torch.zeros_like(coordinates)
+
+    data = [{"branch": torch.ones(3), "coordinates": torch.linspace(0, 1, 4)[:, None],
+             "radius": torch.ones(1), "viscosity": torch.ones(1), "pressure_gradient": -torch.ones(1),
+             "reference": torch.ones(4, 1), "y": torch.ones(4, 1)}]
+    trainer = SimpleNamespace(model=Model(), evaluate_losses=lambda *args: {"pde_loss": 0.5})
+    statistics = SimpleNamespace(velocity_std=torch.tensor(1.), velocity_mean=torch.tensor(0.))
+    outcome = steady_deeponet.evaluate_run(trainer, data, cpu_context(tmp_path), statistics)
+    assert calls == ["model", "residual", "residual"]
+    assert outcome.inference_seconds == 1.0
+    assert outcome.metrics["reference_shared_pde_residual_mse"] == 0.25
 
 
 def test_rollout_inference_time_covers_recursive_model_calls_only(tmp_path, monkeypatch):

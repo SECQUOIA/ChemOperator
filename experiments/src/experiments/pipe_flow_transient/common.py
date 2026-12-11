@@ -706,6 +706,7 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
                 constants.unsqueeze(0).to(context.device),
                 shared_informer,
                 radial_spacing=shared_spacing,
+                include_initial=False,
             )
             ref_res = transient_pipe_shared_residuals(
                 reference.unsqueeze(0).to(context.device),
@@ -714,6 +715,7 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
                 constants.unsqueeze(0).to(context.device),
                 shared_informer,
                 radial_spacing=shared_spacing,
+                include_initial=False,
             )
             for key, val in rec_res.items():
                 rec_key = f"recursive_{key}"
@@ -910,12 +912,14 @@ def transient_pipe_shared_residuals(
     informer: PhysicsInformer,
     *,
     radial_spacing: float,
+    include_initial: bool = True,
 ) -> dict[str, torch.Tensor]:
     """Compute centered-time, meshless-radial PDE and BC/IC MSEs on complete trajectories.
 
-    This canonical stencil is shared across one-pass field models, recursive
-    rollout trajectories, and analytical reference trajectories so residual
-    metrics are directly comparable across architectures and training regimes.
+    The PDE stencil is shared across field predictions, recursive rollouts and
+    reference trajectories. Field BC includes the learned initial condition;
+    rollouts pass ``include_initial=False`` because their initial state is given,
+    and average only the wall and centerline terms (also for the reference).
     """
     if velocity_physical.ndim != 3:
         raise ValueError(
@@ -980,62 +984,19 @@ def transient_pipe_shared_residuals(
         - dimensionless_velocity[:, :, 2]
     ) / (2.0 * expected_dx)
     center_loss = center_gradient.square().mean()
-    constraint_loss = (initial_loss + wall_loss + center_loss) / 3.0
-    return {
+    constraint_loss = (
+        (initial_loss + wall_loss + center_loss) / 3.0
+        if include_initial else (wall_loss + center_loss) / 2.0
+    )
+    residuals = {
         "shared_pde_residual_mse": pde_loss,
-        "shared_ic_residual_mse": initial_loss,
         "shared_wall_residual_mse": wall_loss,
         "shared_centerline_residual_mse": center_loss,
         "shared_bc_residual_mse": constraint_loss,
     }
-
-
-def evaluate_transient_pipe_reference_residuals(
-    data_dir: Path,
-    split: str = "test",
-    *,
-    max_cases: int | None = None,
-    device: torch.device = torch.device("cpu"),
-) -> dict[str, float]:
-    """Compute the analytical reference discrete residual baseline on a split."""
-    raw = rollout_raw_dataset(data_dir, split, full_trajectory=True, max_cases=max_cases)
-    try:
-        if len(raw) == 0:
-            return {}
-        pde_name = dataset_pde_name(raw)
-        first = raw[0]
-        r0 = first["output_coordinates"]["r"]
-        c0 = rollout_constants(first)
-        x0 = r0 / c0[0]
-        dx = x0[1:] - x0[:-1]
-        if r0.numel() < 3 or not torch.allclose(dx, dx[0].expand_as(dx), rtol=1.0e-4, atol=1.0e-6):
-            raise ValueError("Reference residual evaluation requires a uniform radial grid with >= 3 nodes.")
-        radial_spacing = float(dx[0])
-        informer = make_physics_informer(pde_name, radial_spacing, device)
-        totals: dict[str, float] = {}
-        count = 0
-        with torch.no_grad():
-            for index in range(len(raw)):
-                sample = raw[index]
-                constants = rollout_constants(sample)
-                r = sample["output_coordinates"]["r"]
-                times = torch.cat((sample["input_coordinates"]["t"], sample["output_coordinates"]["t"]))
-                reference = torch.cat((sample["input_fields"]["velocity"], sample["output_fields"]["velocity"]))
-                res = transient_pipe_shared_residuals(
-                    reference.unsqueeze(0).to(device),
-                    times.unsqueeze(0).to(device),
-                    r.unsqueeze(0).to(device),
-                    constants.unsqueeze(0).to(device),
-                    informer,
-                    radial_spacing=radial_spacing,
-                )
-                for key, val in res.items():
-                    ref_key = f"reference_{key}"
-                    totals[ref_key] = totals.get(ref_key, 0.0) + float(val.detach().cpu())
-                count += 1
-        return {key: total / count for key, total in totals.items()}
-    finally:
-        raw.close()
+    if include_initial:
+        residuals["shared_ic_residual_mse"] = initial_loss
+    return residuals
 
 
 def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
