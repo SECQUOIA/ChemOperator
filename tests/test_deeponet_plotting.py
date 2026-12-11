@@ -6,6 +6,7 @@ import csv
 import math
 from pathlib import Path
 
+import matplotlib.figure
 import numpy as np
 import pytest
 import torch
@@ -148,7 +149,15 @@ def write_run(directory: Path, model: str, *, reference_scale: float = 1.0) -> P
     return context.paths.run_dir
 
 
-def test_plot_deeponet_runs_round_trip(tmp_path: Path) -> None:
+def test_plot_deeponet_runs_round_trip(tmp_path: Path, monkeypatch) -> None:
+    labels = {}
+    savefig = matplotlib.figure.Figure.savefig
+
+    def capture(figure, path, *args, **kwargs):
+        labels[Path(path).name] = [axis.get_ylabel() for axis in figure.axes]
+        return savefig(figure, path, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", capture)
     direct = write_run(tmp_path / "runs", "deeponet")
     pod = write_run(tmp_path / "runs", "pod_deeponet")
 
@@ -165,6 +174,7 @@ def test_plot_deeponet_runs_round_trip(tmp_path: Path) -> None:
     assert reconstruction == tmp_path / "plots" / "test_reconstructions.png"
     assert history.stat().st_size > 0
     assert reconstruction.stat().st_size > 0
+    assert labels[reconstruction.name] == ["T [K]", "X[0]"]
 
 
 def test_plot_deeponet_run_set_accepts_one_run_and_reversed_pair(tmp_path: Path) -> None:

@@ -181,6 +181,9 @@ use `<model_id>/<run-id>/`; overlays of comparable runs use
 `comparisons/group_N/`, and `comparisons/all/` compares every selected model
 (validation history and tuning; overlay only when all runs are comparable).
 Matplotlib renders text by default; `--use-tex` requires an external LaTeX installation.
+Field plots use `manifest.json["units"]` on 1D y-axes and 2D colorbars
+(e.g., `velocity [m/s]` and `|Error| [m/s]`). Missing or dimensionless units
+leave labels without unit brackets.
 
 ## Problem-specific behavior
 

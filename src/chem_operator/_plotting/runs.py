@@ -16,6 +16,7 @@ from chem_operator._experiments.comparison import (
     validate_complete_run, validate_model_comparison,
 )
 from chem_operator._plotting.plots import (
+    _format_unit_label,
     plot_experiment_histories, plot_operator_runs, plot_tuning_comparison, plot_tuning_progress,
     select_channels,
     set_log_xscale,
@@ -255,7 +256,7 @@ def _overlay(group: tuple[RunArtifacts, ...], destination: Path, cases: int,
                 prediction = sample[prediction_key]
                 values = prediction[column, :, channel] if channel_last else prediction[column, channel]
                 axis.plot(coordinate, values, label=str(run.manifest["model_id"]))
-            axis.set_ylabel(str(label))
+            axis.set_ylabel(_format_unit_label(str(label), group[0].manifest.get("units")))
             if xlog:
                 set_log_xscale(axis, coordinate)
             axis.grid(alpha=0.2)

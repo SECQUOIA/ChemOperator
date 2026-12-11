@@ -359,7 +359,7 @@ def _plot_deeponet_run_reconstructions(
                     linewidth=1.3,
                     label=MODEL_LABELS[model_id],
                 )
-            axis.set_ylabel(label)
+            axis.set_ylabel(_format_unit_label(str(label), runs[0].manifest.get("units")))
             axis.grid(alpha=0.2)
             if row == 0:
                 case_id = np.asarray(baseline["case_ids"])[column]
@@ -692,12 +692,21 @@ def set_log_xscale(axis, values) -> None:
     axis.set_xscale("symlog", linthresh=linthresh)
 
 
+def _format_unit_label(label: str, units: Mapping[str, str] | None, *, prefix: str | None = None) -> str:
+    unit = str((units or {}).get(label) or "").strip()
+    text = label if prefix is None else prefix
+    if unit.lower() in {"", "-", "1", "unknown", "none", "dimensionless"}:
+        return text
+    return f"{text} [{unit}]"
+
+
 def plot_operator_fields(path, reference, prediction, labels, coordinates, coordinate_names,
-                         *, xlog=False):
+                         *, xlog=False, units: Mapping[str, str] | None = None):
     """Draw channel-first one- or two-dimensional physical fields.
 
     ``xlog`` puts the first coordinate on a log (or symlog, when it includes
     zero) axis, which spreads out early transients in time-series fields.
+    ``units`` maps field labels to physical units for y-axes and colorbars.
     """
     reference, prediction = np.asarray(reference), np.asarray(prediction)
     if reference.shape != prediction.shape or reference.shape[0] != len(labels):
@@ -716,7 +725,7 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
         for i, label in enumerate(labels):
             axes[i, 0].plot(coordinates[0], reference[i], label="Reference")
             axes[i, 0].plot(coordinates[0], prediction[i], "--", label="Prediction")
-            axes[i, 0].set(xlabel=str(coordinate_names[0]), ylabel=str(label))
+            axes[i, 0].set(xlabel=str(coordinate_names[0]), ylabel=_format_unit_label(str(label), units))
             axes[i, 0].legend()
     else:
         fig, axes = plt.subplots(len(labels), 3, squeeze=False, figsize=(12, 3.5 * len(labels)))
@@ -728,7 +737,8 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
                 options = {"vmin": low, "vmax": high} if j < 2 else {"cmap": "magma"}
                 artist = axes[i, j].pcolormesh(coordinates[0], coordinates[1], field.T, shading="auto", **options)
                 axes[i, j].set(title=f"{label}: {title}", xlabel=str(coordinate_names[0]), ylabel=str(coordinate_names[1]))
-                fig.colorbar(artist, ax=axes[i, j])
+                fig.colorbar(artist, ax=axes[i, j]).set_label(
+                    _format_unit_label(str(label), units, prefix="|Error|" if j == 2 else None))
     if xlog:
         for axis in axes.flat:
             set_log_xscale(axis, coordinates[0])
@@ -851,7 +861,7 @@ def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases:
                 saved.append(plot_operator_fields(destination / f"case_{index:02d}_{prefix}.png",
                     data[f"{prefix}_reference"][index][channels], data[f"{prefix}_prediction"][index][channels],
                     data[f"{prefix}_labels"][channels], [data[axis][index] for axis in axes], axes,
-                    xlog=xlog))
+                    xlog=xlog, units=member.manifest.get("units")))
         else:
             if "coordinate_names" in data:
                 axes = data["coordinate_names"].tolist()
@@ -865,7 +875,7 @@ def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases:
             channels = select_channels(data["labels"], labels)
             saved.append(plot_operator_fields(destination / f"case_{index:02d}.png",
                 reference[channels], prediction[channels], data["labels"][channels], coordinates, axes,
-                xlog=xlog))
+                xlog=xlog, units=member.manifest.get("units")))
     return saved
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import matplotlib.figure
 import numpy as np
 import pytest
 
@@ -13,7 +14,7 @@ from chem_operator._experiments.metrics import MetricEvent
 from chem_operator._experiments.types import RunContext
 from chem_operator.plotting import (
     add_plot_run_arguments, comparison_groups, plot_selected_runs, print_plot_paths,
-    select_plot_runs, set_log_xscale,
+    select_plot_runs, set_log_xscale, plot_operator_fields,
 )
 
 
@@ -116,7 +117,15 @@ def test_recent_empty_errors_and_explicit_invalid_errors(tmp_path: Path) -> None
                          parser, problem_id="synthetic")
 
 
-def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path) -> None:
+def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path, monkeypatch) -> None:
+    labels = {}
+    savefig = matplotlib.figure.Figure.savefig
+
+    def capture(figure, path, *args, **kwargs):
+        labels[Path(path)] = [axis.get_ylabel() for axis in figure.axes]
+        return savefig(figure, path, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", capture)
     root = tmp_path / "runs"
     a = _run(root, "model_a", "a", stamp="2025-01-01T00:00:00+00:00")
     b = _run(root, "model_b", "b", stamp="2025-01-01T00:00:00+00:00")
@@ -139,8 +148,10 @@ def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path) -> None:
     for model, run_id in (("model_a", "a"), ("model_b", "b"),
                           ("model_c", "c"), ("model_d", "d")):
         assert (output / model / run_id / "case_00.png").is_file()
+        assert labels[output / model / run_id / "case_00.png"] == ["T [K]"]
     assert (output / "comparisons" / "group_1" / "validation_history.png").is_file()
     assert (output / "comparisons" / "group_1" / "reconstruction_overlay.png").is_file()
+    assert labels[output / "comparisons" / "group_1" / "reconstruction_overlay.png"] == ["T [K]"]
     # all/ compares every model, but cannot overlay runs with different references.
     assert (output / "comparisons" / "all" / "validation_history.png").is_file()
     assert not (output / "comparisons" / "all" / "reconstruction_overlay.png").exists()
@@ -178,6 +189,27 @@ def test_comparison_groups_keep_training_fractions_apart(tmp_path: Path) -> None
     runs = select_plot_runs(parser.parse_args(argv), parser, problem_id="synthetic")
     assert [[run.path for run in group] for group in comparison_groups(runs)] == [
         [full, explicit], [small_a, small_b]]
+
+
+@pytest.mark.parametrize("units, expected", [
+    ({"velocity": "m/s"}, ["velocity [m/s]", "velocity [m/s]", "|Error| [m/s]"]),
+    ({"velocity": "-"}, ["velocity", "velocity", "|Error|"]),
+    (None, ["velocity", "velocity", "|Error|"]),
+])
+def test_field_colorbars_show_physical_units(tmp_path, monkeypatch, units, expected):
+    labels = []
+
+    def capture(figure, path, **kwargs):
+        labels.extend(axis.get_ylabel() for axis in figure.axes[3:])
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", capture)
+    reference = np.ones((1, 5, 4))
+    plot_operator_fields(
+        tmp_path / "fields.png", reference, reference * 1.1,
+        ["velocity"], [np.linspace(0, 1, 5), np.linspace(0, 0.01, 4)],
+        ["t", "r"], units=units,
+    )
+    assert labels == expected
 
 
 def test_plot_selected_runs_adds_tuning_progress_when_available(tmp_path: Path) -> None:
