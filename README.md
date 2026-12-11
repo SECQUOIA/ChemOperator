@@ -691,7 +691,6 @@ not by repeating them along a field axis.
 ├── experiments/                 # Unpublished uv workspace member
 │   ├── src/experiments/          # Simulators, dataset/model/plot entry points
 │   └── tests/                    # Experiment tests, run in a separate session
-├── nemo-examples/               # PhysicsNeMo prototypes
 ├── datasets/                    # Local generated datasets
 ├── artifacts/                   # Benchmark artifacts
 └── Quasi-2D-packbed-experiement/ # External Q2D solver integration

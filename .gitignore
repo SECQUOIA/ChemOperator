@@ -33,3 +33,6 @@ paper/**/*.txt
 # experiment figures
 experiments/src/experiments/*/results/
 experiments/src/experiments/**/*.png
+
+# old reference examples
+nemo-examples/
