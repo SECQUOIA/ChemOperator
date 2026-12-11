@@ -136,7 +136,7 @@ def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
         don_trainer = SimpleNamespace(
             model=_ZeroDON(),
             config={"batch_size": 2},
-            evaluate_losses=lambda *_a: {"physics_loss": 0.3},
+            evaluate_losses=lambda *_a: {"pde_loss": 0.3},
         )
         don_out = steady_don.evaluate_run(don_trainer, don_ds, ctx, stats, cases=1)
     finally:
@@ -229,10 +229,10 @@ def test_transient_pipe_shared_residuals_field_and_rollout_separation(tmp_path: 
             model=_ZeroFieldModel(),
             config={"batch_size": 2},
             checkpoint_metadata={"normalizer": field_norm.state_dict()},
-            evaluate_losses=lambda *_a: {"physics_loss": 0.4, "constraint_loss": 0.2},
+            evaluate_losses=lambda *_a: {"pde_loss": 0.4, "boundary_loss": 0.2},
         )
         f_metrics = tr_common.physics_metrics(field_trainer, field_ds, ctx)
-        assert f_metrics["physics_loss"] == 0.4
+        assert f_metrics["pde_loss"] == 0.4
         assert f_metrics["shared_pde_residual_mse"] > 0.0
         assert f_metrics["reference_shared_pde_residual_mse"] == pytest.approx(
             ref_baseline["reference_shared_pde_residual_mse"], rel=1.0e-5
@@ -247,7 +247,7 @@ def test_transient_pipe_shared_residuals_field_and_rollout_separation(tmp_path: 
             return 0.9 * branch[:, :nr] + 0.05 * (1.0 - x * x)
 
     with tr_common.open_rollout_split(tmp_path, "test", roll_norm, n_radial=16, cache=True) as roll_ds:
-        # Case A: data-only rollout trainer without physics_loss in diagnostics still logs TF + recursive + ref!
+        # Case A: data-only rollout trainer without pde_loss in diagnostics still logs TF + recursive + ref!
         data_only_trainer = SimpleNamespace(
             model=_RolloutStub(),
             config={"batch_size": 4, "target": "state"},
@@ -268,20 +268,20 @@ def test_transient_pipe_shared_residuals_field_and_rollout_separation(tmp_path: 
             out_data.metrics["recursive_shared_pde_residual_mse"], rel=1.0e-3
         )
 
-        # Case B: physics rollout trainer preserves physics_loss AND mirrors teacher_forced_physics_loss
+        # Case B: physics rollout trainer preserves pde_loss AND mirrors teacher_forced_physics_loss
         phys_trainer = SimpleNamespace(
             model=_RolloutStub(),
             config={"batch_size": 4, "target": "state"},
             evaluate_losses=lambda *_a: {
                 "data_loss": 0.1,
-                "physics_loss": 0.123,
-                "constraint_loss": 0.045,
+                "pde_loss": 0.123,
+                "boundary_loss": 0.045,
             },
         )
         out_phys = tr_common.evaluate_rollout_run(
             phys_trainer, roll_ds, ctx, roll_norm, tmp_path, n_radial=16, cases=1
         )
-        assert out_phys.metrics["physics_loss"] == pytest.approx(0.123)
+        assert out_phys.metrics["pde_loss"] == pytest.approx(0.123)
         assert out_phys.metrics["teacher_forced_physics_loss"] == pytest.approx(0.123)
         assert out_phys.metrics["teacher_forced_constraint_loss"] == pytest.approx(0.045)
         assert out_phys.metrics["recursive_shared_pde_residual_mse"] > 0.0
@@ -327,9 +327,9 @@ def test_pfr_heat_reference_residuals_in_fno_and_deeponet_fno(tmp_path: Path) ->
         assert ref_res["reference_shared_bc_residual_mse"] >= 0.0
         assert ref_res["reference_shared_pde_residual_mse"] == pytest.approx(
             (
-                ref_res["reference_species_loss"]
-                + ref_res["reference_gas_loss"]
-                + ref_res["reference_solid_loss"]
+                ref_res["reference_species_pde_loss"]
+                + ref_res["reference_gas_energy_pde_loss"]
+                + ref_res["reference_wall_energy_pde_loss"]
             )
             / 3.0
         )
@@ -352,10 +352,10 @@ def test_pfr_heat_reference_residuals_in_fno_and_deeponet_fno(tmp_path: Path) ->
             model=_StubCoupledFNO(),
             config={"batch_size": 2},
             evaluate_losses=lambda *_a: {
-                "species_loss": 0.3,
-                "gas_loss": 0.6,
-                "solid_loss": 0.9,
-                "bc_loss": 0.2,
+                "species_pde_loss": 0.3,
+                "gas_energy_pde_loss": 0.6,
+                "wall_energy_pde_loss": 0.9,
+                "boundary_loss": 0.2,
             },
         )
         fno_out = pfr_fno.evaluate_run(fno_trainer, ds, ctx, pfr_norm, wall_norm, cases=1)
@@ -377,10 +377,10 @@ def test_pfr_heat_reference_residuals_in_fno_and_deeponet_fno(tmp_path: Path) ->
             model=_StubHybrid(),
             config={"batch_size": 2},
             evaluate_losses=lambda *_a: {
-                "species_loss": 0.15,
-                "gas_loss": 0.3,
-                "solid_loss": 0.45,
-                "bc_loss": 0.1,
+                "species_pde_loss": 0.15,
+                "gas_energy_pde_loss": 0.3,
+                "wall_energy_pde_loss": 0.45,
+                "boundary_loss": 0.1,
             },
         )
         don_out = pfr_don_fno.evaluate_run(don_trainer, ds, ctx, pfr_norm, wall_norm, cases=1)
@@ -679,7 +679,7 @@ def test_residual_diagnostics_excluded_from_inference_seconds(
         trainer = SimpleNamespace(
             model=_FastPipeModel(),
             config={"batch_size": 2},
-            evaluate_losses=lambda *_a: {"physics_loss": 0.1},
+            evaluate_losses=lambda *_a: {"pde_loss": 0.1},
         )
         out = steady_don.evaluate_run(trainer, ds_steady, ctx, stats, cases=1)
         assert out.inference_seconds < 0.05
@@ -1010,9 +1010,9 @@ def test_real_data_variant_trainers_log_nonzero_heldout_residuals(tmp_path: Path
         )
         trainer.model = field_don.model_from_config(cfg, shape, ctx.device)
         m = tr_common.physics_metrics(trainer, f_ds, ctx)
-        assert m["physics_loss"] > 0.0
+        assert m["pde_loss"] > 0.0
         assert m["shared_pde_residual_mse"] > 0.0
-        assert m["shared_pde_residual_mse"] == pytest.approx(m["physics_loss"], rel=1.0e-5)
+        assert m["shared_pde_residual_mse"] == pytest.approx(m["pde_loss"], rel=1.0e-5)
         assert m["reference_shared_pde_residual_mse"] >= 0.0
 
     # 2) Real transient-pipe rollout_physics_trainer variant="data"
@@ -1272,5 +1272,3 @@ def test_six_entry_pfr_heat_snapshot_full_and_subset_verification(tmp_path: Path
             comparison_json=comp_json,
             allow_subset=True,
         )
-
-

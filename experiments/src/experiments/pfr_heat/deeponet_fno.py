@@ -371,14 +371,14 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     metrics.update(
         {key: value for key, value in diagnostics.items() if key.endswith("_loss")}
     )
-    if all(key in metrics for key in ("species_loss", "gas_loss", "solid_loss")):
+    if all(key in metrics for key in ("species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss")):
         metrics["shared_pde_residual_mse"] = (
-            float(metrics["species_loss"])
-            + float(metrics["gas_loss"])
-            + float(metrics["solid_loss"])
+            float(metrics["species_pde_loss"])
+            + float(metrics["gas_energy_pde_loss"])
+            + float(metrics["wall_energy_pde_loss"])
         ) / 3.0
-    if "bc_loss" in metrics:
-        metrics["shared_bc_residual_mse"] = float(metrics["bc_loss"])
+    if "boundary_loss" in metrics:
+        metrics["shared_bc_residual_mse"] = float(metrics["boundary_loss"])
     metrics.update(
         evaluate_pfr_heat_reference_residuals(
             data, pfr, wall, context.device, batch_size=int(trainer.config["batch_size"])

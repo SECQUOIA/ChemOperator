@@ -613,7 +613,7 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
     diagnostics = trainer.evaluate_losses(data, context)
     scores.update({key: value for key, value in diagnostics.items() if key.endswith("_loss")})
 
-    # Post-timer teacher-forced fallback strictly for trainers omitting physics/constraint losses
+    # Teacher-forced fallback for trainers omitting PDE/boundary losses
     need_tf_pde = "pde_loss" not in scores
     need_tf_bc = "boundary_loss" not in scores
     if need_tf_pde or need_tf_bc:
@@ -1251,7 +1251,7 @@ def _unwrap_normalizer(data: Any, trainer: Any) -> ZScoreNormalizer | None:
 
 
 def physics_metrics(trainer, data, context):
-    """Report field physics/constraint losses plus shared-stencil model and reference residuals."""
+    """Report field PDE/boundary losses plus shared-stencil model and reference residuals."""
     losses = trainer.evaluate_losses(data, context)
     metrics: dict[str, float] = {
         name: float(losses[name])

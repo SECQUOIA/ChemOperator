@@ -100,6 +100,7 @@ def test_cstr_and_pfr_fno_evaluators_emit_all_three_canonical_metric_families(
 
 def test_pfr_heat_validation_and_test_normalized_relative_l2_align(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Validation coupled_normalized_relative_l2 and CoupledPFRHeatMetrics match exactly."""
     pfr = ZScoreNormalizer(
@@ -175,6 +176,9 @@ def test_pfr_heat_validation_and_test_normalized_relative_l2_align(
         (pfr_heat_fno, _StubFNOModel()),
         (pfr_heat_deeponet_fno, _StubHybridModel()),
     ):
+        # These synthetic fields isolate metric reduction, without physical constants.
+        monkeypatch.setattr(module, "evaluate_pfr_heat_reference_residuals",
+                            lambda *args, **kwargs: {})
         trainer = SimpleNamespace(
             model=model,
             config={"batch_size": 2},

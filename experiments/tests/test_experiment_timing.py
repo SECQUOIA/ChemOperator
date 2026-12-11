@@ -180,6 +180,9 @@ class PFRHeatCases(Dataset):
 def test_pfr_heat_inference_time_covers_eval_mode_model_calls_at_the_fixed_batch_size(tmp_path, monkeypatch,
                                                                                       module):
     monkeypatch.setattr(module, "ForwardTimer", CountingTimer)
+    # These synthetic fields isolate timing; real BVP residuals are covered separately.
+    monkeypatch.setattr(module, "evaluate_pfr_heat_reference_residuals",
+                        lambda *args, **kwargs: {"reference_shared_pde_residual_mse": 0.25})
     batches = []
 
     class Model(nn.Module):
@@ -195,6 +198,7 @@ def test_pfr_heat_inference_time_covers_eval_mode_model_calls_at_the_fixed_batch
 
     assert batches == [(EVALUATION_BATCH_SIZE, False)] * (20 // EVALUATION_BATCH_SIZE)
     assert outcome.inference_seconds == 20 // EVALUATION_BATCH_SIZE
+    assert outcome.metrics["reference_shared_pde_residual_mse"] == 0.25
 
 
 def test_q2d_seed_member_costs_use_the_parent_tuning_and_preprocessing(tmp_path):
