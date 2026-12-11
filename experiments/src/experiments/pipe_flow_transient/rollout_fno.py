@@ -10,7 +10,8 @@ coordinate channel.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
+from collections.abc import Mapping
 
 import torch
 from neuralop.models import FNO
