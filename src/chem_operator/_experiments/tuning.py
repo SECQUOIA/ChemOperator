@@ -621,11 +621,11 @@ def _trial_progress(result: Any) -> list[dict[str, Any]]:
 
 __all__ = [
     "DatasetPairFactory",
-    "build_tuning_config",
     "RayRuntimeConfig",
     "TrialObjective",
     "TrialReporter",
     "Tuner",
     "TuningConfig",
     "TuningOutcome",
+    "build_tuning_config",
 ]
