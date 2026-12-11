@@ -1,10 +1,9 @@
 """Generate coupled three-species PFR/cylindrical-wall datasets."""
 
 from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.sampling import Constant, Uniform
 from experiments.paths import example_paths
 from experiments.pfr_heat.dataset_generator import PFRHeatSim
-from chem_operator.sampling import Constant, Uniform
-
 
 pfr_heat_simulator = PFRHeatSim(
     parameter_space={

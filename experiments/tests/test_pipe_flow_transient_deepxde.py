@@ -2,29 +2,23 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 import math
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import numpy as np
+import pytest
 import torch
-from torch.utils.data import DataLoader
-
-from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.experiments import ExperimentRunner, RunContext, operator_spec
-from chem_operator.plotting import plot_operator_fields, plot_operator_runs
-from experiments.pipe_flow_transient.dataset_generator import (
-    TransientHagenPoiseuillePipeFlowSim,
-)
-from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     ROLLOUT_PROTOCOL,
     evaluate_rollout_run,
     fit_rollout_normalizer,
     open_rollout_split,
+)
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
 )
 from experiments.pipe_flow_transient.rollout_deeponet import (
     RolloutDeepXDE,
@@ -34,6 +28,12 @@ from experiments.pipe_flow_transient.rollout_pod_deeponet import (
     PODRolloutDeepXDETrainer,
     fit_rollout_pod,
 )
+from torch.utils.data import DataLoader
+
+from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.experiments import ExperimentRunner, RunContext, operator_spec
+from chem_operator.plotting import plot_operator_fields, plot_operator_runs
+from chem_operator.sampling import Constant, Uniform
 
 
 @pytest.fixture(scope="module")

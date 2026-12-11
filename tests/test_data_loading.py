@@ -12,10 +12,13 @@ import numpy as np
 import pytest
 import torch
 
-from chem_operator._experiments import data_loading
+from chem_operator._experiments import (
+    data_loading,
+    resolve_data_cache,
+    run_context_from_namespace,
+)
 from chem_operator.datasets import ChemOperatorDataset
 from chem_operator.experiments import RunContext, add_run_arguments
-from chem_operator._experiments import resolve_data_cache, run_context_from_namespace
 
 
 def _write_dataset(path, *, n_cases: int = 3, n_steps: int = 7) -> None:

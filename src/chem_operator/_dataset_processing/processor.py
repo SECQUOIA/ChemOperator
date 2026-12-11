@@ -7,8 +7,7 @@ import torch
 
 from chem_operator.normalization import IdentityNormalizer, Normalizer
 
-from .config import (NormalizationConfig, PackedFieldLayout,
-                     TargetTransformConfig)
+from .config import NormalizationConfig, PackedFieldLayout, TargetTransformConfig
 from .packing import FieldPacker
 
 

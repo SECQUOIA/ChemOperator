@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import argparse
 
+from chem_operator.plotting import (
+    add_plot_run_arguments,
+    plot_selected_runs,
+    print_plot_paths,
+    select_plot_runs,
+    use_publication_style,
+)
 from experiments.paths import example_paths
-from chem_operator.plotting import add_plot_run_arguments, select_plot_runs, plot_selected_runs, print_plot_paths, use_publication_style
 
 PATHS = example_paths(__file__)
 PROBLEM_ID = "pipe_flow"

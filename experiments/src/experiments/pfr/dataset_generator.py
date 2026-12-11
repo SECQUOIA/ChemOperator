@@ -1,6 +1,6 @@
 import time
-from copy import deepcopy
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 import cantera as ct
@@ -12,6 +12,7 @@ from chem_operator.datasets import (
     SimulationRecord,
 )
 from chem_operator.sampling import ParameterSpec
+
 
 def _inlet_composition(
     mechanism_file_name: str,

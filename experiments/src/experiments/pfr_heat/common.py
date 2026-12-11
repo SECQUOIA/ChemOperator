@@ -1,14 +1,15 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
-from pathlib import Path
+
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
+
 import torch
 from torch.utils.data import Dataset
+
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import problem_paths
-from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import (
     OperatorProblem,
     StreamingMultiFieldMetrics,
@@ -17,6 +18,9 @@ from chem_operator.experiments import (
     split_max_cases,
 )
 from chem_operator.models import relative_l2_loss
+from chem_operator.normalization import ZScoreNormalizer
+from experiments.paths import problem_paths
+
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 

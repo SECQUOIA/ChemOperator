@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from chem_operator._experiments import WorkflowStages, run_context_from_namespace
 from chem_operator.experiments import (
     OperatorProblem,
     add_workflow_arguments,
@@ -15,7 +16,6 @@ from chem_operator.experiments import (
     parse_operator_args,
     parse_workflow_args,
 )
-from chem_operator._experiments import WorkflowStages, run_context_from_namespace
 
 
 def problem(tmp_path, *, tune_epochs: int = 1) -> OperatorProblem:

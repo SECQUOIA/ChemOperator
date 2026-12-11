@@ -1,14 +1,15 @@
 import time
-from copy import deepcopy
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 import cantera as ct
 import numpy as np
 
-from chem_operator.utils import get_mechanism_file
 from chem_operator.datasets import CaseParameters, CaseSimulator, SimulationRecord
 from chem_operator.sampling import ParameterSpec
+from chem_operator.utils import get_mechanism_file
+
 
 class CSTRSim(CaseSimulator):
     name = "cstr"

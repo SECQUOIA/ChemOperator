@@ -13,10 +13,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import matplotlib
+
 # Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
 from experiments.paths import example_paths
-
-import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -33,7 +33,6 @@ from chem_operator.datasets import (
     ProcessedDataset,
     TargetTransformConfig,
 )
-
 
 PATHS = example_paths(__file__)
 OUTPUT_PATH = PATHS.example / "processing.png"

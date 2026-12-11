@@ -1,26 +1,39 @@
 """Tune and train data-only or physics-informed PhysicsNeMo FNOs for transient pipe-flow velocity fields."""
 
 from __future__ import annotations
+
 from typing import Any, Mapping
+
+import torch
 from physicsnemo.models.fno import FNO
 from ray import tune
-import torch
-from chem_operator.experiments import OperatorExperiment, TimingRecorder, run_operator, evaluate_fields, parse_operator_args, split_max_cases
+
+from chem_operator.experiments import (
+    OperatorExperiment,
+    TimingRecorder,
+    evaluate_fields,
+    parse_operator_args,
+    run_operator,
+    split_max_cases,
+)
 from experiments.pipe_flow_transient.common import (
-    PROBLEM,
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
+    PROBLEM,
+    adapter_radial_spacing,
     dataset_pde_name,
     field_split_factory,
-    open_field_split,
     fit_normalizer,
-    adapter_radial_spacing,
-    field_physics_losses as physics_losses,
     make_physics_informer,
+    open_field_split,
     physics_metrics,
     physics_search_space,
     physics_trainer,
 )
+from experiments.pipe_flow_transient.common import (
+    field_physics_losses as physics_losses,
+)
+
 
 def model_from_config(
     config: Mapping[str, Any],

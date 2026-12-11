@@ -16,7 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .artifacts import ARTIFACT_SCHEMA_VERSION, ArtifactStore, ArtifactValidationError, _json_default
+from .artifacts import (
+    ARTIFACT_SCHEMA_VERSION,
+    ArtifactStore,
+    ArtifactValidationError,
+    _json_default,
+)
 from .metrics import MetricEvent
 from .types import SEEDS_DIRNAME
 

@@ -36,19 +36,18 @@ import argparse
 import ast
 import csv
 import dataclasses
-from datetime import datetime
 import itertools
 import json
 import math
-from pathlib import Path
 import re
 import statistics
-from types import SimpleNamespace
 import warnings
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import pandas as pd
-
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNS = ROOT / "artifacts" / "runs"

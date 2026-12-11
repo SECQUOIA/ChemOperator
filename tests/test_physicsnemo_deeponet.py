@@ -7,7 +7,11 @@ import numpy as np
 import pytest
 import torch
 
-from chem_operator.models import PhysicsNeMoDeepONet, PhysicsNeMoPODDeepONet, PODTransform
+from chem_operator.models import (
+    PhysicsNeMoDeepONet,
+    PhysicsNeMoPODDeepONet,
+    PODTransform,
+)
 
 
 def deeponet(**overrides):

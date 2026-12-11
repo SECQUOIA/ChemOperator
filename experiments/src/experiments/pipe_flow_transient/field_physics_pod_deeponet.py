@@ -13,7 +13,14 @@ from typing import Any, Mapping
 import torch
 from ray import tune
 
-from chem_operator.experiments import OperatorExperiment, TimingRecorder, evaluate_fields, parse_operator_args, run_operator, split_max_cases
+from chem_operator.experiments import (
+    OperatorExperiment,
+    TimingRecorder,
+    evaluate_fields,
+    parse_operator_args,
+    run_operator,
+    split_max_cases,
+)
 from chem_operator.models import PODTransform
 from experiments.pipe_flow_transient.common import (
     FIELD_NAMES,
@@ -22,7 +29,6 @@ from experiments.pipe_flow_transient.common import (
     FieldPODDeepONet,
     adapter_radial_spacing,
     dataset_pde_name,
-    field_physics_losses as physics_losses,
     field_split_factory,
     fit_field_pod,
     fit_normalizer,
@@ -31,6 +37,9 @@ from experiments.pipe_flow_transient.common import (
     physics_metrics,
     physics_search_space,
     physics_trainer,
+)
+from experiments.pipe_flow_transient.common import (
+    field_physics_losses as physics_losses,
 )
 
 MODEL_IDS = {

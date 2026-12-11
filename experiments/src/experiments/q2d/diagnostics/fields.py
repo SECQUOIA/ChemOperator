@@ -1,14 +1,14 @@
 
 import math
 
-# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
-from experiments.paths import example_paths
-
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
 from chem_operator.datasets import ChemOperatorDataset
+
+# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
+from experiments.paths import example_paths
 
 PATHS = example_paths(__file__, dataset="q2d_cmr")
 

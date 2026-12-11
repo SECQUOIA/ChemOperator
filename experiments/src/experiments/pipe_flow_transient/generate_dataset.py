@@ -1,11 +1,11 @@
 """Generate transient Hagen--Poiseuille pipe-flow datasets."""
 
 from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.sampling import Constant, Uniform
 from experiments.paths import example_paths
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
-from chem_operator.sampling import Constant, Uniform
 
 pipe_flow_transient_simulator = TransientHagenPoiseuillePipeFlowSim(
     parameter_space={

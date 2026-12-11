@@ -7,20 +7,19 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-# pylint: disable=too-many-locals
-
-# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
-from experiments.paths import example_paths
 import matplotlib.pyplot as plt
 import numpy as np
 
 from chem_operator.datasets import SimulationRecord
+
+# pylint: disable=too-many-locals
+# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
+from experiments.paths import example_paths
 from experiments.q2d.dataset_generator import (
     CMRSim,
     compare_record_to_legacy_csv,
     default_docker_solver_command,
 )
-
 
 PATHS = example_paths(__file__)
 DEFAULT_RUN_DIR = PATHS.example / "runs"

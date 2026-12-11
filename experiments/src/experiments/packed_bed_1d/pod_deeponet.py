@@ -1,18 +1,10 @@
 """Tune and train a POD-DeepONet for packed-bed profiles."""
 
 import argparse
-from functools import partial
 import gc
+from functools import partial
 from typing import Any
 
-from experiments.packed_bed_1d.common import (
-    PIN_MEMORY,
-    PROBLEM,
-    adapter,
-    prepare_normalizer,
-    raw_dataset,
-    split_factory,
-)
 from ray import tune
 
 from chem_operator.experiments import (
@@ -27,7 +19,14 @@ from chem_operator.experiments import (
 )
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer
-
+from experiments.packed_bed_1d.common import (
+    PIN_MEMORY,
+    PROBLEM,
+    adapter,
+    prepare_normalizer,
+    raw_dataset,
+    split_factory,
+)
 
 MODEL_ID = "pod_deeponet"
 POD_VARIANCE_THRESHOLD = 0.999

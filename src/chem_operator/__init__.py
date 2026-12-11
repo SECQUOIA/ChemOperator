@@ -1,6 +1,7 @@
 import warnings
-import cantera as ct
 from pathlib import Path
+
+import cantera as ct
 
 # expected warning when reading mechanisms
 warnings.filterwarnings(

@@ -8,9 +8,9 @@ from typing import Any, Mapping
 import torch
 from ray import tune
 
+from chem_operator.experiments import TimingRecorder, parse_operator_args
 from chem_operator.models import make_deepxde_deeponet
 from chem_operator.normalization import normalizer_from_state_dict
-from chem_operator.experiments import TimingRecorder, parse_operator_args
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     PROBLEM,

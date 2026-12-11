@@ -17,14 +17,14 @@ from neuralop.models import FNO
 from ray import tune
 from torch import nn
 
-from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.experiments import TimingRecorder, parse_operator_args
+from chem_operator.normalization import normalizer_from_state_dict
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     ROLLOUT_FNO_CHANNELS,
     RolloutTrainerBase,
-    rollout_fno_channels,
     prepare_rollout_run,
+    rollout_fno_channels,
     rollout_search_space,
     run_rollout_experiment,
     validation_trajectories,

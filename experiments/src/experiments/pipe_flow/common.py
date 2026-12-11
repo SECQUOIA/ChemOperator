@@ -15,7 +15,6 @@ from chem_operator.datasets import (
     NormalizationConfig,
     TargetTransformConfig,
 )
-from experiments.paths import problem_paths
 from chem_operator.experiments import (
     OperatorProblem,
     reader_split,
@@ -26,7 +25,7 @@ from chem_operator.models import (
     fit_zscore_normalizer,
 )
 from chem_operator.normalization import ZScoreNormalizer
-
+from experiments.paths import problem_paths
 
 PROBLEM_ID = "pipe_flow"
 FIELDS = ("velocity",)

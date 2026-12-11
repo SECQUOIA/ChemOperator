@@ -12,9 +12,13 @@ import pytest
 import torch
 
 from chem_operator.datasets import ChemOperatorDataset
-from chem_operator.normalization import (IdentityNormalizer, MinMaxNormalizer,
-                                         RMSNormalizer, ZScoreNormalizer,
-                                         normalizer_from_state_dict)
+from chem_operator.normalization import (
+    IdentityNormalizer,
+    MinMaxNormalizer,
+    RMSNormalizer,
+    ZScoreNormalizer,
+    normalizer_from_state_dict,
+)
 
 
 def _normalizers():

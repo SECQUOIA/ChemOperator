@@ -7,12 +7,12 @@ from pathlib import Path
 import cantera as ct
 import numpy as np
 import torch
-
-from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.models import fit_zscore_normalizer
 from experiments.pfr import common as pfr_common
 from experiments.pfr import fno as pfr_fno
 from experiments.pfr.dataset_generator import PFRChainOfReactorsSim
+
+from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.models import fit_zscore_normalizer
 
 
 def _sample_params(*, n_steps: int = 20) -> dict[str, float | int]:

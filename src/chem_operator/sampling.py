@@ -1,6 +1,7 @@
-from dataclasses import dataclass
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
+
 import numpy as np
 
 

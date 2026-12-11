@@ -17,7 +17,6 @@ from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.pipe_flow.common import CONSTANTS, PROBLEM_ID
 
-
 BRANCH_NAMES = CONSTANTS
 ALL_CONSTANTS = BRANCH_NAMES + ("density", "pressure_gradient")
 CASE_TENSORS = ("branch", "coordinates", "radius", "viscosity", "pressure_gradient", "target")

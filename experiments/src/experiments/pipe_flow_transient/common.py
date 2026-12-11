@@ -1,39 +1,51 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
+
 import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
+
 import numpy as np
+import torch
 from physicsnemo.sym.eq.pde import PDE
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
-import torch
 from ray import tune
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
-from chem_operator.models import DeepONetTrainingConfig, relative_l2_loss
+
 from chem_operator.datasets import ChemOperatorDataset, TargetTransformConfig
-from experiments.paths import problem_paths
-from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
-from chem_operator.models import PhysicsNeMoDeepONet, PhysicsNeMoPODDeepONet, PODTransform, fit_incremental_pod_dataset
-from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
-from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
 from chem_operator.experiments import (
+    EvaluationOutcome,
     ForwardTimer,
+    LossTerm,
     OperatorExperiment,
     OperatorProblem,
     OperatorTrainer,
-    EvaluationOutcome,
-    LossTerm,
     StreamingMultiFieldMetrics,
     StreamingRegressionMetrics,
     ValidationHook,
     reader_split,
     run_operator,
-    split_max_cases
+    split_max_cases,
 )
+from chem_operator.models import (
+    DeepONetTrainingConfig,
+    FNOAdapter,
+    FNOChannel,
+    PhysicsNeMoDeepONet,
+    PhysicsNeMoPODDeepONet,
+    PODTransform,
+    fit_fno_zscore_normalizer,
+    fit_incremental_pod_dataset,
+    fit_zscore_normalizer,
+    relative_l2_loss,
+)
+from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
+from experiments.paths import problem_paths
+from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (

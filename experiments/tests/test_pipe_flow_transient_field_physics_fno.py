@@ -2,22 +2,22 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 import math
+from contextlib import ExitStack
 from types import SimpleNamespace
 
 import pytest
 import torch
+from experiments.pipe_flow_transient import common
+from experiments.pipe_flow_transient import field_physics_fno as PHYSICS_FNO
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
 from torch.utils.data import DataLoader, Subset
 
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.models import fit_fno_zscore_normalizer
-from experiments.pipe_flow_transient.dataset_generator import (
-    TransientHagenPoiseuillePipeFlowSim,
-)
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import common
-from experiments.pipe_flow_transient import field_physics_fno as PHYSICS_FNO
 
 
 @pytest.fixture(scope="module", name="nemo_data_dir")

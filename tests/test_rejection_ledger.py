@@ -12,8 +12,8 @@ import pytest
 
 from chem_operator.datasets import (
     CaseParameters,
-    ChemOperatorDataset,
     CaseSimulator,
+    ChemOperatorDataset,
     SimulationDatasetGenerator,
     SimulationRecord,
 )

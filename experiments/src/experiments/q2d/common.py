@@ -1,42 +1,49 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
-from pathlib import Path
+
 import argparse
+import math
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
-import math
-import re
+from pathlib import Path
 from typing import Any
+
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
 import torch
+from ray import tune
+from scipy.interpolate import RegularGridInterpolator
 from torch.utils.data import Dataset
+
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import problem_paths
-from chem_operator.models import (
-    FNOAdapter, FNOChannel, PODTransform, fit_fno_zscore_normalizer, relative_l2_loss,
-)
-from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import (
     DeepONetTrainer,
     EvaluationOutcome,
-    OperatorTrainer,
     LossTerm,
     OperatorExperiment,
     OperatorProblem,
+    OperatorTrainer,
     RunContext,
     TimingRecorder,
     deeponet_training_config,
     evaluate_fields,
     reader_split,
     run_operator,
-    unwrap_dataset,
     split_max_cases,
+    unwrap_dataset,
 )
-from ray import tune
+from chem_operator.models import (
+    FNOAdapter,
+    FNOChannel,
+    PODTransform,
+    fit_fno_zscore_normalizer,
+    relative_l2_loss,
+)
+from chem_operator.normalization import ZScoreNormalizer
+from experiments.paths import problem_paths
 
 PROBLEM_ID = "q2d_cmr"
 

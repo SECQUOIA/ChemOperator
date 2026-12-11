@@ -7,22 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from torch import nn
-
-from test_pfr_heat import _small_case
-
-from chem_operator.experiments import (
-    RunContext,
-    RunPaths,
-)
-from chem_operator.datasets import SimulationDatasetGenerator
 from experiments.pfr_heat import deeponet_fno as pfr_don_fno
 from experiments.pfr_heat import fno as pfr_fno
 from experiments.pfr_heat.common import (
     CoupledPFRHeatDataset,
     fit_training_normalizers,
-    raw_dataset as pfr_raw_dataset,
 )
+from experiments.pfr_heat.common import raw_dataset as pfr_raw_dataset
 from experiments.pfr_heat.dataset_generator import PFRHeatSim
 from experiments.pipe_flow import fno as steady_fno
 from experiments.pipe_flow import physics_deeponet as steady_don
@@ -38,6 +29,14 @@ from experiments.pipe_flow.physics_data import (
 from experiments.pipe_flow_transient import common as tr_common
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
+)
+from test_pfr_heat import _small_case
+from torch import nn
+
+from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.experiments import (
+    RunContext,
+    RunPaths,
 )
 
 

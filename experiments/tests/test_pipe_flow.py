@@ -5,14 +5,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from physicsnemo.sym.eq.phy_informer import PhysicsInformer
-
-from chem_operator.datasets import ChemOperatorDataset, SimulationDatasetGenerator
 from experiments.pipe_flow.dataset_generator import (
     HagenPoiseuille,
     HagenPoiseuillePipeFlowSim,
     hagen_poiseuille_velocity,
 )
+from physicsnemo.sym.eq.phy_informer import PhysicsInformer
+
+from chem_operator.datasets import ChemOperatorDataset, SimulationDatasetGenerator
 from chem_operator.sampling import Constant
 
 
@@ -173,10 +173,21 @@ def test_physics_informer_residual_for_exact_profile() -> None:
 def test_physics_deeponet_canonical_run(tmp_path):
     """Autodiff residuals work in shared training, validation, and saved plots."""
     from argparse import Namespace
+
     from experiments.pipe_flow import physics_deeponet as model_script
     from experiments.pipe_flow.common import PROBLEM
-    from experiments.pipe_flow.physics_data import load_physics_split, fit_physics_normalization, PhysicsPipeDataset
-    from chem_operator.experiments import ExperimentRunner, RunContext, load_run, operator_spec
+    from experiments.pipe_flow.physics_data import (
+        PhysicsPipeDataset,
+        fit_physics_normalization,
+        load_physics_split,
+    )
+
+    from chem_operator.experiments import (
+        ExperimentRunner,
+        RunContext,
+        load_run,
+        operator_spec,
+    )
     from chem_operator.plotting import plot_operator_runs
     generator = SimulationDatasetGenerator(HagenPoiseuillePipeFlowSim(), tmp_path / "data")
     records = [generator.simulator.run_case(generator.simulator.make_case(_params(pressure_drop=p,n_radial_points=8)))

@@ -11,10 +11,10 @@ from datetime import datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-import numpy as np
 import matplotlib.colors as mcolors
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+import numpy as np
 
 from chem_operator._experiments.comparison import (
     RunArtifacts,

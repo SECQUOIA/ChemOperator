@@ -5,8 +5,14 @@ from typing import Any, Literal
 
 import torch
 
-from .base import (FieldMode, NormalizerState, for_input, normalizer_state,
-                   ordered_flattened, state_common)
+from .base import (
+    FieldMode,
+    NormalizerState,
+    for_input,
+    normalizer_state,
+    ordered_flattened,
+    state_common,
+)
 from .zscore import ZScoreNormalizer
 
 

@@ -5,9 +5,6 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
-from experiments.paths import example_paths
-
 import cantera as ct
 import matplotlib.pyplot as plt
 import numpy as np
@@ -17,6 +14,8 @@ from sklearn.preprocessing import StandardScaler
 
 import chem_operator  # noqa: F401  # Registers the bundled Cantera data directory.
 
+# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
+from experiments.paths import example_paths
 
 PATHS = example_paths(__file__)
 OUTPUT_DIR = PATHS.plots / "cstr_non_isothermal" / "diagnostics" / "pod_exploration"

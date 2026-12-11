@@ -7,6 +7,21 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from experiments.cstr import fno as cstr_fno
+from experiments.packed_bed_1d import fno as packed_bed_fno
+from experiments.pfr import fno as pfr_fno
+from experiments.pfr_heat import deeponet_fno as pfr_heat_deeponet_fno
+from experiments.pfr_heat import fno as pfr_heat_fno
+from experiments.pfr_heat.common import (
+    PFR_OUTPUTS,
+    WALL_OUTPUTS,
+    CoupledPFRHeatMetrics,
+    coupled_normalized_relative_l2,
+)
+from experiments.pipe_flow_transient.common import evaluate_rollout_run
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
 from torch import nn
 from torch.utils.data import Dataset
 
@@ -14,21 +29,6 @@ from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.experiments import RunContext, RunPaths
 from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.sampling import Constant
-from experiments.cstr import fno as cstr_fno
-from experiments.packed_bed_1d import fno as packed_bed_fno
-from experiments.pfr import fno as pfr_fno
-from experiments.pfr_heat import deeponet_fno as pfr_heat_deeponet_fno
-from experiments.pfr_heat import fno as pfr_heat_fno
-from experiments.pfr_heat.common import (
-    CoupledPFRHeatMetrics,
-    PFR_OUTPUTS,
-    WALL_OUTPUTS,
-    coupled_normalized_relative_l2,
-)
-from experiments.pipe_flow_transient.common import evaluate_rollout_run
-from experiments.pipe_flow_transient.dataset_generator import (
-    TransientHagenPoiseuillePipeFlowSim,
-)
 
 
 def _assert_canonical_keys(metrics: dict[str, float], labels: tuple[str, ...]) -> None:

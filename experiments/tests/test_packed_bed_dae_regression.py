@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
 from experiments.packed_bed_1d import dataset_generator as pb
 
 

@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from torch.utils.data import Dataset
-
-from chem_operator.experiments import ExperimentRunner, ExperimentSpec, RunContext, load_run
-from chem_operator.models import fit_zscore_normalizer
-from chem_operator.plotting import plot_deeponet_run_set
 from experiments.cstr import fno
 from experiments.cstr.common import (
     CONSTANTS,
     FIELDS,
     LOG_TIME_POINTS,
-    adapter as deeponet_adapter,
     log_time_grid,
 )
+from experiments.cstr.common import adapter as deeponet_adapter
+from torch.utils.data import Dataset
+
+from chem_operator.experiments import (
+    ExperimentRunner,
+    ExperimentSpec,
+    RunContext,
+    load_run,
+)
+from chem_operator.models import fit_zscore_normalizer
+from chem_operator.plotting import plot_deeponet_run_set
 
 
 class Cases(Dataset):

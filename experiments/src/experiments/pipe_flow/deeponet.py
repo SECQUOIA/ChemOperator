@@ -3,12 +3,6 @@
 from functools import partial
 from typing import Any
 
-from experiments.pipe_flow.common import (
-    PIN_MEMORY,
-    PROBLEM,
-    prepare_normalizer,
-    split_factory,
-)
 from ray import tune
 
 from chem_operator.experiments import (
@@ -20,7 +14,12 @@ from chem_operator.experiments import (
     parse_operator_args,
     run_operator,
 )
-
+from experiments.pipe_flow.common import (
+    PIN_MEMORY,
+    PROBLEM,
+    prepare_normalizer,
+    split_factory,
+)
 
 MODEL_ID = "deeponet"
 

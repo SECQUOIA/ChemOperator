@@ -1,32 +1,44 @@
 """Coupled PhysicsNeMo FNO reactor and FNO wall experiment."""
 
 from __future__ import annotations
+
+import numpy as np
+import torch
 from physicsnemo.models.fno import FNO
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 from ray import tune
-import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
-from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
-from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, split_max_cases
-from chem_operator.experiments import ForwardTimer, OperatorExperiment, TimingRecorder, parse_operator_args, run_operator
-import numpy as np
+
+from chem_operator.experiments import (
+    EvaluationOutcome,
+    ForwardTimer,
+    LossTerm,
+    OperatorExperiment,
+    OperatorTrainer,
+    TimingRecorder,
+    parse_operator_args,
+    run_operator,
+    split_max_cases,
+)
 from experiments.pfr_heat.common import (
     EVALUATION_BATCH_SIZE,
-    PROBLEM,
+    EXPECTED_PDES,
     PFR_INPUTS,
     PFR_OUTPUTS,
+    PHYSICS_CONSTANTS,
+    PROBLEM,
     WALL_CONDITIONS,
     WALL_GAS,
     WALL_OUTPUTS,
-    PHYSICS_CONSTANTS,
-    EXPECTED_PDES,
     CoupledPFRHeatMetrics,
     coupled_normalized_relative_l2,
     fit_training_normalizers,
     split_factory,
 )
+from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
+
 
 class CoupledFNO(nn.Module):
     """Acyclic PFR-to-wall pair of PhysicsNeMo FNOs."""

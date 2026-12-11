@@ -6,14 +6,19 @@ from copy import deepcopy
 
 import numpy as np
 import torch
+from experiments.packed_bed_1d import fno
+from experiments.packed_bed_1d.common import CONSTANTS, FIELDS, UNITS
 from torch.utils.data import Dataset
 
-from chem_operator.experiments import ExperimentRunner, ExperimentSpec, RunContext, load_run
+from chem_operator.experiments import (
+    ExperimentRunner,
+    ExperimentSpec,
+    RunContext,
+    load_run,
+)
 from chem_operator.models import fit_zscore_normalizer
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.plotting import plot_deeponet_run_set
-from experiments.packed_bed_1d import fno
-from experiments.packed_bed_1d.common import CONSTANTS, FIELDS, UNITS
 
 
 class Cases(Dataset):

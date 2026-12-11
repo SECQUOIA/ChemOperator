@@ -7,22 +7,27 @@ Runs on generated HDF5 splits with three cases each.
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
 import torch
-from torch.utils.data import Subset
-
-from chem_operator.datasets import ChemOperatorDataset
-from chem_operator.experiments import CachedSplit, parse_operator_args, reader_split, split_max_cases
-from chem_operator.models import fit_fno_zscore_normalizer, fit_zscore_normalizer
 from experiments.pfr_heat import common as pfr_heat
 from experiments.pipe_flow import common as pipe_flow
 from experiments.pipe_flow import fno as pipe_fno
 from experiments.pipe_flow import physics_data
 from experiments.pipe_flow_transient import common as transient
 from experiments.q2d import common as q2d
+from torch.utils.data import Subset
+
+from chem_operator.datasets import ChemOperatorDataset
+from chem_operator.experiments import (
+    CachedSplit,
+    parse_operator_args,
+    reader_split,
+    split_max_cases,
+)
+from chem_operator.models import fit_fno_zscore_normalizer, fit_zscore_normalizer
 
 SELECTED = 2
 

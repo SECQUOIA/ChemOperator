@@ -12,8 +12,8 @@ import torch
 from torch.utils.data import DataLoader
 
 from .deepxde import DeepONetAdapter
-from .pod import PODTransform
 from .deepxde_backend import import_deepxde
+from .pod import PODTransform
 
 
 @dataclass(frozen=True)

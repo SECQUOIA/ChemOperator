@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import cantera as ct
 import numpy as np
-
-from chem_operator.datasets import CaseParameters
-from chem_operator.utils import get_mechanism_file
 from experiments.cstr.dataset_generator import CSTRSim
 from experiments.packed_bed_1d.dataset_generator import (
     DEFAULT_MECHANISM_FILE_NAME,
     DEFAULT_SURFACE_PHASE_NAME,
     PackedBed1DSim,
 )
+
+from chem_operator.datasets import CaseParameters
+from chem_operator.utils import get_mechanism_file
+
 
 def _run_cstr_tutorial_reference(case: CaseParameters) -> tuple[float, float, np.ndarray]:
     # Cantera tutorial:

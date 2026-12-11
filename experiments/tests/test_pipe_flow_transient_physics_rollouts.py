@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 import math
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
-
-from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.experiments import RunContext
-from chem_operator.models import PODTransform
-from chem_operator.normalization import normalizer_from_state_dict
-from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import common, rollout_physics_fno, rollout_physics_pod_deeponet
+from experiments.pipe_flow_transient import (
+    common,
+    rollout_physics_fno,
+    rollout_physics_pod_deeponet,
+)
 from experiments.pipe_flow_transient.common import (
     ROLLOUT_SELECTION_METRIC,
     ROLLOUT_TARGETS,
@@ -23,7 +21,15 @@ from experiments.pipe_flow_transient.common import (
     fit_rollout_pod,
     load_rollout_trajectories,
 )
-from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
+
+from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.experiments import RunContext
+from chem_operator.models import PODTransform
+from chem_operator.normalization import normalizer_from_state_dict
+from chem_operator.sampling import Constant, Uniform
 
 PDE = "TransientHagenPoiseuille"
 SPACING = 1 / 7

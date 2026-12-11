@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,6 +13,14 @@ import torch
 from ray import tune
 from torch.utils.data import Dataset
 
+from chem_operator._experiments import (
+    Tuner,
+    TuningConfig,
+    build_tuning_config,
+    run_context_from_namespace,
+    tuning_resources,
+)
+from chem_operator._experiments.tuning import _record_tuning_summary
 from chem_operator.experiments import (
     ArtifactStore,
     EvaluationOutcome,
@@ -26,14 +34,6 @@ from chem_operator.experiments import (
     reader_split,
     run_operator,
 )
-from chem_operator._experiments import (
-    Tuner,
-    TuningConfig,
-    build_tuning_config,
-    run_context_from_namespace,
-    tuning_resources,
-)
-from chem_operator._experiments.tuning import _record_tuning_summary
 
 DEFAULT_RESOURCES = {
     "cpus_per_trial": 1, "gpus_per_trial": None, "max_concurrent_trials": 1, "time_budget_s": None,

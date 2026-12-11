@@ -7,14 +7,13 @@ and test HDF5 files for a system.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
 import logging
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import h5py
-
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASETS = ROOT / "datasets"

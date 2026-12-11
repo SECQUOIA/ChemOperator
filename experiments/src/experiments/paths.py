@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
+import tomllib
+from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-import tomllib
 
 PROJECT_ROOT_ENV = "EXPERIMENTS_PROJECT_ROOT"
 

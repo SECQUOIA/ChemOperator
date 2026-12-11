@@ -2,22 +2,31 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 import math
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
+from experiments.pipe_flow_transient import (
+    field_physics_deeponet,
+    field_physics_pod_deeponet,
+)
+from experiments.pipe_flow_transient.common import (
+    PHYSICS_WEIGHT_KEYS,
+    field_trunk_grid,
+    fit_field_pod,
+)
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
 
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.experiments import RunContext
 from chem_operator.models import PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import field_physics_deeponet, field_physics_pod_deeponet
-from experiments.pipe_flow_transient.common import PHYSICS_WEIGHT_KEYS, field_trunk_grid, fit_field_pod
-from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
 
 PDE = "TransientHagenPoiseuille"
 COMMON = {"depth": 2, "activation": "tanh", "learning_rate": 1e-3, "weight_decay": 0.0,

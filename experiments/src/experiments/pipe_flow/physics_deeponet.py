@@ -18,8 +18,8 @@ from chem_operator.experiments import (
     EvaluationOutcome,
     ForwardTimer,
     LossTerm,
-    OperatorTrainer,
     OperatorExperiment,
+    OperatorTrainer,
     StreamingMultiFieldMetrics,
     TimingRecorder,
     parse_operator_args,
@@ -28,8 +28,11 @@ from chem_operator.experiments import (
     split_max_cases,
 )
 from chem_operator.models import relative_l2_loss
-from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
 from experiments.pipe_flow.common import PROBLEM
+from experiments.pipe_flow.dataset_generator import (
+    HagenPoiseuille,
+    hagen_poiseuille_velocity,
+)
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
     Normalization,
@@ -40,7 +43,6 @@ from experiments.pipe_flow.physics_data import (
     raw_split,
     steady_pipe_shared_residuals,
 )
-
 
 MODEL_IDS = {"data": "physics_deeponet_data", "physics": "physics_deeponet_physics"}
 PHYSICS_WEIGHT_RANGE = (1.0e-4, 1.0e-1)

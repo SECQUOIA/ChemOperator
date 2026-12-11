@@ -22,7 +22,6 @@ from typing import Iterable
 
 from sympy import Function, Symbol, exp, latex, sympify
 
-
 ROOT = Path(__file__).resolve().parents[1]
 # Each problem's ``dataset_generator.py`` sits in the ``experiments`` package.
 GENERATORS = ROOT / "experiments" / "src" / "experiments"

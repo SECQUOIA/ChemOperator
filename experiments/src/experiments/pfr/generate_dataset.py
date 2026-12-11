@@ -1,10 +1,13 @@
 import cantera as ct
-from experiments.paths import example_paths
-from experiments.pfr.dataset_generator import (
-    PFRLagrangianParticleSim, PFRChainOfReactorsSim, PFRNonIsothermalChainOfReactorsSim
-)
+
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.sampling import Constant, Uniform
+from experiments.paths import example_paths
+from experiments.pfr.dataset_generator import (
+    PFRChainOfReactorsSim,
+    PFRLagrangianParticleSim,
+    PFRNonIsothermalChainOfReactorsSim,
+)
 
 pfr_param_space = {
     # sampled inlet parameters

@@ -9,11 +9,15 @@ import cantera as ct
 import h5py
 import numpy as np
 
-from experiments.paths import example_paths
 from chem_operator.plotting import (
-    add_plot_run_arguments, plot_selected_runs, print_plot_paths,
-    select_plot_runs, set_log_xscale, use_publication_style,
+    add_plot_run_arguments,
+    plot_selected_runs,
+    print_plot_paths,
+    select_plot_runs,
+    set_log_xscale,
+    use_publication_style,
 )
+from experiments.paths import example_paths
 
 PATHS = example_paths(__file__)
 PROBLEM_ID = "cstr_non_isothermal"

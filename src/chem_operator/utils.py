@@ -1,10 +1,12 @@
 from __future__ import annotations
+
 import os
-from pathlib import Path
+
 # from collections.abc import Iterable, Sequence, Callable
 # from typing import Any, Protocol, Literal
 import warnings
 from importlib.resources import files
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cantera as ct

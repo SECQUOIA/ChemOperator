@@ -9,10 +9,10 @@ simulations or solution-array reads occur.
 """
 from __future__ import annotations
 
-from collections import Counter
 import importlib
 import json
 import logging
+from collections import Counter
 from pathlib import Path
 
 import h5py
