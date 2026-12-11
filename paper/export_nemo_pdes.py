@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import argparse
 import ast
-from pathlib import Path
 from collections.abc import Iterable
+from pathlib import Path
 
 from sympy import Function, Symbol, exp, latex, sympify
 

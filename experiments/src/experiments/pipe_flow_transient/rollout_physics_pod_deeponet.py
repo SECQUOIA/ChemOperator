@@ -10,8 +10,8 @@ physics-informed losses.
 
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
 import torch
 from ray import tune
