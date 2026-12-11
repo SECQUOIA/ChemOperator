@@ -153,7 +153,7 @@ class ComparisonSeries:
 
 @dataclass(frozen=True, slots=True)
 class ComparisonRecord:
-    """One tidy metric value addressable by problem, model, run, and seed."""
+    """One metric value addressable by problem, model, run, and seed."""
 
     problem: str
     model: str
