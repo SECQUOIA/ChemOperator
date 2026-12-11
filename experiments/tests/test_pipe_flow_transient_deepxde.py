@@ -96,7 +96,7 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path, kind):
     train = splits.enter_context(open_rollout_split(data_dir, "train", normalizer, 8))
     valid = splits.enter_context(open_rollout_split(data_dir, "valid", normalizer, 8))
     test = splits.enter_context(open_rollout_split(data_dir, "test", normalizer, 8))
-    model_id = "pod_deeponet" if kind == "pod" else "deeponet"
+    model_id = "rollout_pod_deeponet" if kind == "pod" else "rollout_deeponet"
     context = RunContext.create(
         tmp_path, problem="pipe_flow_transient", model=model_id,
         run_id="smoke", seed=42,
@@ -145,7 +145,7 @@ def test_canonical_runs_compare_in_operator_plot(data_dir, tmp_path):
     args = SimpleNamespace(
         data_dir=data_dir, plot_cases=1, max_cases=1, samples=1, tune_epochs=1
     )
-    for model_id, basis in (("deeponet", None), ("pod_deeponet", pod)):
+    for model_id, basis in (("rollout_deeponet", None), ("rollout_pod_deeponet", pod)):
         splits = ExitStack()
         train = splits.enter_context(open_rollout_split(data_dir, "train", normalizer, 8))
         valid = splits.enter_context(open_rollout_split(data_dir, "valid", normalizer, 8))

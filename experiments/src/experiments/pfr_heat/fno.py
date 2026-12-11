@@ -1,9 +1,6 @@
-"""Model definition, scientific losses, and canonical experiment entry point."""
+"""Coupled PhysicsNeMo FNO reactor and FNO wall experiment."""
 
 from __future__ import annotations
-import argparse
-from collections.abc import Sequence
-import time
 from physicsnemo.models.fno import FNO
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 from ray import tune
@@ -11,13 +8,13 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
-from experiments.pfr_heat.dataset_generator import CylindricalWall, ModelConstants, PlugFlowReactor
-from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, StreamingRegressionMetrics
-from chem_operator.experiments import OperatorExperiment, run_operator
+from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
+from chem_operator.experiments import OperatorTrainer, LossTerm, EvaluationOutcome, split_max_cases
+from chem_operator.experiments import ForwardTimer, OperatorExperiment, TimingRecorder, parse_operator_args, run_operator
 import numpy as np
 from experiments.pfr_heat.common import (
+    EVALUATION_BATCH_SIZE,
     PROBLEM,
-    CHECKPOINT,
     PFR_INPUTS,
     PFR_OUTPUTS,
     WALL_CONDITIONS,
@@ -25,23 +22,13 @@ from experiments.pfr_heat.common import (
     WALL_OUTPUTS,
     PHYSICS_CONSTANTS,
     EXPECTED_PDES,
-    TUNE_SAMPLES,
-    TUNE_EPOCHS,
-    EVALUATION_BATCH_SIZE,
-    HISTORY_KEYS,
     raw_dataset,
-    complete_field,
-    coordinate,
-    uniform_spacing,
-    validate_sample,
-    Moments,
-    make_normalizer,
     fit_normalizers,
     CoupledPFRHeatDataset,
+    CoupledPFRHeatMetrics,
+    coupled_normalized_relative_l2,
     fit_training_normalizers,
     split_factory,
-    PROBLEM_ID,
-    parse_args,
 )
 
 class CoupledFNO(nn.Module):
@@ -83,31 +70,62 @@ def model_from_config(config, pfr_normalizer, wall_normalizer, device):
 
 
 class InformerCache:
-    """Case-coefficient cache for finite-difference PhysicsInformers."""
+    """Meshless-finite-difference PhysicsInformers keyed by grid spacing.
+
+    The PDE coefficients are symbols supplied with each batch, so one grid
+    needs one reactor and one wall informer.
+    """
 
     def __init__(self, device: torch.device):
         self.device = device
         self.reactors = {}
         self.walls = {}
 
-    def reactor(self, c: Sequence[float], dz: float) -> PhysicsInformer:
-        key = (c[1], c[2], c[4], dz)
-        if key not in self.reactors:
-            self.reactors[key] = PhysicsInformer(
-                ["flow_a", "flow_b", "flow_c", "gas_energy"],
-                PlugFlowReactor(ModelConstants(), c[1], c[2], c[4]),
-                "finite_difference", fd_dx=dz, device=str(self.device),
+    def reactor(self, dz: float) -> PhysicsInformer:
+        if dz not in self.reactors:
+            self.reactors[dz] = PhysicsInformer(
+                ["flow_a", "flow_b", "flow_c", "gas_energy"], PlugFlowReactor(),
+                "meshless_finite_difference", fd_dx=dz, device=str(self.device),
             )
-        return self.reactors[key]
+        return self.reactors[dz]
 
-    def wall(self, c: Sequence[float], dz: float, dr: float) -> PhysicsInformer:
-        key = (c[5], c[6], dz, dr)
+    def wall(self, dz: float, dr: float) -> PhysicsInformer:
+        key = (dz, dr)
         if key not in self.walls:
             self.walls[key] = PhysicsInformer(
-                ["solid_heat"], CylindricalWall(c[5], c[6]),
-                "finite_difference", fd_dx=[dz, dr], device=str(self.device),
+                ["solid_heat"], CylindricalWall(),
+                "meshless_finite_difference", fd_dx=[dz, dr],
+                device=str(self.device),
             )
         return self.walls[key]
+
+
+def grid_spacing(coordinate, name):
+    """Return the uniform step of ``coordinate`` shared by every case in the batch."""
+    steps = coordinate[:, 1:] - coordinate[:, :-1]
+    if not torch.allclose(steps, steps[:1, :1].expand_as(steps), rtol=1e-4, atol=1e-7):
+        raise ValueError(f"Every case in a batch needs the same uniform {name} spacing.")
+    return float(steps[0, 0])
+
+
+def stencil(name, field, axes):
+    """Meshless PhysicsInformer inputs at the interior points 1..n-2.
+
+    ``axes`` maps each PDE coordinate (``"x"``, ``"y"``) to its tensor dim.
+    The neighbours are plain slices, so nothing wraps around the ends.
+    """
+    def interior(axis=None, shift=0):
+        out = field
+        for name_, dim in axes.items():
+            offset = shift if name_ == axis else 0
+            out = out.narrow(dim, 1 + offset, field.shape[dim] - 2)
+        return out
+
+    inputs = {name: interior()}
+    for axis in axes:
+        for shift in (1, -1):
+            inputs[f"{name}>>{axis}::{shift}"] = interior(axis, shift)
+    return inputs
 
 
 def physical_predictions(prediction, pfr_normalizer, wall_normalizer):
@@ -121,46 +139,62 @@ def physical_predictions(prediction, pfr_normalizer, wall_normalizer):
 
 
 def physics_losses(prediction, batch, pfr_normalizer, wall_normalizer, cache):
-    """Return species, gas-energy, wall-conduction, and BC losses."""
+    """Return species, gas-energy, wall-conduction, and BC losses.
+
+    The PDE residuals cover the interior points of every case in the batch
+    at once; the boundary terms use one-sided differences at the edges.
+    """
     flows, gas, solid = physical_predictions(
         prediction, pfr_normalizer, wall_normalizer
     )
     constants = batch["physics_constants"].to(flows.device, flows.dtype)
-    z, r = batch["z"].to(flows.device), batch["r"].to(flows.device)
-    totals = {name: flows.new_zeros(()) for name in ("species", "gas", "solid", "bc")}
-    for i in range(flows.shape[0]):
-        c = [float(v) for v in constants[i].detach().cpu()]
-        dz, dr = float(z[i, 1] - z[i, 0]), float(r[i, 1] - r[i, 0])
-        flow_scale, temperature_scale = c[-2:]
-        fi = flows[i:i + 1] / flow_scale
-        tg = gas[i:i + 1, None] / temperature_scale
-        ts = solid[i:i + 1, None] / temperature_scale
-        residuals = cache.reactor(c, dz).forward({
-            "f_a": fi[:, 0:1], "f_b": fi[:, 1:2], "f_c": fi[:, 2:3],
-            "t_gas": tg, "t_wall": ts[..., 0],
-        })
-        totals["species"] += torch.stack([
-            residuals[name][..., 2:-2].square().mean()
-            for name in ("flow_a", "flow_b", "flow_c")
-        ]).mean()
-        totals["gas"] += residuals["gas_energy"][..., 2:-2].square().mean()
-        radial = r[i][None, None, None, :].expand_as(ts)
-        wall_residual = cache.wall(c, dz, dr).forward(
-            {"t_solid": ts, "y": radial}
-        )["solid_heat"]
-        totals["solid"] += wall_residual[..., 2:-2, 2:-2].square().mean()
+    c = dict(zip(PHYSICS_CONSTANTS, constants.unbind(dim=1), strict=True))
+    z, r = batch["z"].to(flows.device), batch["r"].to(flows.device, flows.dtype)
+    dz, dr = grid_spacing(z, "z"), grid_spacing(r, "r")
+    flows = flows / c["flow_scale"][:, None, None]            # (batch, 3, z)
+    gas = gas / c["temperature_scale"][:, None]                # (batch, z)
+    solid = solid / c["temperature_scale"][:, None, None]      # (batch, z, r)
 
-        inlet = fi.new_tensor([c[0] / flow_scale, 0.0, 0.0])
-        inlet_flow = (fi[0, :, 0] - inlet).square().mean()
-        inlet_gas = (tg[0, 0, 0] - c[2] / temperature_scale).square()
-        outer = (ts[0, 0, :, -1] - c[3] / temperature_scale).square().mean()
-        radial_gradient = (-3 * ts[..., 0] + 4 * ts[..., 1] - ts[..., 2]) / (2 * dr)
-        interface = (radial_gradient - c[6] * (ts[..., 0] - tg)).square().mean()
-        flux_0 = (-3 * ts[..., 0, :] + 4 * ts[..., 1, :] - ts[..., 2, :]) / (2 * dz)
-        flux_1 = (3 * ts[..., -1, :] - 4 * ts[..., -2, :] + ts[..., -3, :]) / (2 * dz)
-        axial = 0.5 * (flux_0.square().mean() + flux_1.square().mean())
-        totals["bc"] += torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean()
-    return {name: value / flows.shape[0] for name, value in totals.items()}
+    reactor_inputs = {"t_wall": solid[:, 1:-1, 0]}
+    for name, field in (
+        ("f_a", flows[:, 0]), ("f_b", flows[:, 1]), ("f_c", flows[:, 2]), ("t_gas", gas),
+    ):
+        reactor_inputs.update(stencil(name, field, {"x": 1}))
+    for name in ("inlet_concentration_a", "inlet_temperature", "volumetric_heat_transfer"):
+        reactor_inputs[name] = c[name][:, None]
+    residuals = cache.reactor(dz).forward(reactor_inputs)
+
+    wall_inputs = stencil("t_solid", solid, {"x": 1, "y": 2})
+    wall_inputs["y"] = r[:, None, 1:-1].expand_as(wall_inputs["t_solid"])
+    wall_inputs["wall_aspect_ratio_sq"] = c["wall_aspect_ratio_sq"][:, None, None]
+    wall_residual = cache.wall(dz, dr).forward(wall_inputs)["solid_heat"]
+
+    inlet_flows = torch.stack((
+        c["inlet_flow_a"] / c["flow_scale"],
+        torch.zeros_like(c["flow_scale"]),
+        torch.zeros_like(c["flow_scale"]),
+    ), dim=1)
+    inlet_flow = (flows[:, :, 0] - inlet_flows).square().mean()
+    inlet_gas = (gas[:, 0] - c["inlet_temperature"] / c["temperature_scale"]).square().mean()
+    outer = (
+        solid[:, :, -1] - (c["outer_temperature"] / c["temperature_scale"])[:, None]
+    ).square().mean()
+    radial_gradient = (-3 * solid[..., 0] + 4 * solid[..., 1] - solid[..., 2]) / (2 * dr)
+    interface = (
+        radial_gradient - c["interface_biot"][:, None] * (solid[..., 0] - gas)
+    ).square().mean()
+    flux_0 = (-3 * solid[:, 0] + 4 * solid[:, 1] - solid[:, 2]) / (2 * dz)
+    flux_1 = (3 * solid[:, -1] - 4 * solid[:, -2] + solid[:, -3]) / (2 * dz)
+    axial = 0.5 * (flux_0.square().mean() + flux_1.square().mean())
+    return {
+        "species_pde": torch.stack([
+            residuals[name].square().mean()
+            for name in ("flow_a", "flow_b", "flow_c")
+        ]).mean(),
+        "gas_energy_pde": residuals["gas_energy"].square().mean(),
+        "wall_energy_pde": wall_residual.square().mean(),
+        "boundary": torch.stack((inlet_flow, inlet_gas, outer, interface, axial)).mean(),
+    }
 
 
 def supervised_loss(prediction, batch):
@@ -170,22 +204,24 @@ def supervised_loss(prediction, batch):
     )
 
 
-PHYSICS_WEIGHT_KEYS = ("lambda_f", "lambda_g", "lambda_s", "lambda_bc")
+# Physics terms are "<stem>_loss", weighted by the tuned "<stem>_weight".
+PHYSICS_TERMS = ("species_pde", "gas_energy_pde", "wall_energy_pde", "boundary")
+PHYSICS_WEIGHT_KEYS = ("species_pde_weight", "gas_energy_pde_weight", "wall_energy_pde_weight", "boundary_weight")
 
 
 def search_space(variant="physics"):
     space = {
-        'pfr_modes': tune.choice([8, 12, 16]), 
-        'wall_modes_z': tune.choice([8, 12, 16]), 
-        'wall_modes_r': tune.choice([4, 6]), 
-        'latent_channels': tune.choice([8, 16, 24]), 
-        'n_layers': tune.choice([3, 4, 5]), 
-        'padding': 4, #tune.choice([0, 4]), 
-        'decoder_layers': tune.choice([1, 2]), 
-        'decoder_layer_size': tune.choice([16, 32]), 
-        'learning_rate': tune.loguniform(1e-4, 5e-3), 
-        'weight_decay': tune.loguniform(1.0e-8, 1.0e-4), 
-        'batch_size': tune.choice([8, 16, 32])
+        "pfr_modes": tune.choice([8, 12, 16]), 
+        "wall_modes_z": tune.choice([8, 12, 16]), 
+        "wall_modes_r": tune.choice([4, 6]), 
+        "latent_channels": tune.choice([8, 16, 24]), 
+        "n_layers": 3, # tune.choice([3, 4, 5]),
+        "padding": 4, #tune.choice([0, 4]), 
+        "decoder_layers": tune.choice([1, 2]), 
+        "decoder_layer_size": tune.choice([16, 32]), 
+        "learning_rate": tune.loguniform(1e-4, 5e-3), 
+        "weight_decay": tune.loguniform(1.0e-8, 1.0e-4), 
+        "batch_size": tune.choice([8, 16, 32])
     }
     if variant == "data":
         space.update({key: 0.0 for key in PHYSICS_WEIGHT_KEYS})
@@ -222,79 +258,85 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
             )
         else:
             zero = prediction["pfr"].new_zeros(())
-            batch["physics_losses"] = {
-                name: zero for name in ("species", "gas", "solid", "bc")
-            }
+            batch["physics_losses"] = {name: zero for name in PHYSICS_TERMS}
         return prediction
     def metric(p, t, batch):
         pp, tt = physical_predictions(p, pfr, wall), physical_predictions(t, pfr, wall)
         return tuple(torch.cat([v.flatten(1) for v in values], dim=1) for values in (pp,tt))
-    terms = [LossTerm("data_loss", lambda p,t,b: supervised_loss(p,b))]
-    for name, key in (("species", "lambda_f"), ("gas", "lambda_g"), ("solid", "lambda_s"), ("bc", "lambda_bc")):
-        terms.append(LossTerm(name + "_loss", lambda p,t,b,n=name: b["physics_losses"][n], float(config[key]), physics=True))
+    terms = [
+        LossTerm("domain_balanced_mse_loss", lambda p, t, b: supervised_loss(p, b)),
+        LossTerm(
+            "normalized_relative_l2",
+            lambda p, t, _b: coupled_normalized_relative_l2(p, t),
+            weight=0.0,
+        ),
+    ]
+    for stem in PHYSICS_TERMS:
+        terms.append(LossTerm(f"{stem}_loss", lambda p,t,b,n=stem: b["physics_losses"][n],
+                              float(config[f"{stem}_weight"]), physics=True))
     return OperatorTrainer(lambda cfg: model_from_config(cfg,pfr,wall,context.device), config,
         batch_adapter=adapt, forward_adapter=forward, loss_terms=terms, metric_adapter=metric,
-        checkpoint_metric="relative_l2",
+        checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={"pfr_normalizer": pfr.state_dict(), "wall_normalizer": wall.state_dict(),
                              "shape": list(shape), "pdes": EXPECTED_PDES})
 
 def evaluate_run(trainer, data, context, pfr, wall, cases=2):
-    scores = StreamingRegressionMetrics()
-    fields = {name: StreamingRegressionMetrics() for name in PFR_OUTPUTS + WALL_OUTPUTS}
+    metrics_acc = CoupledPFRHeatMetrics()
     stored = {name: [] for name in ("pfr_reference", "pfr_prediction", "wall_reference", "wall_prediction", "z", "r")}
-    started = time.perf_counter()
+    model = trainer.model.to(context.device).eval()
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
-            prediction = trainer.model(batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
+        for batch in DataLoader(data, batch_size=EVALUATION_BATCH_SIZE):
+            prediction = timer(model, batch["pfr_x"].to(context.device), batch["wall_conditions"].to(context.device))
             pp = tuple(v.cpu() for v in physical_predictions(prediction, pfr, wall))
             tt = physical_predictions({"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, pfr, wall)
             pred = torch.cat((pp[0], pp[1][:,None]), dim=1)
             ref = torch.cat((tt[0], tt[1][:,None]), dim=1)
-            scores.update(torch.cat([v.flatten(1) for v in pp],dim=1), torch.cat([v.flatten(1) for v in tt],dim=1))
-            for i,name in enumerate(PFR_OUTPUTS): fields[name].update(pred[:,i], ref[:,i])
-            fields["T_solid"].update(pp[2],tt[2])
+            metrics_acc.update(
+                pfr_physical_pred=pred,
+                pfr_physical_ref=ref,
+                wall_physical_pred=pp[2][:, None],
+                wall_physical_ref=tt[2][:, None],
+                pfr_norm_pred=prediction["pfr"].detach().cpu(),
+                pfr_norm_ref=batch["pfr_y"].detach().cpu(),
+                wall_norm_pred=prediction["wall"].detach().cpu(),
+                wall_norm_ref=batch["wall_y"].detach().cpu(),
+            )
             count = max(0,min(cases-len(stored["z"]), len(ref)))
             for i in range(count):
                 for key,value in (("pfr_reference",ref),("pfr_prediction",pred),("wall_reference",tt[2][:,None]),
                                   ("wall_prediction",pp[2][:,None]),("z",batch["z"]),("r",batch["r"])):
                     stored[key].append(value[i].numpy())
-    elapsed = time.perf_counter()-started
-    metrics = scores.compute()
-    for name,value in fields.items(): metrics.update({f"{name}/{k}": v for k,v in value.compute().items()})
+    metrics = metrics_acc.compute()
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update({k: v for k,v in diagnostics.items() if k.endswith("_loss")})
     return EvaluationOutcome(metrics, {**{k: np.asarray(v) for k,v in stored.items()},
-        "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, elapsed)
-
-
-def parse_cli_args():
-    """Parse the shared workflow arguments plus the loss variant."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--variant", choices=("both", "data", "physics"), default="both"
-    )
-    return parse_args(parser=parser)
+        "case_ids": np.arange(len(stored["z"])), "pfr_labels": np.asarray(PFR_OUTPUTS), "wall_labels": np.asarray(WALL_OUTPUTS)}, timer.seconds)
 
 
 def main():
-    args = parse_cli_args()
-    pfr, wall, shape = fit_training_normalizers(args.data_dir, args.max_cases)
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        pfr, wall, shape = fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
     dataset_factory = split_factory(args, pfr, wall, shape)
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        model_id = MODEL_IDS[variant]
-        run_operator(args, PROBLEM, OperatorExperiment(
-            model_id=model_id,
+
+    def experiment(variant):
+        return OperatorExperiment(
+            model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
-            make_trainer=lambda config,context,selected=variant: make_trainer(
-                config,context,pfr,wall,shape,variant=selected
+            make_trainer=lambda config,context: make_trainer(
+                config,context,pfr,wall,shape,variant=variant
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer,data,context: evaluate_run(
                 trainer,data,context,pfr,wall,args.plot_cases
             ),
-            tune_metric="best_valid_relative_l2",
-        ))
+            tune_metric="best_valid_normalized_relative_l2",
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 if __name__ == "__main__":
     main()

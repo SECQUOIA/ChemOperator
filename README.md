@@ -101,7 +101,7 @@ The project uses a `src/` package layout. `uv sync` installs the working tree
 and the unpublished `experiments` workspace member in editable form. Library
 imports resolve to `src/chem_operator`; simulator and model examples resolve to
 `experiments/src/experiments`. Keep the default development dependency group
-enabled when running the examples. See [Development](#development) for both test suites.
+enabled when running the examples. See [DEVELOPMENT.md](DEVELOPMENT.md) for both test suites.
 
 ### Cantera mechanisms
 
@@ -465,12 +465,24 @@ broadcast to a different grid resolution. Only configure a solution field as
 an input when it is available at inference time; otherwise it leaks target
 information.
 
+## PhysicsNeMo DeepONets
+
+PhysicsNeMo has no DeepONet class, so `chem_operator.models` provides two built
+from its `FullyConnected` MLP. PhysicsNeMo is imported only when one is
+constructed.
+
+| Network | Forward |
+| --- | --- |
+| `PhysicsNeMoDeepONet(branch_features, trunk_features, latent_width=, branch_width=, trunk_width=, num_layers=, activation=, num_outputs=1)` | `(branch [B, F], trunk [P, d] or [B, P, d]) -> [B, num_outputs, P]`; a shared trunk is evaluated once per batch |
+| `PhysicsNeMoPODDeepONet(branch_features, pod, branch_width=, num_layers=, activation=)` | `branch [B, F] -> [B, *pod.output_shape]`; the branch predicts coefficients of a fixed `PODTransform` basis |
+
 ## Included experiments
 
 The `experiments` package contains research simulators and model entry points.
-Run them as installed modules, for example
-`uv run python -m experiments.pipe_flow.deeponet --help`. Model scripts share
-the budget and resource options documented in [Model Usage](USAGE.md).
+Run them from the repository root, for example
+`uv run python experiments/src/experiments/pipe_flow/deeponet.py --help`.
+Model scripts share the budget and resource options documented in
+[Model Usage](USAGE.md).
 Direct and POD-DeepONets have separate entry points and write canonical run directories.
 
 New model entry points use `OperatorProblem`, `OperatorExperiment`,
@@ -496,14 +508,18 @@ such as `Tuner`, `build_tuning_config`, and `resolve_data_cache` are internal to
 | `experiments.{cstr,packed_bed_1d,pfr,pipe_flow}.plot` | Compare explicit canonical direct and POD run directories |
 | [`experiments.pipe_flow.physics_deeponet`](experiments/src/experiments/pipe_flow/physics_deeponet.py) | PhysicsNeMo DeepONet data/physics-loss study |
 | [`experiments.pipe_flow_transient.field_fno`](experiments/src/experiments/pipe_flow_transient/field_fno.py) | Neuraloperator FNO tuning, training, evaluation, checkpointing, and plots |
-| [`experiments.pipe_flow_transient.field_nemo_fno`](experiments/src/experiments/pipe_flow_transient/field_nemo_fno.py) | PhysicsNeMo transient pipe-flow FNO workflow |
+| [`experiments.pipe_flow_transient.field_physics_fno`](experiments/src/experiments/pipe_flow_transient/field_physics_fno.py) | PhysicsNeMo transient pipe-flow FNO workflow |
+| [`experiments.pipe_flow_transient.field_physics_deeponet`](experiments/src/experiments/pipe_flow_transient/field_physics_deeponet.py) | PhysicsNeMo DeepONet for whole transient pipe-flow velocity fields |
+| [`experiments.pipe_flow_transient.field_physics_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/field_physics_pod_deeponet.py) | PhysicsNeMo POD-DeepONet for whole transient pipe-flow velocity fields |
 | [`experiments.pfr_heat.fno`](experiments/src/experiments/pfr_heat/fno.py) | Coupled PhysicsNeMo reactor/wall FNO workflow |
 | [`experiments.pfr_heat.deeponet_fno`](experiments/src/experiments/pfr_heat/deeponet_fno.py) | Coupled PhysicsNeMo-MLP reactor DeepONet and wall FNO workflow |
 | [`experiments.pfr_heat.pod_deeponet_fno`](experiments/src/experiments/pfr_heat/pod_deeponet_fno.py) | Coupled reactor POD-DeepONet (training-only joint basis) and wall FNO workflow |
 | [`experiments.pipe_flow_transient.rollout_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_deeponet.py) | DeepXDE DeepONet for one-step velocity prediction and recursive rollout |
 | [`experiments.pipe_flow_transient.rollout_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_pod_deeponet.py) | DeepXDE POD-DeepONet for one-step velocity prediction and recursive rollout |
 | [`experiments.pipe_flow_transient.rollout_fno`](experiments/src/experiments/pipe_flow_transient/rollout_fno.py) | Neuraloperator 1D FNO for one-step velocity prediction and recursive rollout |
-| [`experiments.pipe_flow_transient.rollout_nemo_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_nemo_deeponet.py) | PhysicsNeMo DeepONet for one-step velocity prediction and recursive rollout |
+| [`experiments.pipe_flow_transient.rollout_physics_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_physics_deeponet.py) | PhysicsNeMo DeepONet for one-step velocity prediction and recursive rollout |
+| [`experiments.pipe_flow_transient.rollout_physics_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_physics_pod_deeponet.py) | PhysicsNeMo POD-DeepONet for one-step velocity prediction and recursive rollout |
+| [`experiments.pipe_flow_transient.rollout_physics_fno`](experiments/src/experiments/pipe_flow_transient/rollout_physics_fno.py) | PhysicsNeMo 1D FNO for one-step velocity prediction and recursive rollout |
 | [`experiments.q2d.generate_dataset`](experiments/src/experiments/q2d/generate_dataset.py) | Quasi-2D CMR base datasets, mesh-resolution sweeps, and tolerance sweeps |
 | [`experiments.q2d.validate_solver`](experiments/src/experiments/q2d/validate_solver.py) | Bundled-reference and Docker-backed Q2D validation plots |
 | [`experiments.q2d.fno`](experiments/src/experiments/q2d/fno.py) | Quasi-2D FNO training, superresolution, and break-even analysis |
@@ -530,7 +546,8 @@ to plot raw training-set CO histories, with optional `--dataset` and
 `--co-output` paths; this diagnostic can also run without `--run`. Publication
 plots use Matplotlib's built-in text rendering unless `--use-tex` is selected
 (which requires an external LaTeX installation). CSTR validation comparisons
-select FNO's `data_loss` and DeepONet's `relative_l2`, both mean per-case errors.
+plot `normalized_relative_l2` for both FNO and DeepONet: the mean per-case error
+on normalized outputs.
 
 `chem_operator.models.relative_l2_loss` averages per-case norm ratios by
 default; `reduction="none"` returns the individual ratios, and `eps` controls
@@ -593,7 +610,7 @@ Generate the canonical Q2D train/validation/test splits, matched resolution
 sweeps, and paired tolerance sweeps with the FNO simulator configuration:
 
 ```bash
-uv run python -m experiments.q2d.generate_dataset
+uv run python experiments/src/experiments/q2d/generate_dataset.py
 ```
 
 Use `--suite base`, `--suite resolution`, or `--suite tolerance` to generate
@@ -604,8 +621,8 @@ tutorial outputs can be checked without Docker; pass `--radial-grid` to run
 the Docker-backed validation cases instead:
 
 ```bash
-uv run python -m experiments.q2d.validate_solver
-uv run python -m experiments.q2d.validate_solver --radial-grid --lumen-points 3
+uv run python experiments/src/experiments/q2d/validate_solver.py
+uv run python experiments/src/experiments/q2d/validate_solver.py --radial-grid --lumen-points 3
 ```
 
 Alternatively, set `CHEM_OPERATOR_Q2D_SOLVER_COMMAND`. The command may contain
@@ -686,43 +703,8 @@ required to import `chem_operator`.
 
 ## Development
 
-Run the library and experiment suites in separate sessions. The library suite
-blocks imports of `experiments` to enforce its dependency boundary; root pytest
-discovery selects only `tests/`.
-
-```bash
-uv run pytest -v
-uv run pytest --cov=chem_operator
-uv run --extra sundials pytest -c experiments/pyproject.toml experiments/tests -v
-```
-
-The complete experiment suite includes the packed-bed tutorial and requires
-the SUNDIALS native libraries and `sundials` extra described under [Linux](#linux).
-
-Run one module or one test:
-
-```bash
-uv run pytest -c experiments/pyproject.toml experiments/tests/test_pipe_flow.py -v
-uv run pytest tests/test_fno_adapter.py::test_normalizer_broadcasts_on_a_different_resolution -v
-```
-
-Run static analysis:
-
-```bash
-uv run pylint src/chem_operator tests
-```
-
-Generate package class diagrams (requires the Graphviz executable in addition
-to the Python package):
-
-```bash
-uv run pyreverse -o png -p ChemOperator src/chem_operator
-```
-
-Tests cover the analytical solutions, HDF5 round trips, Cantera tutorial
-comparisons, non-isothermal reactor behavior, PhysicsNeMo residuals, FNO
-normalization across resolutions, and a CPU FNO training smoke test.
-
+Test, static-analysis, and code-style instructions are in
+[DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Current limitations and roadmap
 

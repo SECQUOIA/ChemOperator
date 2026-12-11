@@ -23,6 +23,7 @@ from .comparison import (
     final_metric_summaries,
     final_metrics,
     load_run,
+    manifest_train_fraction,
     metric_matrix,
     metric_summary_matrix,
     read_best_config,
@@ -41,15 +42,22 @@ from .data_loading import (
     estimate_cache_nbytes,
     resolve_data_cache,
 )
-from .device import hardware_metadata, resolve_device, resolve_dtype, seed_worker
-from .evaluation import deeponet_training_config, evaluate_deeponet
-from .metrics import History, MetricEvent, StreamingRegressionMetrics, TimingRecorder
+from .device import ForwardTimer, hardware_metadata, resolve_device, resolve_dtype, seed_worker
+from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE, deeponet_training_config, evaluate_deeponet
+from .metrics import (
+    History,
+    MetricEvent,
+    StreamingMultiFieldMetrics,
+    StreamingRegressionMetrics,
+    TimingRecorder,
+)
 from .runner import ExperimentResult, ExperimentRunner, ExperimentSpec, SeedTrainer
 from .seeds import recent_tuned_run, resolve_train_config, train_final
 from .trainers import (
     OperatorTrainer,
     DeepONetTrainer,
     LossTerm,
+    ValidationHook,
     count_parameters,
     default_batch_size,
     default_fno_batch_adapter,
@@ -68,14 +76,14 @@ from .workflow import (
 )
 
 from .operator_workflow import (
-    parse_operator_args, final_epochs, operator_spec, operator_ray_runtime, run_operator, evaluate_fields,
-    unwrap_dataset, reader_split, CachedSplit,
+    parse_operator_args, split_max_cases, final_epochs, operator_spec, operator_ray_runtime, run_operator,
+    evaluate_fields, unwrap_dataset, reader_split, CachedSplit,
 )
 from .problem import OperatorExperiment, OperatorProblem
 
 __all__ = [
     "OperatorExperiment", "OperatorProblem",
-    "parse_operator_args", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
+    "parse_operator_args", "split_max_cases", "final_epochs", "operator_spec", "operator_ray_runtime", "run_operator", "evaluate_fields",
     "unwrap_dataset",
     "reader_split",
     "CachedSplit",
@@ -101,12 +109,14 @@ __all__ = [
     "ExperimentSpec",
     "History",
     "LossTerm",
+    "ValidationHook",
     "MetricEvent",
     "RunArtifacts",
     "RunContext",
     "RunPaths",
     "RayRuntimeConfig",
     "SeedTrainer",
+    "StreamingMultiFieldMetrics",
     "StreamingRegressionMetrics",
     "TimingRecorder",
     "Trainer",
@@ -125,6 +135,8 @@ __all__ = [
     "default_batch_size",
     "default_fno_batch_adapter",
     "default_metric_adapter",
+    "DEFAULT_EVALUATION_BATCH_SIZE",
+    "ForwardTimer",
     "deeponet_training_config",
     "dependency_lock_hash",
     "final_metrics",
@@ -133,6 +145,7 @@ __all__ = [
     "git_provenance",
     "hardware_metadata",
     "load_run",
+    "manifest_train_fraction",
     "metric_matrix",
     "mse_loss_term",
     "read_best_config",

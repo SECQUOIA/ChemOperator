@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,9 +11,14 @@ import torch
 from chem_operator._models.deeponet import DeepONetTrainingConfig
 from chem_operator._normalization.base import Normalizer
 
-from .metrics import StreamingRegressionMetrics
+from .device import ForwardTimer
+from .metrics import StreamingMultiFieldMetrics
 from .trainers import DeepONetTrainer
 from .types import EvaluationOutcome, RunContext
+
+# Inference is timed at one batch size for every model, so tuned training batch
+# sizes don't confound latency comparisons.
+DEFAULT_EVALUATION_BATCH_SIZE = 16
 
 
 def deeponet_training_config(
@@ -48,32 +52,43 @@ def evaluate_deeponet(
 ) -> EvaluationOutcome:
     if reconstruction_cases < 1:
         raise ValueError("reconstruction_cases must be positive.")
-    started = time.perf_counter()
-    normalized_prediction = trainer.predict(data, context)
-    inference_seconds = time.perf_counter() - started
+    timer = ForwardTimer(context.device)
+    normalized_prediction = trainer.predict(data, context, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, timer=timer)
     normalized_reference = torch.stack(
         [torch.as_tensor(data[index]["target"]) for index in range(len(data))]
     )
     prediction = normalizer.denormalize_flattened(normalized_prediction, "variable")
     reference = normalizer.denormalize_flattened(normalized_reference, "variable")
-    metrics = StreamingRegressionMetrics()
-    metrics.update(prediction, reference)
-    count = min(reconstruction_cases, len(data))
     first = data[0]
+    labels = tuple(str(value) for value in first["labels"])
+    if prediction.ndim < 2 or prediction.shape[-1] != len(labels):
+        raise ValueError(
+            f"DeepONet output shape {tuple(prediction.shape)} does not match "
+            f"labels {labels!r}."
+        )
+    multi = StreamingMultiFieldMetrics(labels, channel_axis=-1)
+    multi.update(
+        prediction,
+        reference,
+        normalized_prediction=normalized_prediction,
+        normalized_target=normalized_reference,
+    )
+    computed_metrics = multi.compute()
+    count = min(reconstruction_cases, len(data))
     coordinates = np.stack(
         [np.asarray(data[index]["coordinate"]) for index in range(count)]
     )
     return EvaluationOutcome(
-        metrics=metrics.compute(),
+        metrics=computed_metrics,
         reconstructions={
             "case_ids": np.arange(count),
             "coordinates": coordinates,
             "reference": reference[:count].detach().cpu().numpy(),
             "prediction": prediction[:count].detach().cpu().numpy(),
-            "labels": np.asarray(tuple(str(value) for value in first["labels"])),
+            "labels": np.asarray(labels),
         },
-        inference_seconds=inference_seconds,
+        inference_seconds=timer.seconds,
     )
 
 
-__all__ = ["deeponet_training_config", "evaluate_deeponet"]
+__all__ = ["DEFAULT_EVALUATION_BATCH_SIZE", "deeponet_training_config", "evaluate_deeponet"]

@@ -18,8 +18,8 @@ from chem_operator.datasets import (
 from experiments.paths import problem_paths
 from chem_operator.experiments import (
     OperatorProblem,
-    parse_operator_args,
     reader_split,
+    split_max_cases,
 )
 from chem_operator.models import (
     DeepONetAdapter,
@@ -30,17 +30,18 @@ from chem_operator.normalization import ZScoreNormalizer
 
 PROBLEM_ID = "pfr_chain"
 FIELDS = ("T", "P", "X", "velocity")
-CONSTANTS = (
-    "length",
-    "area",
-    "inlet_velocity",
-    "pressure_controller_K",
-    "phi",
-    "ar_o2_ratio",
-)
+# The models also get the z=0 inlet state, which already carries T0, P0 and u0,
+# so only the mixture parameters are added as constants. length, area and
+# pressure_controller_K are fixed in generate_dataset.py, so they are left out.
+# The generator still stores them in every file. If a dataset varies any of
+# them, add it back here. The FNO sees z only as a [0, 1] grid, so a varied
+# length must be a constant for it to learn the reactor's scale.
+CONSTANTS = ("phi", "ar_o2_ratio")
 UNITS = {"T": "K", "P": "Pa", "X": "-", "velocity": "m/s"}
 
-COORDINATE_STRIDE = 4
+# Models use every 2nd of the 201 stored points (z=0 plus 200 reactors).
+# The stride must divide n_steps (200), or the grid stops short of z=L.
+COORDINATE_STRIDE = 2
 
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
@@ -58,10 +59,6 @@ PROBLEM = OperatorProblem(
     samples=NUM_SAMPLES,
     **problem_paths("pfr"),
 )
-
-
-def parse_args(*, description: str | None = None) -> argparse.Namespace:
-    return parse_operator_args(PROBLEM, description=description or __doc__)
 
 
 def raw_dataset(
@@ -105,7 +102,7 @@ def adapter(dataset: Dataset, normalizer: ZScoreNormalizer) -> DeepONetAdapter:
 
 def prepare_normalizer(args: argparse.Namespace) -> ZScoreNormalizer:
     """Fit normalization on the selected training cases (``--max-cases``)."""
-    raw = raw_dataset(args.data_dir, "train", max_cases=args.max_cases)
+    raw = raw_dataset(args.data_dir, "train", max_cases=split_max_cases(args, "train"))
     try:
         normalizer = fit_zscore_normalizer(
             DataLoader(raw, batch_size=None, shuffle=False),
@@ -121,7 +118,7 @@ def split_factory(args: argparse.Namespace, normalizer: ZScoreNormalizer):
     """Return the DeepONet runs' ``open_split(split, cache)``; ``run_operator`` resolves ``--data-cache``."""
     def factory(split, cache):
         return reader_split(
-            lambda: raw_dataset(args.data_dir, split, preload=cache, max_cases=args.max_cases),
+            lambda: raw_dataset(args.data_dir, split, preload=cache, max_cases=split_max_cases(args, split)),
             lambda raw: adapter(raw, normalizer),
             cache=cache,
         )

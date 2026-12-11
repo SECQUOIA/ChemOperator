@@ -6,7 +6,6 @@ from typing import Any
 from experiments.pfr.common import (
     PIN_MEMORY,
     PROBLEM,
-    parse_args,
     prepare_normalizer,
     split_factory,
 )
@@ -15,8 +14,10 @@ from ray import tune
 from chem_operator.experiments import (
     DeepONetTrainer,
     OperatorExperiment,
+    TimingRecorder,
     deeponet_training_config,
     evaluate_deeponet,
+    parse_operator_args,
     run_operator,
 )
 
@@ -39,8 +40,10 @@ def search_space() -> dict[str, Any]:
 
 
 def main() -> None:
-    args = parse_args()
-    normalizer = prepare_normalizer(args)
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = prepare_normalizer(args)
 
     def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
@@ -57,8 +60,8 @@ def main() -> None:
         make_trainer=make_trainer,
         search_space=search_space(),
         evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
-        tune_metric="best_valid_loss",
-    ))
+        tune_metric="best_valid_normalized_relative_l2",
+    ), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

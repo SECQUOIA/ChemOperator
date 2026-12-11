@@ -27,7 +27,7 @@ from chem_operator._models.deeponet import (
 from chem_operator._models.pod import PODTransform
 from chem_operator._models.training import train_deeponet_lazy
 
-from .device import resolve_device, seed_worker
+from .device import ForwardTimer, resolve_device, seed_worker
 from .metrics import History, MetricEvent, StreamingRegressionMetrics
 from .types import RunContext, TrainingOutcome
 
@@ -111,15 +111,20 @@ def _resolve_num_workers(explicit: int | None, context: RunContext) -> int:
 class DeepONetTrainer:
     """DeepONet epoch loop, early stopping, checkpointing, and prediction.
 
-    The kept checkpoint is the epoch with the lowest validation loss
-    (``config.loss``), so :attr:`checkpoint_metric` is always ``"loss"``.
+    The trained objective is ``config.loss`` on the normalized targets, named
+    :attr:`loss_term` (``normalized_relative_l2_loss`` or ``normalized_mse_loss``);
+    the kept checkpoint is the epoch with its lowest validation value. Every
+    epoch reports ``train_``, ``valid_`` and ``best_valid_<loss_term>`` (the
+    running minimum), plus ``valid_normalized_relative_l2`` and
+    ``best_valid_normalized_relative_l2`` (its value at the kept epoch): the
+    mean per-case relative L2 on the normalized targets, which
+    :func:`evaluate_deeponet` reports as ``normalized_relative_l2`` (the norm
+    clamp here is the dtype epsilon instead of 1e-8, which matters only for
+    near-zero targets). History records it as ``normalized_relative_l2``, the
+    name every operator uses, so DeepONets tune and plot like the others.
     """
 
     CHECKPOINT_VERSION = 1
-    # Every epoch's report to the tuner holds these; best_valid_loss is the running minimum.
-    REPORTED_METRICS = frozenset(
-        {"train_loss", "valid_loss", "valid_relative_l2", "best_valid_loss"}
-    )
 
     def __init__(
         self,
@@ -148,13 +153,25 @@ class DeepONetTrainer:
         self._history: tuple[MetricEvent, ...] = ()
 
     @property
+    def loss_term(self) -> str:
+        """Name of the trained objective: ``normalized_<config.loss>_loss``."""
+        return f"normalized_{self.config.loss}_loss"
+
+    @property
     def checkpoint_metric(self) -> str:
-        """The validation metric that picks the kept epoch: the loss being trained (``config.loss``)."""
-        return "loss"
+        """The validation metric that picks the kept epoch: the trained :attr:`loss_term`."""
+        return self.loss_term
 
     def reported_metrics(self) -> frozenset[str]:
         """Metric names in every epoch's report, any of which can be the tuning metric."""
-        return self.REPORTED_METRICS
+        term = self.loss_term
+        return frozenset({
+            f"train_{term}",
+            f"valid_{term}",
+            f"best_valid_{term}",
+            "valid_normalized_relative_l2",
+            "best_valid_normalized_relative_l2",
+        })
 
     def fit(
         self,
@@ -187,22 +204,38 @@ class DeepONetTrainer:
         }
 
         history = History()
+        executed_epochs = 0
+        term = self.loss_term
+        # train_deeponet_lazy's generic names, renamed for the report.
+        report_names = {
+            "train_loss": f"train_{term}",
+            "valid_loss": f"valid_{term}",
+            "best_valid_loss": f"best_valid_{term}",
+            "valid_relative_l2": "valid_normalized_relative_l2",
+        }
+        best_normalized = float("inf")
 
         def record(metrics: Mapping[str, float | int]) -> None:
+            nonlocal best_normalized, executed_epochs
+            if metrics["is_best"]:
+                best_normalized = float(metrics["valid_relative_l2"])
             epoch = int(metrics["epoch"])
+            executed_epochs = max(executed_epochs, epoch)
             history.record(epoch, "train", "objective", float(metrics["train_loss"]))
             history.record(epoch, "val", "objective", float(metrics["valid_loss"]))
             history.record(
                 epoch,
                 "val",
-                "relative_l2",
+                "normalized_relative_l2",
                 float(metrics["valid_relative_l2"]),
             )
             history.record(
                 epoch, "train", "elapsed_seconds", float(metrics["elapsed_seconds"])
             )
             if self.reporter is not None:
-                self.reporter(metrics)
+                report = {report_names.get(key, key): value for key, value in metrics.items()}
+                report["best_valid_normalized_relative_l2"] = best_normalized
+                self.reporter(report)
 
         started = time.perf_counter()
         model, legacy_history = train_deeponet_lazy(
@@ -234,12 +267,12 @@ class DeepONetTrainer:
         best_epoch = legacy_history.best_epoch
         if best_epoch is None:
             raise RuntimeError("DeepONet training did not select a best epoch.")
-        validation_relative_l2 = next(
+        validation_normalized = next(
             event.value
             for event in reversed(self._history)
             if event.epoch == best_epoch
             and event.split == "val"
-            and event.metric == "relative_l2"
+            and event.metric == "normalized_relative_l2"
         )
         return TrainingOutcome(
             history=self._history,
@@ -251,18 +284,30 @@ class DeepONetTrainer:
                 "config": asdict(self.config),
                 "checkpoint_metric": self.checkpoint_metric,
                 "checkpoint_reload_verified": True,
+                "executed_epochs": executed_epochs,
             },
-            metrics={"validation_relative_l2": validation_relative_l2},
+            metrics={
+                f"validation_{term}": legacy_history.best_valid_loss,
+                "validation_normalized_relative_l2": validation_normalized,
+            },
         )
 
-    def predict(self, data: Any, context: RunContext) -> torch.Tensor:
+    def predict(
+        self,
+        data: Any,
+        context: RunContext,
+        *,
+        batch_size: int | None = None,
+        timer: ForwardTimer | None = None,
+    ) -> torch.Tensor:
+        """Predict normalized outputs; ``timer`` accumulates the model calls."""
         if self.model is None or self.coordinate_scaler is None:
             raise RuntimeError("Fit or load a DeepONet checkpoint before prediction.")
         device = resolve_device(context.device)
         self.model.to(device=device, dtype=context.dtype).eval()
         loader = make_deeponet_dataloader(
             data,
-            batch_size=self.config.batch_size,
+            batch_size=self.config.batch_size if batch_size is None else batch_size,
             shuffle=False,
             coordinate_scaler=self.coordinate_scaler,
             target_transform=self.target_transform,
@@ -278,7 +323,7 @@ class DeepONetTrainer:
             for batch in loader:
                 branch = batch["branch"].to(device=device, dtype=context.dtype)
                 trunk = batch["trunk"].to(device=device, dtype=context.dtype)
-                prediction = self.model((branch, trunk))
+                prediction = self.model((branch, trunk)) if timer is None else timer(self.model, (branch, trunk))
                 if self.pod is not None:
                     prediction = self.pod.unflatten_tensor(prediction)
                 else:
@@ -384,6 +429,25 @@ class LossTerm:
             raise ValueError("loss term name must be non-empty.")
         if self.weight < 0 or not np.isfinite(self.weight):
             raise ValueError("loss term weight must be finite and non-negative.")
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationHook:
+    """Extra validation metrics an :class:`OperatorTrainer` computes after each epoch.
+
+    ``compute(model, device, dtype)`` runs on the model in eval mode without
+    gradients and returns exactly ``names``. The values join the epoch's
+    validation metrics, so they are recorded, reported as ``valid_``/``best_valid_``
+    and can be the checkpoint or tuning metric. Use it for scores the one-batch
+    validation loop cannot compute, such as recursive rollouts.
+    """
+
+    names: tuple[str, ...]
+    compute: Callable[[torch.nn.Module, torch.device, torch.dtype], Mapping[str, float]]
+
+    def __post_init__(self) -> None:
+        if not self.names or len(set(self.names)) != len(self.names):
+            raise ValueError("validation hook names must be non-empty and unique.")
 
 
 def mse_loss_term(
@@ -525,10 +589,12 @@ class OperatorTrainer:
     accept a ``compute_physics`` keyword are told whether to build residuals.
 
     Validation metrics are ``objective`` (the weighted sum of the loss terms),
-    each loss term by name, and the physical-unit
-    :attr:`StreamingRegressionMetrics.NAMES`. ``checkpoint_metric`` names the
-    one that picks the kept epoch (lowest value wins). Every epoch reports
-    ``valid_<name>`` and ``best_valid_<name>`` for each of them, where
+    each loss term by name, the physical-unit
+    :attr:`StreamingRegressionMetrics.NAMES`, and the names of an optional
+    :class:`ValidationHook`, run once per epoch during :meth:`fit` only.
+    ``checkpoint_metric`` names the one that picks the kept epoch (lowest value
+    wins). Every epoch reports ``valid_<name>`` and ``best_valid_<name>`` for
+    each of them, where
     ``best_valid_<name>`` is the value at the kept epoch so far; a tuner can
     rank trials on any of these (see :meth:`reported_metrics`).
     """
@@ -555,7 +621,9 @@ class OperatorTrainer:
         forward_adapter: Callable[[torch.nn.Module, Any, Mapping[str, Any]], Any] | None = None,
         validation_requires_grad: bool = False,
         validation_physics: bool = True,
+        validation_hook: ValidationHook | None = None,
     ) -> None:
+        self.validation_hook = validation_hook
         self.forward_adapter = forward_adapter
         self._adapter_takes_physics = (
             forward_adapter is not None
@@ -565,7 +633,7 @@ class OperatorTrainer:
         self.validation_physics = validation_physics
         self.model_factory = model_factory
         self.config = dict(config)
-        self.loss_terms = tuple(loss_terms or (LossTerm("data_loss", mse_loss_term),))
+        self.loss_terms = tuple(loss_terms or (LossTerm("mse_loss", mse_loss_term),))
         if not self.loss_terms:
             raise ValueError("OperatorTrainer requires at least one loss term.")
         if early_stopping_patience is not None and early_stopping_patience < 1:
@@ -631,8 +699,10 @@ class OperatorTrainer:
         best_validation: dict[str, float] = {}
         best_state: dict[str, torch.Tensor] | None = None
         stale_epochs = 0
+        executed_epochs = 0
         started = time.perf_counter()
         for epoch in range(1, epochs + 1):
+            executed_epochs = epoch
             train_metrics = self._epoch(
                 train_loader,
                 device=device,
@@ -646,6 +716,8 @@ class OperatorTrainer:
                 optimizer=None,
                 physics=self.validation_physics,
             )
+            if self.validation_hook is not None:
+                validation_metrics.update(self._run_validation_hook(device, context.dtype))
             # Cumulative training-loop wall clock; per-batch float() calls sync CUDA.
             elapsed_seconds = time.perf_counter() - started
             history.record(epoch, "train", "elapsed_seconds", elapsed_seconds)
@@ -713,6 +785,7 @@ class OperatorTrainer:
                 "loss_terms": [term.name for term in self.loss_terms],
                 "checkpoint_metric": self.checkpoint_metric,
                 "checkpoint_reload_verified": True,
+                "executed_epochs": executed_epochs,
             },
             metrics={f"validation_{self.checkpoint_metric}": best_metric},
         )
@@ -725,7 +798,25 @@ class OperatorTrainer:
         """
         names = ["objective", *(term.name for term in self.loss_terms)]
         names.extend(name for name in StreamingRegressionMetrics.NAMES if name not in names)
+        if self.validation_hook is not None:
+            clashes = set(self.validation_hook.names) & set(names)
+            if clashes:
+                raise ValueError(f"validation hook names {sorted(clashes)} clash with other metrics.")
+            names.extend(self.validation_hook.names)
         return tuple(names)
+
+    def _run_validation_hook(self, device: torch.device, dtype: torch.dtype) -> dict[str, float]:
+        """Run the :class:`ValidationHook` on the model in eval mode, without gradients."""
+        assert self.validation_hook is not None and self.model is not None
+        self.model.eval()
+        with torch.no_grad():
+            values = dict(self.validation_hook.compute(self.model, device, dtype))
+        if set(values) != set(self.validation_hook.names):
+            raise KeyError(
+                f"Validation hook returned {sorted(values)}; "
+                f"expected {sorted(self.validation_hook.names)}."
+            )
+        return {name: float(values[name]) for name in self.validation_hook.names}
 
     def reported_metrics(self) -> frozenset[str]:
         """Metric names in every epoch's report, any of which can be the tuning metric."""
@@ -863,14 +954,22 @@ class OperatorTrainer:
             generator=torch.Generator(device="cpu").manual_seed(seed),
         )
 
-    def predict(self, data: Any, context: RunContext) -> Any:
+    def predict(
+        self,
+        data: Any,
+        context: RunContext,
+        *,
+        batch_size: int | None = None,
+        timer: ForwardTimer | None = None,
+    ) -> Any:
+        """Predict normalized outputs; ``timer`` accumulates the model calls."""
         if self.model is None:
             raise RuntimeError("Fit or load an FNO checkpoint before prediction.")
         device = resolve_device(context.device)
         _move_operator_model(self.model, device, context.dtype).eval()
         loader = self._loader(
             data,
-            batch_size=int(self.config["batch_size"]),
+            batch_size=int(self.config["batch_size"]) if batch_size is None else batch_size,
             shuffle=False,
             seed=context.seed,
             context=context,
@@ -879,7 +978,8 @@ class OperatorTrainer:
         with torch.no_grad():
             for raw_batch in loader:
                 inputs, _, _ = self.batch_adapter(raw_batch, device, context.dtype)
-                predictions.append(_detach_cpu(_call_model(self.model, inputs)))
+                output = _call_model(self.model, inputs) if timer is None else timer(_call_model, self.model, inputs)
+                predictions.append(_detach_cpu(output))
         if not predictions:
             raise RuntimeError("Prediction loader produced no batches.")
         return _concatenate_batches(predictions)

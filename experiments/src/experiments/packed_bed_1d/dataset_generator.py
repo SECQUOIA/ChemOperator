@@ -1,13 +1,19 @@
 from pathlib import Path
+import math
 import os
 import time
+import warnings
 from copy import deepcopy
 from collections.abc import Mapping
 from typing import Any
 
 import cantera as ct
 import numpy as np
-from scikits.odes import dae
+
+try:
+    from scikits.odes import dae
+except ImportError:  # pragma: no cover - optional 'sundials' extra
+    dae = None
 
 from chem_operator.utils import get_mechanism_file
 from chem_operator.datasets import (
@@ -30,12 +36,21 @@ def _inlet_composition(
     }
 
 
-def make_tutorial_case() -> CaseParameters:
-    """Direct CaseParameters version of the Cantera packed-bed tutorial."""
-    return 
-
-
 class _PackedBedModel:
+    """1D steady heterogeneous catalytic packed-bed DAE model.
+
+    Membrane boundary model (when ``membrane_present=True``):
+    ``sweep_pressure`` [Pa] acts as a fixed partial-pressure reservoir of the
+    permeating species (default ``H2``). Trans-membrane mass flux follows a
+    bidirectional linear permeance law
+    ``j = -(permeability / thickness) * (p * X_m - p_sweep) * W_m``
+    [kg m^-2 s^-1], where permeability uses Cantera molar units
+    [kmol m^-1 s^-1 Pa^-1] (or consistent SI molar units scaled by ``W_m``).
+    Permeating gas is assumed to enter or leave at the local bed temperature
+    ``T(z)``, so its enthalpy flux cancels in the non-conservative temperature
+    balance.
+    """
+
     def __init__(
         self,
         case: CaseParameters,
@@ -61,7 +76,9 @@ class _PackedBedModel:
         self.offset_Z = self.offset_Y + self.n_gas
         self.n_var = self.offset_Z + self.n_surf
 
-        self.length = case.geometry["length"]
+        self.length = float(case.geometry["length"])
+        if not math.isfinite(self.length) or self.length <= 0.0:
+            raise ValueError(f"Packed-bed length must be finite and positive; got {self.length}.")
         radius = case.geometry["radius"]
         porosity = case.geometry["porosity"]
         tortuosity = case.geometry["tortuosity"]
@@ -81,14 +98,20 @@ class _PackedBedModel:
         self.h_coeff = case.controls["heat_transfer_coefficient"]
         self.radius = radius
 
-        self.membrane_present = case.controls["membrane_present"]
-        self.membrane_sp_name = case.controls["membrane_species"]
-        self.membrane_sp_ind = self.gas.species_index(self.membrane_sp_name)
-        self.p_sweep = case.controls["sweep_pressure"]
-        self.permeance = (
-            case.controls["membrane_permeability"]
-            / case.controls["membrane_thickness"]
-        )
+        self.membrane_present = bool(case.controls["membrane_present"])
+        if self.membrane_present:
+            self.membrane_sp_name = case.controls["membrane_species"]
+            self.membrane_sp_ind = self.gas.species_index(self.membrane_sp_name)
+            self.p_sweep = float(case.controls["sweep_pressure"])
+            self.permeance = (
+                float(case.controls["membrane_permeability"])
+                / float(case.controls["membrane_thickness"])
+            )
+        else:
+            self.membrane_sp_name = case.controls.get("membrane_species")
+            self.membrane_sp_ind = None
+            self.p_sweep = 0.0
+            self.permeance = 0.0
 
     def initial_state(self) -> tuple[np.ndarray, np.ndarray]:
         T0 = self.case.initial_conditions["gas/T"]
@@ -142,33 +165,31 @@ class _PackedBedModel:
         mu = self.gas.viscosity
         rho = self.gas.density
 
-        memsp_pres = p * self.gas.X[self.membrane_sp_ind]
-        membrane_flux = (
-            -self.permeance
-            * (memsp_pres - self.p_sweep)
-            * self.W_g[self.membrane_sp_ind]
-        )
+        if self.membrane_present:
+            memsp_pres = p * self.gas.X[self.membrane_sp_ind]
+            membrane_flux = (
+                -self.permeance
+                * (memsp_pres - self.p_sweep)
+                * self.W_g[self.membrane_sp_ind]
+            )
+            mem_mass_source = self.area2vol * membrane_flux
+        else:
+            mem_mass_source = 0.0
 
         sum_continuity = self.As * np.sum(sdot_g * self.W_g) + self.phi * np.sum(
             wdot_g * self.W_g
         )
-        res[self.offset_rhou] = (
-            drhoudz
-            - sum_continuity
-            - self.area2vol * membrane_flux * self.membrane_present
-        )
+        total_continuity = sum_continuity + mem_mass_source
+        res[self.offset_rhou] = drhoudz - total_continuity
 
-        res[self.offset_Y : self.offset_Y + self.n_gas] = (
-            dYdz
-            + (
-                Y * sum_continuity
-                - self.phi * np.multiply(wdot_g, self.W_g)
-                - self.As * np.multiply(sdot_g, self.W_g)
-            )
-            / rhou
+        species_source = (
+            self.phi * np.multiply(wdot_g, self.W_g)
+            + self.As * np.multiply(sdot_g, self.W_g)
         )
-        res[self.offset_Y + self.membrane_sp_ind] -= (
-            self.area2vol * membrane_flux * self.membrane_present
+        if self.membrane_present:
+            species_source[self.membrane_sp_ind] += mem_mass_source
+        res[self.offset_Y : self.offset_Y + self.n_gas] = (
+            dYdz + (Y * total_continuity - species_source) / rhou
         )
 
         res[self.offset_Z : self.offset_Z + self.n_surf] = sdot_s
@@ -180,17 +201,58 @@ class _PackedBedModel:
 
         res[self.offset_T] = dTdz
         if self.solve_energy:
-            conv_term = (
-                (4 / self.D_h)
-                * self.h_coeff
-                * (self.T_wall - T)
-                * (2 * np.pi * self.radius)
-            )
+            # 4 / D_h = 2 / R = area2vol [m^-1], so conv_term has units W / m^3
+            # matching chem_term; permeating gas is assumed at local temperature T,
+            # so its enthalpy flux cancels in the non-conservative temperature form.
+            conv_term = (4 / self.D_h) * self.h_coeff * (self.T_wall - T)
             chem_term = np.sum(hk_g * (self.phi * wdot_g + self.As * sdot_g))
             res[self.offset_T] -= (conv_term - chem_term) / (rhou * cp)
 
+    @staticmethod
+    def _extract_valid_state(state: Any) -> tuple[float, np.ndarray]:
+        flag = getattr(state, "flag", 0)
+        values = getattr(state, "values", None)
+        errors = getattr(state, "errors", None)
+        raw_t = getattr(values, "t", None)
+        if raw_t is None and errors is not None:
+            raw_t = getattr(errors, "t", None)
+        message = getattr(state, "message", "")
+
+        if flag is not None and int(flag) < 0:
+            raise RuntimeError(
+                f"IDA solver failed at z={raw_t} (flag={flag}): {message}"
+            )
+        if flag is not None and int(flag) == 99:
+            warnings.warn(
+                f"IDA solver warning at z={raw_t} (flag={flag}): {message}",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+
+        val_t = getattr(values, "t", None)
+        val_y = getattr(values, "y", None)
+        if val_t is None or val_y is None:
+            raise RuntimeError(
+                f"IDA solver returned missing state at z={raw_t} (flag={flag}): {message}"
+            )
+        t_val = float(val_t)
+        y_val = np.asarray(val_y, dtype=float).copy()
+        if not math.isfinite(t_val) or not np.isfinite(y_val).all():
+            raise RuntimeError(
+                f"IDA solver returned nonfinite state at z={t_val} (flag={flag})."
+            )
+        return t_val, y_val
+
     def solve(self) -> tuple[np.ndarray, np.ndarray]:
+        if dae is None:
+            raise ImportError(
+                "scikits-odes (optional extra 'sundials') is required to solve "
+                "the packed-bed DAE."
+            )
         y0, yprime0 = self.initial_state()
+        max_steps = int(self.case.solver_parameters["max_steps"])
+        if max_steps < 1:
+            raise ValueError(f"max_steps must be positive; got {max_steps}.")
 
         solver = dae(
             "ida",
@@ -199,22 +261,48 @@ class _PackedBedModel:
             atol=self.case.solver_parameters["atol"],
             rtol=self.case.solver_parameters["rtol"],
             algebraic_vars_idx=list(range(self.offset_Z, self.offset_Z + self.n_surf)),
-            max_steps=self.case.solver_parameters["max_steps"],
+            max_steps=max_steps,
+            tstop=self.length,
             one_step_compute=True,
             old_api=False,
         )
 
-        distance = []
-        solution = []
+        distance: list[float] = []
+        solution: list[np.ndarray] = []
         state = solver.init_step(0.0, y0, yprime0)
+        t_curr, y_curr = self._extract_valid_state(state)
 
-        while state.values.t < self.length:
-            distance.append(state.values.t)
-            solution.append(state.values.y.copy())
+        steps_taken = 0
+        while t_curr < self.length:
+            if steps_taken >= max_steps:
+                raise RuntimeError(
+                    f"IDA solver exceeded max_steps={max_steps} before reaching "
+                    f"z={self.length} (stopped at z={t_curr})."
+                )
+            distance.append(t_curr)
+            solution.append(y_curr)
+            prev_t = t_curr
             state = solver.step(self.length)
+            t_curr, y_curr = self._extract_valid_state(state)
+            steps_taken += 1
+            if t_curr <= prev_t:
+                raise RuntimeError(
+                    f"IDA solver did not advance past z={prev_t} (got z={t_curr})."
+                )
 
-        distance.append(state.values.t)
-        solution.append(state.values.y.copy())
+        if t_curr > self.length:
+            if not distance:
+                raise RuntimeError(
+                    f"IDA initial coordinate z={t_curr} exceeds length={self.length}."
+                )
+            t_prev = distance[-1]
+            y_prev = solution[-1]
+            alpha = (self.length - t_prev) / (t_curr - t_prev)
+            y_curr = y_prev + alpha * (y_curr - y_prev)
+            t_curr = float(self.length)
+
+        distance.append(t_curr)
+        solution.append(y_curr)
 
         return np.array(distance), np.array(solution)
 
@@ -288,15 +376,16 @@ class PackedBed1DSim(CaseSimulator):
         self,
         case: CaseParameters,
     ) -> SimulationRecord:
+        case_tic = time.perf_counter()
         model = _PackedBedModel(
             case,
             mechanism_file_name=self.mechanism_file_name,
             surface_phase_name=self.surface_phase_name,
         )
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
         z, solution = model.solve()
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         rhou = solution[:, model.offset_rhou]
         P = solution[:, model.offset_p]
@@ -328,11 +417,23 @@ class PackedBed1DSim(CaseSimulator):
                 | case.mechanism_parameters
             ),
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": solver_toc - solver_tic,
+                "case_wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
                 "mechanism": self.mechanism_file_name,
                 "surface_phase": self.surface_phase_name,
                 "gas_species": model.gas.species_names,
                 "surface_species": model.surf.species_names,
+                "units": {
+                    "z": "m",
+                    "rhou": "kg/(m^2 s)",
+                    "P": "Pa",
+                    "T": "K",
+                    "Y": "-",
+                    "X": "-",
+                    "Z": "-",
+                    "velocity": "m/s",
+                },
                 "solver_parameters": deepcopy(case.solver_parameters),
             },
         )

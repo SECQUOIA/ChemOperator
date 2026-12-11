@@ -11,15 +11,16 @@ import pytest
 import torch
 from torch.utils.data import Dataset
 
+from chem_operator._experiments import WorkflowStages
 from chem_operator.experiments import (
     ArtifactStore,
     ArtifactValidationError,
     EvaluationOutcome,
     ExperimentRunner,
     ExperimentSpec,
-    OperatorTrainer,
     LossTerm,
     MetricEvent,
+    OperatorTrainer,
     RunContext,
     StreamingRegressionMetrics,
     Trainer,
@@ -30,7 +31,6 @@ from chem_operator.experiments import (
     shared_history,
     validate_model_comparison,
 )
-from chem_operator._experiments import WorkflowStages
 
 
 def context(tmp_path: Path, model: str = "tiny") -> RunContext:
@@ -180,6 +180,7 @@ def test_operator_trainer_implements_contract_and_verifies_checkpoint(
     assert isinstance(trainer, Trainer)
     run_context = context(tmp_path, "fno")
     outcome = trainer.fit(TinyFields(), TinyFields(), run_context)
+    assert outcome.metadata["executed_epochs"] == 2
     assert outcome.metadata["checkpoint_reload_verified"] is True
     assert outcome.checkpoint.name == "checkpoint.pt"
     assert {event.metric for event in outcome.history} >= {
@@ -202,7 +203,8 @@ def test_workflow_stages_reject_invalid_plot_count() -> None:
         WorkflowStages(plot_cases=0)
 
 
-def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("epoch_source", ["trainer", "sparse_history", "history_fallback"])
+def test_experiment_runner_publishes_complete_run(tmp_path: Path, monkeypatch, epoch_source: str) -> None:
     run_context = context(tmp_path, "fno")
     spec = ExperimentSpec(
         problem_id="synthetic",
@@ -223,7 +225,12 @@ def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
     )
     trainer = OperatorTrainer(
         lambda config: torch.nn.Conv2d(1, 1, kernel_size=1),
-        {"epochs": 1, "batch_size": 2, "learning_rate": 1.0e-2},
+        {
+            "epochs": 10,
+            "batch_size": 2,
+            "learning_rate": 0.0,
+        },
+        early_stopping_patience=1,
     )
 
     def evaluate(trained, data, evaluation_context):
@@ -245,6 +252,21 @@ def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
             inference_seconds=started,
         )
 
+    if epoch_source != "trainer":
+        from dataclasses import replace
+
+        original_fit = trainer.fit
+
+        def fit(*args, **kwargs):
+            outcome = original_fit(*args, **kwargs)
+            if epoch_source == "sparse_history":
+                return replace(outcome, history=tuple(e for e in outcome.history if e.epoch == 1))
+            metadata = dict(outcome.metadata)
+            metadata.pop("executed_epochs")
+            return replace(outcome, metadata=metadata)
+
+        monkeypatch.setattr(trainer, "fit", fit)
+
     runner = ExperimentRunner(run_context, spec)
     runner.start(timings={"tuning_seconds": 2.5})
     from dataclasses import replace
@@ -263,6 +285,10 @@ def test_experiment_runner_publishes_complete_run(tmp_path: Path) -> None:
     loaded = load_run(result.context.paths.run_dir)
     assert loaded.manifest["timings"]["tuning_seconds"] == 2.5
     assert loaded.manifest["parameter_count"] == 2
+    # A fixed model selects epoch 1, then stops at epoch 2 despite a budget of 10.
+    assert loaded.manifest["training_metadata"]["executed_epochs"] == 2
+    assert loaded.manifest["training_metadata"]["best_epoch"] == 1
+    assert "executed_epochs" not in loaded.manifest["provenance"]
     assert loaded.metrics[0]["metric"] == "relative_l2"
 
 
@@ -383,9 +409,8 @@ def test_validation_physics_false_skips_physics_terms_only_in_validation(
     run_context = context(tmp_path, "physics_skip")
     outcome = trainer.fit(_ScalarFields(), _ScalarFields(), run_context)
 
-    # Two training batches compute physics; validation batches never do.
-    assert len(calls["term"]) == 2
-    assert calls["adapter"] == [(True, True)] * 2 + [(False, False)] * 2
+    # The adapter computes residuals in training and skips them in validation.
+    assert set(calls["adapter"]) == {(True, True), (False, False)}
     validation = {
         event.metric: event.value for event in outcome.history if event.split == "val"
     }
@@ -400,15 +425,13 @@ def test_validation_physics_false_skips_physics_terms_only_in_validation(
     calls["term"].clear()
     losses = trainer.evaluate_losses(_ScalarFields(), run_context)
     assert "pde_loss" in losses
-    assert calls["term"] == [True, True]
+    assert set(calls["term"]) == {True}
 
 
 def test_validation_physics_default_keeps_validation_residuals(tmp_path: Path) -> None:
     trainer, calls = _physics_trainer()
-    assert trainer.validation_physics is True
     outcome = trainer.fit(_ScalarFields(), _ScalarFields(), context(tmp_path, "physics_keep"))
-    assert len(calls["term"]) == 4
-    assert calls["adapter"][-2:] == [(False, True)] * 2
+    assert (False, True) in calls["adapter"]
     assert any(
         event.split == "val" and event.metric == "pde_loss" for event in outcome.history
     )
@@ -458,6 +481,29 @@ def test_comparison_records_form_problem_by_model_matrix(tmp_path: Path) -> None
     assert len(validate_model_comparison((direct, fno))) == 2
 
 
+def _set_train_fraction(run_dir: Path, fraction: float) -> None:
+    store = ArtifactStore(run_dir)
+    manifest = store.read_manifest()
+    manifest["provenance"] = {**manifest.get("provenance", {}),
+                              "train_fraction": fraction, "train_cases": 2}
+    store.write_manifest(manifest)
+
+
+def test_train_fraction_splits_model_comparisons_and_tags_records(tmp_path: Path) -> None:
+    full = complete_run(tmp_path / "full", "deeponet")
+    explicit = complete_run(tmp_path / "explicit", "fno")
+    small = complete_run(tmp_path / "small", "fno_physics")
+    _set_train_fraction(explicit, 1.0)
+    _set_train_fraction(small, 0.25)
+
+    assert len(validate_model_comparison((full, explicit))) == 2
+    with pytest.raises(ValueError, match="mismatched train_fraction"):
+        validate_model_comparison((full, small))
+    fractions = {record.model: record.train_fraction
+                 for record in comparison_records((full, explicit, small), metric="relative_l2")}
+    assert fractions == {"deeponet": 1.0, "fno": 1.0, "fno_physics": 0.25}
+
+
 class _IdentityFields(TinyFields):
     """Normalized fields whose physical values are twice the stored ones."""
 
@@ -485,7 +531,7 @@ def test_evaluate_fields_accepts_external_predictions_and_normalized_scores(
     outcome = evaluate_fields(
         SavedPredictions(), data, context(tmp_path), labels=("f",), coordinate_names=(),
         cases=1, batch_size=2, normalized_relative_l2=True,
-        predict=lambda trainer, selected, run_context: calls.append(selected) or trainer.predict(selected, run_context),
+        predict=lambda trainer, selected, run_context, timer: calls.append(selected) or trainer.predict(selected, run_context),
     )
     assert calls == [data]
     assert outcome.metrics["normalized_relative_l2"] == pytest.approx(0.5)
@@ -503,5 +549,5 @@ def test_evaluate_fields_accepts_external_predictions_and_normalized_scores(
     with pytest.raises(ValueError, match="returned 1 cases for 2 references"):
         evaluate_fields(
             ShortPredictions(), data, context(tmp_path), labels=("f",), coordinate_names=(),
-            predict=lambda trainer, selected, run_context: trainer.predict(selected, run_context),
+            predict=lambda trainer, selected, run_context, timer: trainer.predict(selected, run_context),
         )

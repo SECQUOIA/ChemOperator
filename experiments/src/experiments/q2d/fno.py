@@ -1,6 +1,7 @@
-"""Model definition, scientific losses, and canonical experiment entry point."""
+"""Tune, train, and evaluate a NeuralOperator FNO on Q2D data, with optional mesh-sweep benchmarks."""
 
 from __future__ import annotations
+import argparse
 from pathlib import Path
 from collections.abc import Mapping, Sequence
 import json
@@ -12,9 +13,11 @@ import numpy as np
 import pandas as pd
 from ray import tune
 import torch
+from chem_operator.experiments import ArtifactStore, fingerprint_path, parse_operator_args
 from chem_operator.models import FNOAdapter
 from chem_operator.normalization import ZScoreNormalizer
 from experiments.q2d.common import (
+    PROBLEM,
     PROBLEM_ID,
     LATENCY_WARMUPS,
     LATENCY_REPEATS,
@@ -29,7 +32,6 @@ from experiments.q2d.common import (
     make_adapter,
     discover_mesh_files,
     find_superresolution_pair,
-    parse_args,
     relative_l2_per_case,
     run_model,
 )
@@ -300,11 +302,13 @@ def build_cost_model(
     ray_tuning_seconds: float,
     final_training_seconds: float,
     data_dir: Path,
+    preprocessing_seconds: float = 0.0,
 ) -> dict[str, Any]:
     """Build the persisted offline, online, and break-even cost model."""
     data_costs = dataset_generation_costs(data_dir)
     offline_seconds = (
         float(data_costs["data_generation_seconds"])
+        + preprocessing_seconds
         + ray_tuning_seconds
         + final_training_seconds
     )
@@ -325,7 +329,7 @@ def build_cost_model(
     return {
         "definitions": {
             "fno_total": (
-                "T_data + T_tune + T_final_train + "
+                "T_data + T_prep + T_tune + T_final_train + "
                 "N * t_FNO(resolution)"
             ),
             "numerical_total": "N * t_num(resolution)",
@@ -336,6 +340,9 @@ def build_cost_model(
             "data_generation_source": (
                 "sum of per-case solver wall_time metadata for the complete "
                 "training and validation datasets"
+            ),
+            "preprocessing_scope": (
+                "elapsed wall time for fitting the training-split normalizer"
             ),
             "ray_tuning_scope": (
                 "elapsed wall time around all Ray Tune trials, including "
@@ -353,6 +360,7 @@ def build_cost_model(
             ],
         },
         **data_costs,
+        "preprocessing_seconds": float(preprocessing_seconds),
         "ray_tuning_seconds": float(ray_tuning_seconds),
         "final_training_seconds": float(final_training_seconds),
         "offline_seconds": float(offline_seconds),
@@ -367,21 +375,45 @@ def build_cost_model(
         ],
         "resolutions": records,
     }
+
 def search_space():
-    return {'modes_z': tune.choice([4, 5, 6]), 'modes_r': tune.choice([2, 3, 4]), 'hidden_channels': tune.choice([16, 32]), 'n_layers': tune.choice([3, 4, 5]), 'learning_rate': tune.loguniform(1e-4, 5e-3), 'weight_decay': tune.loguniform(1e-08, 0.0001), 'batch_size': tune.choice([4, 8, 16]), 'domain_padding': tune.choice([0.0, 0.05, 0.1, 0.15])}
+    return {
+        "modes_z": tune.choice([4, 5, 6]), 
+        "modes_r": tune.choice([2, 3, 4]), 
+        "hidden_channels": tune.choice([16, 32]), 
+        "n_layers": tune.choice([3, 4, 5]), 
+        "learning_rate": tune.loguniform(1e-4, 5e-3), 
+        "weight_decay": tune.loguniform(1e-08, 0.0001), 
+        "batch_size": tune.choice([4, 8, 16]), 
+        "domain_padding": tune.choice([0.0, 0.05, 0.1, 0.15])
+    }
 
 MODEL_ID = "fno"
 
+def offline_timings(context) -> dict[str, Any]:
+    """Return the run's manifest timings, with a seed member's shared costs taken from its parent.
+
+    Seed members share the parent's tuning and preprocessing, and their own
+    manifests record neither.
+    """
+    timings = ArtifactStore(context).read_manifest()["timings"]
+    if context.paths.is_seed_child:
+        parent = ArtifactStore(context.paths.root_run_dir).read_manifest()["timings"]
+        timings = {**timings, "tuning_seconds": parent["tuning_seconds"],
+                   "preprocessing_seconds": parent.get("preprocessing_seconds")}
+    return timings
+
+
 def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
-    from chem_operator.experiments import ArtifactStore, fingerprint_path
     output = result.context.paths.run_dir
     mesh_files = discover_mesh_files(data_dir)
     frame = benchmark_meshes(trainer.model,normalizer,geometry,mesh_files,device=result.context.device)
     frame.to_csv(output / "mesh_benchmark.csv",index=False)
     store = ArtifactStore(result.context)
-    timings = store.read_manifest()["timings"]
+    timings = offline_timings(result.context)
     costs = build_cost_model(frame,shape,ray_tuning_seconds=timings["tuning_seconds"],
-                            final_training_seconds=timings["final_training_seconds"],data_dir=data_dir)
+                            final_training_seconds=timings["final_training_seconds"],data_dir=data_dir,
+                            preprocessing_seconds=timings.get("preprocessing_seconds") or 0.0)
     (output / "cost_model.json").write_text(json.dumps(costs,indent=2,allow_nan=False)+"\n")
     provenance = {item.path.name: fingerprint_path(item.path) for item in mesh_files}
     coarse,ci,fine,fi = find_superresolution_pair(mesh_files,normalizer,geometry,shape)
@@ -402,7 +434,10 @@ def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
                           "coarse_case": [coarse.path.name,ci], "fine_case": [fine.path.name,fi]})
 
 def main():
-    args = parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--benchmark", action=argparse.BooleanOptionalAction, default=True,
+                        help="Evaluate available mesh-sweep files and save cost and superresolution artifacts.")
+    args = parse_operator_args(PROBLEM, parser=parser)
     run_model(
         args, MODEL_ID, model_from_config, search_space(),
         after_run=save_benchmarks if args.benchmark else None,

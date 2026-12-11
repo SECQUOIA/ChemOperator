@@ -6,15 +6,18 @@ identity, trial readers, CLI overrides, and portable evaluation arrays.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
+import math
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
-import time
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 
+from .device import ForwardTimer
+from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE
 from .runner import ExperimentRunner, ExperimentSpec
 from .seeds import resolve_train_config, train_final
 from .types import EvaluationOutcome
@@ -23,18 +26,31 @@ from .workflow import (
     WorkflowStages, add_run_arguments, add_workflow_arguments, final_epochs, parse_workflow_args,
     run_context_from_namespace, tuning_resources,
 )
-from .metrics import StreamingRegressionMetrics
+from .metrics import StreamingMultiFieldMetrics
 from .problem import OperatorExperiment, OperatorProblem
 from .data_loading import resolve_data_cache
-from chem_operator._models.deeponet import relative_l2_loss
+from chem_operator._datasets.operator import case_count
 
 
-def parse_operator_args(problem: OperatorProblem, *, description=None, parser=None):
+VARIANTS = ("data", "physics")
+
+
+def parse_operator_args(problem: OperatorProblem, *, description=None, parser=None, variants=False):
     """Parse the standard operator CLI with the problem's defaults.
 
     ``--data-dir``, ``--runs-root``, ``--tune-epochs`` and ``--samples`` default to
     the problem's values. ``--epochs`` is an optional override of final-training
     epochs; read the resolved value with :func:`final_epochs`.
+
+    ``--max-cases`` limits every split; ``--train-fraction`` (exclusive with it)
+    limits only the training split, to ``args.train_cases`` cases counted from
+    the problem's training file. Scripts read either limit with
+    :func:`split_max_cases`.
+
+    ``parser`` lets a script add its own flags first. ``variants=True`` adds
+    ``--variant {data,physics,both}`` (default ``both``) for a script that trains
+    a data-only and a physics-informed model, and sets ``args.variants`` to the
+    variants to run, in order: ``("data", "physics")`` for ``both``.
     """
     parser = parser or argparse.ArgumentParser(description=description)
     add_workflow_arguments(parser)
@@ -44,13 +60,64 @@ def parse_operator_args(problem: OperatorProblem, *, description=None, parser=No
                         help="Final-training epochs (default: 2 x --tune-epochs).")
     parser.add_argument("--tune-epochs", type=int, default=problem.tune_epochs)
     parser.add_argument("--samples", type=int, default=problem.samples)
-    parser.add_argument("--max-cases", type=int, default=None)
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--max-cases", type=int, default=None, metavar="N",
+                       help="Read only the first N cases of every split.")
+    cases.add_argument("--train-fraction", type=float, default=None, metavar="F",
+                       help="Train on the first ceil(F x N) of the N training cases, 0 < F <= 1; "
+                            "validation and test stay whole.")
+    if variants:
+        parser.add_argument("--variant", choices=(*VARIANTS, "both"), default="both",
+                            help="Train the data-only model, the physics-informed one, or both "
+                                 "(default: both, data first).")
     args = parse_workflow_args(parser)
     if (args.epochs is not None and args.epochs < 1) or min(args.tune_epochs, args.samples) < 1:
         parser.error("Epochs and samples must be positive.")
     if args.max_cases is not None and args.max_cases < 1:
         parser.error("--max-cases must be positive.")
+    args.train_cases = None
+    if args.train_fraction is not None:
+        if not 0 < args.train_fraction <= 1:  # also rejects nan
+            parser.error("--train-fraction must be in (0, 1].")
+        path = problem.split_path(args.data_dir, "train")
+        try:
+            total = case_count(path)
+        except (OSError, KeyError) as error:
+            parser.error(f"--train-fraction cannot count the training cases in {path}: {error}")
+        args.train_cases = train_case_count(args.train_fraction, total)
+    if variants:
+        args.variants = VARIANTS if args.variant == "both" else (args.variant,)
     return args
+
+
+def train_case_count(fraction, total):
+    """Return ceil(*fraction* x *total*), at least 1, ignoring float noise (0.1 x 240 is 24)."""
+    return max(1, math.ceil(round(fraction * total, 9)))
+
+
+def split_max_cases(args, split):
+    """Return how many cases of *split* a script should read (``None`` for all).
+
+    ``--max-cases`` limits every split. ``--train-fraction`` limits only
+    ``"train"``, to the count :func:`parse_operator_args` resolved into
+    ``args.train_cases``. Pass the split being opened; training-only reads
+    such as normalizer or POD fits pass ``"train"``.
+    """
+    if split == "train" and getattr(args, "train_cases", None) is not None:
+        return args.train_cases
+    return args.max_cases
+
+
+def case_provenance(args):
+    """Return the manifest provenance of the case limits.
+
+    ``max_cases`` is always recorded. ``train_fraction`` and ``train_cases`` are
+    recorded only for ``--train-fraction`` runs, so other manifests are unchanged.
+    """
+    provenance = {"max_cases": args.max_cases}
+    if getattr(args, "train_fraction", None) is not None:
+        provenance.update(train_fraction=args.train_fraction, train_cases=args.train_cases)
+    return provenance
 
 
 def operator_spec(args, problem: OperatorProblem, model_id, *, protocol=None):
@@ -165,7 +232,7 @@ def operator_ray_runtime(ray_dir, *, cpus, gpus, runtime_env=None):
 
 
 def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment, *, seed=42,
-                 runtime_env=None):
+                 runtime_env=None, prep_timings: Mapping[str, float] | None = None):
     """Tune, train, and evaluate one operator model under the canonical artifact contract.
 
     ``experiment`` (an :class:`OperatorExperiment`) supplies the splits, trainer,
@@ -194,11 +261,18 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
     ``experiment.after_run(trainer, result)`` if given, and only then is marked
     completed. If ``after_run`` raises or is interrupted, the run is marked failed.
 
+    ``prep_timings`` names the seconds the script spent on one-time
+    preprocessing before this call, such as fitting the normalizer or a POD
+    basis. Their sum is the run's ``preprocessing_seconds`` (recorded once, on
+    the parent of a multi-seed run) and the parts go to the manifest's
+    ``provenance["preprocessing_timings"]``.
+
     ``seed`` is the default run seed; ``--tune-seed`` overrides it. Tuning
     resources come from the ``--cpus-per-trial``, ``--gpus-per-trial``,
     ``--concurrent-trials`` and ``--time-budget`` flags. ``runtime_env`` is passed
     to Ray unchanged (for example for a remote cluster).
     """
+    preprocessing_seconds = sum(prep_timings.values()) if prep_timings else None
     resolve_data_cache(args, lambda split: experiment.open_split(split, False))
 
     def open_splits(splits):
@@ -206,8 +280,11 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
 
     stages = WorkflowStages.from_namespace(args)
     spec = operator_spec(args, problem, experiment.model_id, protocol=experiment.protocol)
+    provenance = case_provenance(args)
+    if prep_timings:
+        provenance["preprocessing_timings"] = dict(prep_timings)
     context = run_context_from_namespace(args, problem=problem.problem_id, model=experiment.model_id,
-                                         seed=seed, provenance={"max_cases": args.max_cases})
+                                         seed=seed, provenance=provenance)
     # Only the length is needed, so the test split is opened without caching.
     with opened_datasets(lambda split: experiment.open_split(split, False), ("test",)) as (test,):
         spec = replace(spec, selected_test_case_ids=range(min(args.plot_cases, len(test))))
@@ -221,6 +298,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
 
     tuning = None
     if stages.tune:
+        print("Tuning...")
         tuner = Tuner(trial_trainer, experiment.search_space, dataset_factory=trial_data,
                       config=build_tuning_config(
                           metric=experiment.tune_metric, samples=args.samples, epochs=args.tune_epochs,
@@ -228,15 +306,19 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
                           temp_dir=problem.ray_dir, runtime_env=runtime_env))
         tuning = runner.tune(tuner, None, None)
     if stages.train:
+        print("Training...")
         config, source = resolve_train_config(stages.train_config, runner, tuning=tuning)
         config["epochs"] = final_epochs(args)
 
         def train_one(run_runner, run_context, run_config):
             trainer = experiment.make_trainer(dict(run_config, seed=run_context.seed), run_context)
+            flat = run_runner is runner
             with open_splits(("train", "valid", "test")) as (train, valid, test):
                 result = run_runner.run(trainer, train, valid, test,
                                         config=trainer.resolved_config(), evaluator=experiment.evaluate,
-                                        tuning=tuning if run_runner is runner else None, complete=False)
+                                        tuning=tuning if flat else None,
+                                        preprocessing_seconds=preprocessing_seconds if flat else None,
+                                        complete=False)
             if experiment.after_run is not None:
                 try:
                     experiment.after_run(trainer, result)
@@ -247,7 +329,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
             return result
 
         train_final(runner, stages, config=config, tuning=tuning, train_one=train_one,
-                    train_config_source=source)
+                    train_config_source=source, preprocessing_seconds=preprocessing_seconds)
     print(f"Run artifacts: {context.paths.run_dir}")
     return context
 
@@ -257,49 +339,44 @@ def unwrap_dataset(data):
 
 
 def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2, extra_metrics=None,
-                    predict=None, batch_size=None, normalized_relative_l2=False):
+                    predict=None, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, normalized_relative_l2=True):
     """Stream physical-unit scores and save only bounded case reconstructions.
 
-    ``predict(trainer, data, context)`` may supply the complete normalized
-    channel-first prediction in one timed call instead of batched model
-    forwards. ``normalized_relative_l2`` adds the mean per-case relative L2
-    in normalized space, overall and per label.
+    ``predict(trainer, data, context, timer)`` may supply the complete normalized
+    channel-first prediction in one call instead of batched model forwards; it
+    passes its model calls through ``timer``. ``inference_seconds`` is the
+    synchronized time spent in model calls only. ``normalized_relative_l2`` adds
+    the mean per-case relative L2 in normalized space, overall and per label.
     """
     dataset = unwrap_dataset(data)
-    metrics = StreamingRegressionMetrics()
-    per_field = [StreamingRegressionMetrics() for _ in labels]
+    metrics = StreamingMultiFieldMetrics(labels, channel_axis=1)
     arrays = {"case_ids": [], "reference": [], "prediction": []}
     arrays.update({axis: [] for axis in coordinate_names})
-    per_case, per_case_fields = [], []
-    if batch_size is None:
-        batch_size = int(trainer.config["batch_size"])
-    started = time.perf_counter()
+    timer = ForwardTimer(context.device)
     # DeepXDE can change PyTorch's default device; keep freshly read references on CPU.
     with torch.no_grad(), torch.device("cpu"):
         if predict is None:
             model = trainer.model.to(context.device).eval()
             predicted, offset = None, 0
         else:
-            predicted, offset = predict(trainer, data, context).detach().cpu(), 0
+            predicted, offset = predict(trainer, data, context, timer).detach().cpu(), 0
             if len(predicted) != len(data):
                 raise ValueError(f"predict returned {len(predicted)} cases for {len(data)} references.")
         for batch in DataLoader(data, batch_size=batch_size):
             target = batch["y"]
             if predicted is None:
-                normalized = model(batch["x"].to(context.device)).cpu()
+                normalized = timer(model, batch["x"].to(context.device)).cpu()
             else:
                 normalized = predicted[offset:offset + len(target)]
                 offset += len(target)
-            if normalized_relative_l2:
-                per_case.append(relative_l2_loss(normalized, target, reduction="none", eps=1.0e-8))
-                per_case_fields.append(relative_l2_loss(
-                    normalized.flatten(0, 1), target.flatten(0, 1), reduction="none", eps=1.0e-8,
-                ).reshape(target.shape[:2]))
             prediction = dataset.denormalize_output(normalized)
             reference = dataset.denormalize_output(target)
-            metrics.update(prediction, reference)
-            for index, metric in enumerate(per_field):
-                metric.update(prediction[:, index], reference[:, index])
+            metrics.update(
+                prediction,
+                reference,
+                normalized_prediction=normalized if normalized_relative_l2 else None,
+                normalized_target=target if normalized_relative_l2 else None,
+            )
             take = min(cases - len(arrays["case_ids"]), len(reference))
             for index in range(max(0, take)):
                 arrays["case_ids"].append(len(arrays["case_ids"]))
@@ -307,16 +384,8 @@ def evaluate_fields(trainer, data, context, *, labels, coordinate_names, cases=2
                 arrays["prediction"].append(prediction[index].numpy())
                 for axis in coordinate_names:
                     arrays[axis].append(batch[axis][index].numpy())
-    elapsed = time.perf_counter() - started
     scores = metrics.compute()
-    for label, metric in zip(labels, per_field):
-        scores.update({f"{label}/{key}": value for key, value in metric.compute().items()})
-    if normalized_relative_l2:
-        scores["normalized_relative_l2"] = float(torch.cat(per_case).mean())
-        fields = torch.cat(per_case_fields).mean(dim=0)
-        scores.update({f"normalized_relative_l2_{label}": float(fields[index])
-                       for index, label in enumerate(labels)})
     if extra_metrics:
         scores.update(extra_metrics(trainer, data, context))
     return EvaluationOutcome(scores, {**{key: np.asarray(value) for key, value in arrays.items()},
-        "labels": np.asarray(labels), "coordinate_names": np.asarray(coordinate_names)}, elapsed)
+        "labels": np.asarray(labels), "coordinate_names": np.asarray(coordinate_names)}, timer.seconds)

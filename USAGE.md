@@ -5,7 +5,7 @@ editable `experiments` workspace package; `uv run` selects that environment.
 
 ```bash
 uv sync
-uv run python -m experiments.pfr.deeponet --help
+uv run python experiments/src/experiments/pfr/deeponet.py --help
 ```
 
 For library APIs and model architecture details, see the [README](README.md).
@@ -16,9 +16,9 @@ Each problem uses the same command pattern. Replace `<problem>` and `<model>`
 with entries from the table below:
 
 ```bash
-uv run python -m experiments.<problem>.generate_dataset
-uv run python -m experiments.<problem>.<model> [options]
-uv run python -m experiments.<problem>.plot --recent
+uv run python experiments/src/experiments/<problem>/generate_dataset.py
+uv run python experiments/src/experiments/<problem>/<model>.py [options]
+uv run python experiments/src/experiments/<problem>/plot.py --recent
 ```
 
 Dataset generators overwrite their existing splits. Check the linked generator
@@ -30,7 +30,7 @@ for its case count and parameter ranges before running it.
 | [pfr](experiments/src/experiments/pfr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `pfr_chain` |
 | [packed_bed_1d](experiments/src/experiments/packed_bed_1d/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `packed_bed_1d` |
 | [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet` | `pipe_flow` |
-| [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_nemo_fno`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_nemo_deeponet` | `pipe_flow_transient` |
+| [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_physics_fno`, `field_physics_deeponet`, `field_physics_pod_deeponet`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_physics_deeponet`, `rollout_physics_pod_deeponet`, `rollout_physics_fno` | `pipe_flow_transient` |
 | [pfr_heat](experiments/src/experiments/pfr_heat/generate_dataset.py) | `fno`, `deeponet_fno`, `pod_deeponet_fno` | `pfr_heat` |
 | [q2d](experiments/src/experiments/q2d/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
 
@@ -56,6 +56,7 @@ defaults live in their modules and `common.py`.
 | `--samples N`, `--tune-epochs N` | Number of tuning trials and epochs per trial. |
 | `--epochs N` | Final-training epochs; defaults to twice `--tune-epochs`. |
 | `--max-cases N` | First N physical cases per split, before adaptation; retain all rollout windows from those cases. |
+| `--train-fraction F` | Train on the first ceil(F x N) of the N training cases, 0 < F <= 1; validation and test stay whole. Not with `--max-cases`. |
 | `--train-config CONFIG` | `best` (default), `recent`, a completed run directory, or a JSON file. |
 | `--seeds N [N ...]` | Final-training seeds; omitted means one flat run. Requires training. |
 | `--tune-seed N` | Tuning seed; also the flat-run seed. Default: 42. |
@@ -82,24 +83,25 @@ test metrics affect neither selection.
 
 ```bash
 # Small CPU smoke run (generate the dataset first).
-uv run python -m experiments.pipe_flow_transient.field_fno \
+uv run python experiments/src/experiments/pipe_flow_transient/field_fno.py \
   --device cpu --max-cases 8 --samples 1 --tune-epochs 1 --epochs 1 --plot-cases 1
 
 # Tune now, train later using the same run ID and runs root.
-uv run python -m experiments.pfr.deeponet --run-id pfr_01 --no-train
-uv run python -m experiments.pfr.deeponet --run-id pfr_01 --no-tune
+uv run python experiments/src/experiments/pfr/deeponet.py --run-id pfr_01 --no-train
+uv run python experiments/src/experiments/pfr/deeponet.py --run-id pfr_01 --no-tune
 ```
 
 With `--no-tune`, `--train-config best` reads the current run's saved config.
 Use a run directory or JSON path to train under a new ID. `recent` selects the
 newest completed tuned run of the same problem/model, excluding `--max-cases`
-smoke runs and runs trained only from saved configurations.
+smoke runs, `--train-fraction` runs below 1, and runs trained only from saved
+configurations.
 
 ### Multiple seeds and resuming
 
 ```bash
-uv run python -m experiments.cstr.deeponet --run-id cstr_01 --seeds 42 43 44
-uv run python -m experiments.cstr.deeponet --run-id cstr_01 --no-tune --seeds 45 46
+uv run python experiments/src/experiments/cstr/deeponet.py --run-id cstr_01 --seeds 42 43 44
+uv run python experiments/src/experiments/cstr/deeponet.py --run-id cstr_01 --no-tune --seeds 45 46
 ```
 
 Tuning artifacts stay at the run root; each seed writes a complete run under
@@ -138,13 +140,59 @@ tuning epochs (`E_tune`) separately from executed final epochs (`E_train`), and
 includes `preprocessing_seconds` (`T_prep`) in offline cost and break-even
 tables.
 
+### Reduced training data
+
+`--train-fraction F` trains on the first ceil(F x N) training cases. Cases are
+independent random draws named in draw order, so this subset is unbiased and
+smaller fractions are nested in larger ones. Tuning trials, normalizer and POD
+fits, and physics losses see only those cases. Validation and test use every
+case, so test metrics stay comparable across fractions. Epoch flags still count
+passes over the reduced set; scale `--tune-epochs`/`--epochs` by hand to equalize
+optimizer steps.
+
+```bash
+for f in 0.05 0.1 0.25 1; do
+  uv run python experiments/src/experiments/pfr_heat/fno.py \
+    --train-fraction "$f" --run-id "frac_$f" --seeds 42 43 44
+done
+```
+
+To reuse the full-data hyperparameters instead of tuning each fraction, add
+`--no-tune --train-config <full-data run directory>`. Manifests record
+`provenance.train_fraction` and `provenance.train_cases`.
+Each record from `comparison_records(...)` carries the fraction as
+`train_fraction`, for fraction x model tables. Model comparisons
+(`validate_model_comparison` and plot overlays) only group runs with the same
+fraction. Plot `--recent`, `--train-config recent`, and the paper tables skip
+runs below 1, so pass ablation runs explicitly.
+
+### Timings
+
+A run's `manifest.json` records these under `timings`, besides tuning and final
+training time:
+
+- `preprocessing_seconds`: one-time work before tuning, such as fitting the
+  normalizer and POD bases, itemized in `provenance.preprocessing_timings`. A
+  multi-seed run records it once, on the parent.
+- `inference_seconds`: time spent in model calls on the test set, synchronized
+  on GPUs, at a fixed evaluation batch size (16; pfr_heat and Q2D use their own
+  smaller size). Rollouts count only their recursive rollouts. Older runs also
+  timed data loading and metrics, so their values aren't comparable.
+- `evaluation_seconds`: the whole test evaluation, including data loading,
+  metrics and physics diagnostics.
+
+Each generated case keeps `wall_time` as before: the solver alone, or the whole
+solver wrapper for Q2D. Newly generated cases also record `solver_wall_time` (the
+solver alone) and `case_wall_time` (the whole case). The Q2D cost model adds
+`preprocessing_seconds` to the offline cost.
+
 ## Plotting
 
 Use repeated `--run` paths to compare compatible runs, or `--recent` to select
-the latest completed run per model. These selectors are mutually exclusive.
+the latest completed full-data run per model. These selectors are mutually exclusive.
 
 ```bash
-uv run python -m experiments.pfr.plot \
+uv run python experiments/src/experiments/pfr/plot.py \
   --run artifacts/runs/pfr_chain/deeponet/pfr_01 \
   --run artifacts/runs/pfr_chain/fno/fno_01 --cases 2
 
@@ -154,16 +202,21 @@ uv run bash experiments/src/experiments/plot_all.sh
 
 `--runs-root` changes discovery, `--output-dir` changes the plot root, and
 `--cases N` selects a positive number of reconstructions. Individual outputs
-use `<model_id>/<run-id>/`; overlays use `comparisons/group_N/`. Matplotlib
-renders text by default; `--use-tex` requires an external LaTeX installation.
+use `<model_id>/<run-id>/`; overlays of comparable runs use
+`comparisons/group_N/`, and `comparisons/all/` compares every selected model
+(validation history and tuning; overlay only when all runs are comparable).
+Matplotlib renders text by default; `--use-tex` requires an external LaTeX installation.
+Field plots use `manifest.json["units"]` on 1D y-axes and 2D colorbars
+(e.g., `velocity [m/s]` and `|Error| [m/s]`). Missing or dimensionless units
+leave labels without unit brackets.
 
 ## Problem-specific behavior
 
 - **CSTR:** the generator currently writes only non-isothermal splits. Models
   use a shared log-time grid. Saved-run plots need no training archive; raw CO
   histories require it and are an optional standalone diagnostic:
-  `uv run python -m experiments.cstr.plot --co-histories`. Override its input
-  and output with `--dataset` and `--co-output`.
+  `uv run python experiments/src/experiments/cstr/plot.py --co-histories`.
+  Override its input and output with `--dataset` and `--co-output`.
 - **PFR:** the generator writes Lagrangian, chain, and non-isothermal chain
   datasets; the listed models train on the chain dataset.
 - **Packed bed:** FNO uses fixed physical positions up to `0.05 m`; DeepONets
@@ -178,9 +231,16 @@ renders text by default; `--use-tex` requires an external LaTeX installation.
 
 The following entry points accept `--variant {data,physics,both}` (default:
 `both`): `pipe_flow.fno`, `pipe_flow.physics_deeponet`,
-`pipe_flow_transient.field_nemo_fno`, `pipe_flow_transient.rollout_nemo_deeponet`,
+the six `pipe_flow_transient` `field_physics_*` and `rollout_physics_*` scripts,
 and all three PFR-heat models. `physics` combines supervised data and physics
 losses; `both` runs separate searches with `_data` and `_physics` model IDs.
+
+The three `pipe_flow_transient` `rollout_physics_*` scripts also tune the
+one-step `target`: `state` predicts the next profile and `delta` predicts the
+normalized change from the current profile, which is added back during
+rollouts. Trials are ranked on the next profile's error either way, and
+`best_config.json` records the chosen target. The POD-DeepONet fits a basis
+for each target before tuning.
 
 ### Q2D
 
@@ -190,10 +250,10 @@ all three suites. `--n-cases` affects the base suite only (including within
 `all`); resolution and tolerance suites have their own configured counts.
 
 ```bash
-uv run python -m experiments.q2d.generate_dataset --suite base --n-cases 100
-uv run python -m experiments.q2d.generate_dataset --suite resolution
-uv run python -m experiments.q2d.generate_dataset --suite tolerance
-uv run python -m experiments.q2d.fno --no-benchmark
+uv run python experiments/src/experiments/q2d/generate_dataset.py --suite base --n-cases 100
+uv run python experiments/src/experiments/q2d/generate_dataset.py --suite resolution
+uv run python experiments/src/experiments/q2d/generate_dataset.py --suite tolerance
+uv run python experiments/src/experiments/q2d/fno.py --no-benchmark
 ```
 
 Only FNO offers `--benchmark` / `--no-benchmark` (enabled by default), producing
@@ -207,11 +267,24 @@ least two training cases and retains 99.9% of normalized output variance.
 
 ```bash
 # Bundled-reference validation, or Docker-backed radial-grid validation.
-uv run python -m experiments.q2d.validate_solver
-uv run python -m experiments.q2d.validate_solver --radial-grid --lumen-points 3
+uv run python experiments/src/experiments/q2d/validate_solver.py
+uv run python experiments/src/experiments/q2d/validate_solver.py --radial-grid --lumen-points 3
 ```
 
 For a preprocessing diagnostic on configured reactor datasets, run
-`uv run python -m experiments.diagnostics.processing`. It takes no options,
-checks a processed batch and reconstruction round trip, and writes
+`uv run python experiments/src/experiments/diagnostics/processing.py`. It takes
+no options, checks a processed batch and reconstruction round trip, and writes
 `experiments/src/experiments/diagnostics/processing.png`.
+
+## Run provenance
+
+Every canonical run writes a validated `manifest.json` recording the Git commit,
+worktree state, dependency lock hash, and hardware. Hardware includes the CPU
+model (`cpu_model`), logical CPU count, total system RAM (`total_ram_bytes`),
+and GPU details when CUDA is active.
+
+`training_metadata.executed_epochs` records the number of epochs actually run,
+including early stopping; `training_metadata.best_epoch` identifies the selected
+checkpoint. For multi-seed runs, read these fields from each `seeds/<seed>/manifest.json`.
+The existing `random_seed`, `tuning_seed`, and `seeds` fields identify the runs;
+`provenance.data_loading` and `provenance.tuning_resources` describe their resources.

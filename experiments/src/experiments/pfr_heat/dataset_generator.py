@@ -40,15 +40,13 @@ class ModelConstants:
 
 
 class PlugFlowReactor(PDE):
-    """PhysicsNeMo molar-flow and gas-energy equations along ``z``."""
+    """PhysicsNeMo molar-flow and gas-energy equations along ``z``.
 
-    def __init__(
-        self,
-        constants: ModelConstants,
-        inlet_concentration_a: float,
-        inlet_temperature: float,
-        volumetric_heat_transfer: float,
-    ) -> None:
+    The case inputs are symbols named as in ``PHYSICS_CONSTANTS``, so one
+    instance serves every case; pass them to ``PhysicsInformer.forward``.
+    """
+
+    def __init__(self, constants: ModelConstants = ModelConstants()) -> None:
         self.dim = 1
         z = Symbol("x")
         f_a = Function("f_a")(z)  # pylint: disable=not-callable
@@ -56,13 +54,16 @@ class PlugFlowReactor(PDE):
         f_c = Function("f_c")(z)  # pylint: disable=not-callable
         t_gas = Function("t_gas")(z)  # pylint: disable=not-callable
         t_wall = Function("t_wall")(z)  # pylint: disable=not-callable
+        inlet_concentration_a = Symbol("inlet_concentration_a")
+        inlet_temperature = Symbol("inlet_temperature")
+        volumetric_heat_transfer = Symbol("volumetric_heat_transfer")
 
         total_flow = f_a + f_b + f_c
         c_a = (
-            Number(inlet_concentration_a / constants.concentration_scale)
+            inlet_concentration_a / Number(constants.concentration_scale)
             * f_a
             / total_flow
-            * Number(inlet_temperature / constants.temperature_scale)
+            * inlet_temperature / Number(constants.temperature_scale)
             / t_gas
         )
         inverse_temperature = (
@@ -99,9 +100,8 @@ class PlugFlowReactor(PDE):
                 (f_a, f_b, f_c), constants.heat_capacities, strict=True
             )
         )
-        wall_heat = Number(
-            volumetric_heat_transfer
-            * constants.volume_scale
+        wall_heat = volumetric_heat_transfer * Number(
+            constants.volume_scale
             / (constants.flow_scale * constants.heat_capacity_scale)
         ) * (t_wall - t_gas)
         reaction_heat = sum(
@@ -132,22 +132,33 @@ class PlugFlowReactor(PDE):
 
 
 class CylindricalWall(PDE):
-    """PhysicsNeMo solid conduction and gas/solid interface equations."""
+    """PhysicsNeMo solid conduction and gas/solid interface equations.
 
-    def __init__(self, wall_aspect_ratio_sq: float, interface_biot: float) -> None:
+    ``wall_aspect_ratio_sq`` and ``interface_biot`` are symbols supplied per
+    case, like the reactor's case inputs.
+    """
+
+    def __init__(self) -> None:
         self.dim = 2
         z, r = Symbol("x"), Symbol("y")
         t_solid = Function("t_solid")(z, r)  # pylint: disable=not-callable
         t_gas = Function("t_gas")(z, r)  # pylint: disable=not-callable
+        wall_aspect_ratio_sq = Symbol("wall_aspect_ratio_sq")
+        interface_biot = Symbol("interface_biot")
         self.equations = {
             "solid_heat": (
-                Number(wall_aspect_ratio_sq) * t_solid.diff(z, 2)
+                wall_aspect_ratio_sq * t_solid.diff(z, 2)
                 + t_solid.diff(r, 2)
                 + t_solid.diff(r) / r
             ),
+            # The two boundary equations below document the BCs but are not
+            # evaluated in training: the meshless finite-difference informer
+            # uses central stencils, which need a point outside the grid at
+            # r = R_i and z = 0, 1. pfr_heat/fno.py writes them out with
+            # one-sided stencils instead (physics_losses, "boundary" term).
             "interface": (
                 t_solid.diff(r)
-                - Number(interface_biot) * (t_solid - t_gas)
+                - interface_biot * (t_solid - t_gas)
             ),
             "axial_flux": t_solid.diff(z),
         }
@@ -322,6 +333,7 @@ class PFRHeatSim(CaseSimulator):
         return rhs
 
     def run_case(self, case: CaseParameters) -> SimulationRecord:
+        case_tic = time.perf_counter()
         initial = case.initial_conditions
         boundary = case.boundary_conditions
         geometry = case.geometry
@@ -370,7 +382,7 @@ class PFRHeatSim(CaseSimulator):
                 )
             )
 
-        tic = time.perf_counter()
+        solver_tic = time.perf_counter()
         solution = solve_bvp(
             self._rhs(case, n_wall, dr),
             boundary_residual,
@@ -382,7 +394,7 @@ class PFRHeatSim(CaseSimulator):
         if not solution.success:
             raise RuntimeError(f"Coupled PFR solve failed: {solution.message}")
         state = solution.sol(z)
-        toc = time.perf_counter()
+        solver_toc = time.perf_counter()
 
         flows = state[:3].T
         gas_t = state[3]
@@ -414,7 +426,9 @@ class PFRHeatSim(CaseSimulator):
                 | physical_parameters
             ),
             metadata={
-                "wall_time": toc - tic,
+                "wall_time": solver_toc - solver_tic,
+                "case_wall_time": time.perf_counter() - case_tic,
+                "solver_wall_time": solver_toc - solver_tic,
                 "equation": "three-species PFR with cylindrical wall conduction",
                 "solver": "scipy.solve_bvp with radial finite differences",
                 "species": self.species,

@@ -6,6 +6,7 @@ import csv
 import math
 from pathlib import Path
 
+import matplotlib.figure
 import numpy as np
 import pytest
 import torch
@@ -121,7 +122,7 @@ def write_run(directory: Path, model: str, *, reference_scale: float = 1.0) -> P
     store.write_history(
         (
             MetricEvent(1, "train", "objective", 1.0),
-            MetricEvent(1, "val", "relative_l2", 0.5),
+            MetricEvent(1, "val", "normalized_relative_l2", 0.5),
         )
     )
     store.write_metrics({"relative_l2": 0.4})
@@ -148,7 +149,15 @@ def write_run(directory: Path, model: str, *, reference_scale: float = 1.0) -> P
     return context.paths.run_dir
 
 
-def test_plot_deeponet_runs_round_trip(tmp_path: Path) -> None:
+def test_plot_deeponet_runs_round_trip(tmp_path: Path, monkeypatch) -> None:
+    labels = {}
+    savefig = matplotlib.figure.Figure.savefig
+
+    def capture(figure, path, *args, **kwargs):
+        labels[Path(path).name] = [axis.get_ylabel() for axis in figure.axes]
+        return savefig(figure, path, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", capture)
     direct = write_run(tmp_path / "runs", "deeponet")
     pod = write_run(tmp_path / "runs", "pod_deeponet")
 
@@ -165,6 +174,7 @@ def test_plot_deeponet_runs_round_trip(tmp_path: Path) -> None:
     assert reconstruction == tmp_path / "plots" / "test_reconstructions.png"
     assert history.stat().st_size > 0
     assert reconstruction.stat().st_size > 0
+    assert labels[reconstruction.name] == ["T [K]", "X[0]"]
 
 
 def test_plot_deeponet_run_set_accepts_one_run_and_reversed_pair(tmp_path: Path) -> None:
@@ -231,10 +241,11 @@ def test_cstr_comparison_uses_mean_per_case_errors(tmp_path, monkeypatch):
 
     runs = [write_run(tmp_path, model) for model in ("deeponet", "pod_deeponet", "fno")]
     for run in runs:
-        history = [MetricEvent(1, "val", "relative_l2", 0.55)]
+        history = [MetricEvent(1, "val", "normalized_relative_l2", 0.55)]
         if run.parent.name == "fno":
+            # The FNO's pooled physical relative_l2 must not be plotted with the per-case errors.
             history = [MetricEvent(1, "val", "relative_l2", math.sqrt(2 / 101)),
-                       MetricEvent(1, "val", "data_loss", 0.55)]
+                       MetricEvent(1, "val", "normalized_relative_l2", 0.55)]
         ArtifactStore(run).write_history(history)
     curves = []
     original_save = Figure.savefig

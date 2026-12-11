@@ -418,6 +418,7 @@ class CMRSim(CaseSimulator):
         try:
             self._prepare_case_directory(case, case_dir)
             command = self._solver_command_for_case(command_template, case_dir)
+            solver_tic = time.perf_counter()
             completed = subprocess.run(
                 command,
                 cwd=case_dir,
@@ -426,12 +427,15 @@ class CMRSim(CaseSimulator):
                 check=True,
                 timeout=self.solver_timeout_s,
             )
+            solver_toc = time.perf_counter()
 
             record = parse_solver_output(case_dir, input_path=case_dir / "input.dat")
             toc = time.perf_counter()
             record.metadata.update(
                 {
                     "wall_time": toc - tic,
+                    "case_wall_time": toc - tic,
+                    "solver_wall_time": solver_toc - solver_tic,
                     "solver_command": command,
                     "solver_stdout": completed.stdout[-4000:],
                     "solver_stderr": completed.stderr[-4000:],
@@ -630,11 +634,75 @@ def parse_q2d_grid_csv(
                 group: [species for _, species in items]
                 for group, items in groups.items()
             },
+            "units": _q2d_units(fields, manifest=manifest),
             "mechanism_files": _mechanism_file_values(input_values),
             "manifest": manifest,
             "input_values": input_values,
         },
     )
+
+
+# The Q2D solver's grid manifest spells compound units as slash chains; store them in
+# the spelling the other generators use.
+_SOLVER_UNIT_SPELLINGS = {
+    "Pa*s": "Pa s",
+    "J/kg/K": "J/(kg K)",
+    "W/m/K": "W/(m K)",
+    "kmol/m^3/s": "kmol/(m^3 s)",
+    "kmol/m^2/s": "kmol/(m^2 s)",
+    "kg/m^2/s": "kg/(m^2 s)",
+}
+
+
+def _q2d_units(
+    fields: Mapping[str, Any],
+    *,
+    manifest: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
+    unit_defaults = {
+        "z": "m",
+        "r": "m",
+        "z_left": "m",
+        "z_right": "m",
+        "r_inner": "m",
+        "r_outer": "m",
+        "particle_diameter": "m",
+        "pore_radius": "m",
+        "pressure": "Pa",
+        "density": "kg/m^3",
+        "mean_molecular_weight": "kg/kmol",
+        "cp_mass": "J/(kg K)",
+        "velocity_axial": "m/s",
+        "velocity_radial": "m/s",
+        "gas_temperature": "K",
+        "solid_temperature": "K",
+        "viscosity": "Pa s",
+        "thermal_conductivity": "W/(m K)",
+        "specific_surface_area": "1/m",
+        "porosity": "-",
+        "tortuosity": "-",
+        "region_id": "-",
+        "X": "-",
+        "Y": "-",
+        "theta": "-",
+        "theta_support": "-",
+        "wdot": "kmol/(m^3 s)",
+        "sdot": "kmol/(m^2 s)",
+        "sdot_gas": "kmol/(m^2 s)",
+        "sdot_support": "kmol/(m^2 s)",
+        "axial_flux": "kg/(m^2 s)",
+        "radial_flux": "kg/(m^2 s)",
+    }
+    manifest_units: dict[str, str] = {}
+    if isinstance(manifest, Mapping) and isinstance(manifest.get("units"), Mapping):
+        manifest_units = {
+            str(k): _SOLVER_UNIT_SPELLINGS.get(str(v), str(v))
+            for k, v in manifest["units"].items()
+        }
+    return {
+        key: manifest_units.get(key, unit_defaults.get(key, "unknown"))
+        for key in ("z", "r", *fields.keys())
+    }
 
 
 def _read_legacy_csv(path: str | Path) -> tuple[list[str], np.ndarray]:
@@ -742,6 +810,7 @@ def parse_legacy_solution(
             fraction_group: gas_species,
             "theta": surface_species,
         },
+        "units": _q2d_units(fields),
         "mechanism_files": _mechanism_file_values(values),
         "input_values": values,
     }

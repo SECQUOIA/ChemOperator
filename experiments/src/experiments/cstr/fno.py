@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Mapping
 
 import numpy as np
@@ -12,13 +11,18 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
+    DEFAULT_EVALUATION_BATCH_SIZE,
     EvaluationOutcome,
+    ForwardTimer,
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
-    StreamingRegressionMetrics,
+    StreamingMultiFieldMetrics,
+    TimingRecorder,
+    parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
 from chem_operator.models import relative_l2_loss
 from chem_operator.normalization import ZScoreNormalizer
@@ -27,7 +31,6 @@ from experiments.cstr.common import (
     LOG_TIME_POINTS,
     PIN_MEMORY,
     PROBLEM,
-    parse_args,
     prepare_normalizer,
     raw_dataset,
 )
@@ -142,8 +145,11 @@ def make_trainer(
     return OperatorTrainer(
         lambda values: model_from_config(values, context.device, n_species),
         config,
-        loss_terms=(LossTerm("data_loss", relative_l2),),
-        checkpoint_metric="data_loss",
+        loss_terms=(
+            LossTerm("normalized_relative_l2_loss", relative_l2),
+            LossTerm("normalized_relative_l2", relative_l2, weight=0.0),
+        ),
+        checkpoint_metric="normalized_relative_l2",
         pin_memory=PIN_MEMORY,
         checkpoint_metadata={
             "normalizer": normalizer.state_dict(),
@@ -166,23 +172,30 @@ def evaluate(
         raise ValueError("reconstruction_cases must be positive.")
     if trainer.model is None:
         raise RuntimeError("Train or load an FNO before evaluation.")
-    metrics = StreamingRegressionMetrics()
+    metrics = StreamingMultiFieldMetrics(data.labels, channel_axis=-1)
     arrays: dict[str, list[Any]] = {
         "case_ids": [],
         "coordinates": [],
         "reference": [],
         "prediction": [],
     }
-    started = time.perf_counter()
-    predicted = trainer.predict(data, context)
-    inference_seconds = time.perf_counter() - started
-    loader = DataLoader(data, batch_size=int(trainer.config["batch_size"]))
+    timer = ForwardTimer(context.device)
+    predicted = trainer.predict(data, context, batch_size=DEFAULT_EVALUATION_BATCH_SIZE, timer=timer)
+    loader = DataLoader(data, batch_size=DEFAULT_EVALUATION_BATCH_SIZE)
     offset = 0
     for batch in loader:
         count = len(batch["y"])
-        prediction = data.denormalize_output(predicted[offset : offset + count])
-        reference = data.denormalize_output(batch["y"])
-        metrics.update(prediction, reference)
+        pred_norm = predicted[offset : offset + count]
+        ref_norm = batch["y"]
+        prediction = data.denormalize_output(pred_norm)
+        reference = data.denormalize_output(ref_norm)
+        metrics.update(
+            prediction,
+            reference,
+            normalized_prediction=pred_norm,
+            normalized_target=ref_norm,
+            normalized_channel_axis=1,
+        )
         take = min(reconstruction_cases - len(arrays["case_ids"]), count)
         for index in range(max(0, take)):
             arrays["case_ids"].append(offset + index)
@@ -196,17 +209,19 @@ def evaluate(
             **{name: np.asarray(values) for name, values in arrays.items()},
             "labels": np.asarray(data.labels),
         },
-        inference_seconds=inference_seconds,
+        inference_seconds=timer.seconds,
     )
 
 
 def main() -> None:
-    args = parse_args(description=__doc__)
-    normalizer = prepare_normalizer(args)
+    args = parse_operator_args(PROBLEM, description=__doc__)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer = prepare_normalizer(args)
 
     def open_split(split, cache):
         return reader_split(
-            lambda: raw_dataset(args.data_dir, split, max_cases=args.max_cases),
+            lambda: raw_dataset(args.data_dir, split, max_cases=split_max_cases(args, split)),
             lambda raw: CSTRFNOAdapter(raw, normalizer),
             cache=cache,
         )
@@ -220,8 +235,8 @@ def main() -> None:
         make_trainer=lambda config, context: make_trainer(config, context, normalizer),
         search_space=search_space(),
         evaluate=evaluate_run,
-        tune_metric="best_valid_data_loss",
-    ))
+        tune_metric="best_valid_normalized_relative_l2",
+    ), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

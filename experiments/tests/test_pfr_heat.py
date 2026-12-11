@@ -13,14 +13,9 @@ os.environ.setdefault("WARP_CACHE_PATH", "/tmp/warp")
 
 import torch
 import pytest
-from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 
 from chem_operator.datasets import SimulationDatasetGenerator
-from experiments.pfr_heat.dataset_generator import (
-    CylindricalWall,
-    PFRHeatSim,
-    PlugFlowReactor,
-)
+from experiments.pfr_heat.dataset_generator import PFRHeatSim
 from experiments.pfr_heat import deeponet_fno as HYBRID_SCRIPT
 from experiments.pfr_heat import fno as FNO_SCRIPT
 from experiments.pfr_heat import pod_deeponet_fno as POD_SCRIPT
@@ -70,10 +65,10 @@ def _small_config() -> dict[str, float | int]:
         "learning_rate": 1.0e-3,
         "weight_decay": 0.0,
         "batch_size": 1,
-        "lambda_f": 0.0,
-        "lambda_g": 0.0,
-        "lambda_s": 0.0,
-        "lambda_bc": 0.0,
+        "species_pde_weight": 0.0,
+        "gas_energy_pde_weight": 0.0,
+        "wall_energy_pde_weight": 0.0,
+        "boundary_weight": 0.0,
     }
 
 
@@ -94,10 +89,10 @@ def _small_hybrid_config() -> dict[str, float | int | str]:
         "learning_rate": 1.0e-3,
         "weight_decay": 0.0,
         "batch_size": 1,
-        "lambda_f": 0.0,
-        "lambda_g": 0.0,
-        "lambda_s": 0.0,
-        "lambda_bc": 0.0,
+        "species_pde_weight": 0.0,
+        "gas_energy_pde_weight": 0.0,
+        "wall_energy_pde_weight": 0.0,
+        "boundary_weight": 0.0,
     }
 
 
@@ -127,27 +122,6 @@ def test_variant_search_spaces_zero_all_data_weights() -> None:
         assert all(
             physics_space[key] != 0.0 for key in FNO_SCRIPT.PHYSICS_WEIGHT_KEYS
         )
-
-
-def test_pfr_heat_variant_clis_default_to_both(monkeypatch) -> None:
-    """Both PFR-heat entry points expose the same validated variant CLI."""
-    for module in (FNO_SCRIPT, HYBRID_SCRIPT, POD_SCRIPT):
-        monkeypatch.setattr(sys, "argv", [module.__file__])
-        assert module.parse_cli_args().variant == "both"
-        for variant in ("both", "data", "physics"):
-            monkeypatch.setattr(
-                sys,
-                "argv",
-                [module.__file__, "--variant", variant],
-            )
-            assert module.parse_cli_args().variant == variant
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            [module.__file__, "--variant", "invalid"],
-        )
-        with pytest.raises(SystemExit):
-            module.parse_cli_args()
 
 
 def test_data_trainers_force_zero_weights_and_skip_residuals(monkeypatch) -> None:
@@ -226,60 +200,11 @@ def test_trainers_skip_validation_residuals_when_told(monkeypatch, variant) -> N
             config, context, Normalizer(), Normalizer(), (9, 7), variant=variant
         )
         assert [term.name for term in trainer.loss_terms if term.physics] == [
-            "species_loss", "gas_loss", "solid_loss", "bc_loss",
+            "species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss",
         ]
         batch = {}
         trainer.forward_adapter(EvalModel(), (), batch, compute_physics=False)
         assert all(value == 0.0 for value in batch["physics_losses"].values())
-
-
-def test_both_variant_uses_explicit_pfr_heat_model_ids(monkeypatch, tmp_path) -> None:
-    """Each PFR-heat runner launches independent, explicitly named variants."""
-
-    class Normalizer:
-        pass
-
-    expected = {
-        FNO_SCRIPT: ("fno_data", "fno_physics"),
-        HYBRID_SCRIPT: ("deeponet_fno_data", "deeponet_fno_physics"),
-        POD_SCRIPT: ("pod_deeponet_fno_data", "pod_deeponet_fno_physics"),
-    }
-    monkeypatch.setattr(
-        POD_SCRIPT,
-        "fit_reactor_pod",
-        lambda *args: SimpleNamespace(n_components=3),
-    )
-    for module, model_ids in expected.items():
-        args = SimpleNamespace(
-            variant="both", data_dir=tmp_path, plot_cases=2, max_cases=None
-        )
-        monkeypatch.setattr(module, "parse_cli_args", lambda: args)
-        fitted = []
-        monkeypatch.setattr(
-            module,
-            "fit_training_normalizers",
-            lambda data_dir, max_cases: fitted.append(max_cases) or (Normalizer(), Normalizer(), (9, 7)),
-        )
-        factories = []
-        monkeypatch.setattr(module, "split_factory",
-                            lambda *args: factories.append(args) or (lambda split, cache: None))
-        calls = []
-        monkeypatch.setattr(
-            module,
-            "run_operator",
-            lambda _args, _problem, experiment: calls.append(
-                (experiment.model_id, experiment.search_space)
-            ),
-        )
-
-        module.main()
-
-        assert tuple(model_id for model_id, _ in calls) == model_ids
-        # Normalizers fit on the selected cases; one split factory serves both variants.
-        assert fitted == [None] and len(factories) == 1
-        assert all(
-            calls[0][1][key] == 0.0 for key in FNO_SCRIPT.PHYSICS_WEIGHT_KEYS
-        )
 
 
 def test_simulated_solution_has_near_zero_physics_loss() -> None:
@@ -306,7 +231,10 @@ def test_simulated_solution_has_near_zero_physics_loss() -> None:
     dz, dr = float(z[1] - z[0]), float(r[1] - r[0])
 
     def field(values) -> torch.Tensor:
-        return torch.as_tensor(values, dtype=torch.float64)[None, None]
+        return torch.as_tensor(values, dtype=torch.float64)[None]
+
+    def case(name) -> torch.Tensor:
+        return torch.tensor([[params[name]]], dtype=torch.float64)
 
     flows = record.fields["F"] / constants.flow_scale
     gas_temperature = field(
@@ -315,50 +243,37 @@ def test_simulated_solution_has_near_zero_physics_loss() -> None:
     solid_temperature = field(
         record.fields["T_solid"] / constants.temperature_scale
     )
-    gas_residuals = PhysicsInformer(
-        ["flow_a", "flow_b", "flow_c", "gas_energy"],
-        PlugFlowReactor(
-            constants,
-            params["inlet_concentration_a"],
-            params["inlet_temperature"],
-            params["volumetric_heat_transfer"],
-        ),
-        "finite_difference",
-        fd_dx=dz,
-        device="cpu",
-    ).forward(
-        {
-            "f_a": field(flows[:, 0]),
-            "f_b": field(flows[:, 1]),
-            "f_c": field(flows[:, 2]),
-            "t_gas": gas_temperature,
-            "t_wall": solid_temperature[..., 0],
-        }
+    cache = InformerCache(torch.device("cpu"))
+    reactor_inputs = {"t_wall": solid_temperature[:, 1:-1, 0]}
+    for name, values in (
+        ("f_a", field(flows[:, 0])),
+        ("f_b", field(flows[:, 1])),
+        ("f_c", field(flows[:, 2])),
+        ("t_gas", gas_temperature),
+    ):
+        reactor_inputs.update(FNO_SCRIPT.stencil(name, values, {"x": 1}))
+    for name in (
+        "inlet_concentration_a", "inlet_temperature", "volumetric_heat_transfer",
+    ):
+        reactor_inputs[name] = case(name)
+    gas_residuals = cache.reactor(dz).forward(reactor_inputs)
+    wall_inputs = FNO_SCRIPT.stencil(
+        "t_solid", solid_temperature, {"x": 1, "y": 2}
     )
-    radial_coordinate = field(r)[..., None, :].expand_as(solid_temperature)
-    solid_residual = PhysicsInformer(
-        ["solid_heat"],
-        CylindricalWall(
-            params["wall_aspect_ratio_sq"], params["interface_biot"]
-        ),
-        "finite_difference",
-        fd_dx=[dz, dr],
-        device="cpu",
-    ).forward({"t_solid": solid_temperature, "y": radial_coordinate})[
-        "solid_heat"
-    ]
+    wall_inputs["y"] = field(r[1:-1]).expand_as(wall_inputs["t_solid"])
+    wall_inputs["wall_aspect_ratio_sq"] = case("wall_aspect_ratio_sq")[..., None]
+    solid_residual = cache.wall(dz, dr).forward(wall_inputs)["solid_heat"]
 
     interior_loss = sum(
-        residual[..., 2:-2].square().mean()
-        for residual in gas_residuals.values()
-    ) + solid_residual[..., 2:-2, 2:-2].square().mean()
+        residual.square().mean() for residual in gas_residuals.values()
+    ) + solid_residual.square().mean()
     interface_gradient = (
         -3.0 * solid_temperature[..., 0]
         + 4.0 * solid_temperature[..., 1]
         - solid_temperature[..., 2]
     ) / (2.0 * dr)
     axial_gradient = torch.gradient(
-        solid_temperature[0, 0], spacing=(dz, dr), edge_order=2
+        solid_temperature[0], spacing=(dz, dr), edge_order=2
     )[0]
     boundary_loss = (
         (
@@ -444,6 +359,46 @@ def test_coupled_fno_adapter_shapes_and_wall_gradient(tmp_path) -> None:
         raw.close()
 
 
+def test_physics_losses_use_every_case_in_a_batch(tmp_path) -> None:
+    """A batch's losses are the mean of its cases' losses, from one informer pair."""
+    simulator = PFRHeatSim()
+    generator = SimulationDatasetGenerator(simulator, tmp_path)
+    generator.save_split("train", _pod_cases(simulator))
+    raw = raw_dataset(tmp_path, "train")
+    try:
+        pfr_normalizer, wall_normalizer, shape = fit_normalizers(raw)
+        dataset = CoupledPFRHeatDataset(
+            raw, pfr_normalizer, wall_normalizer, shape
+        )
+        samples = [dataset[index] for index in range(len(dataset))]
+        torch.manual_seed(0)
+        predictions = [
+            {"pfr": torch.randn_like(sample["pfr_y"]),
+             "wall": torch.randn_like(sample["wall_y"])}
+            for sample in samples
+        ]
+        cache = InformerCache(torch.device("cpu"))
+        single = [
+            physics_losses(
+                {name: value[None] for name, value in prediction.items()},
+                {name: value[None] for name, value in sample.items()},
+                pfr_normalizer, wall_normalizer, cache,
+            )
+            for prediction, sample in zip(predictions, samples)
+        ]
+        batched = physics_losses(
+            {name: torch.stack([p[name] for p in predictions]) for name in ("pfr", "wall")},
+            {name: torch.stack([s[name] for s in samples]) for name in samples[0]},
+            pfr_normalizer, wall_normalizer, cache,
+        )
+        for name, value in batched.items():
+            expected = torch.stack([losses[name] for losses in single]).mean()
+            assert torch.allclose(value, expected, rtol=1.0e-5), name
+        assert len(cache.reactors) == len(cache.walls) == 1
+    finally:
+        raw.close()
+
+
 def test_coupled_deeponet_fno_shapes_physics_and_wall_gradient(tmp_path) -> None:
     """The wall FNO consumes reactor DeepONet predictions end to end."""
     simulator = PFRHeatSim()
@@ -479,7 +434,7 @@ def test_coupled_deeponet_fno_shapes_physics_and_wall_gradient(tmp_path) -> None
             wall_normalizer,
             InformerCache(torch.device("cpu")),
         )
-        assert set(losses) == {"species", "gas", "solid", "bc"}
+        assert set(losses) == {"species_pde", "gas_energy_pde", "wall_energy_pde", "boundary"}
         assert all(torch.isfinite(value) for value in losses.values())
 
         prediction["wall"].square().mean().backward()
@@ -513,7 +468,7 @@ def test_coupled_fno_checkpoint_round_trip(tmp_path) -> None:
         from chem_operator.experiments import RunContext
         context = RunContext.create(tmp_path,problem="pfr_heat",model="fno",run_id="test",seed=42)
         config.update(epochs=1,batch_size=1,learning_rate=1e-3,weight_decay=0,
-                      lambda_f=1e-4,lambda_g=1e-4,lambda_s=1e-4,lambda_bc=1e-4)
+                      species_pde_weight=1e-4,gas_energy_pde_weight=1e-4,wall_energy_pde_weight=1e-4,boundary_weight=1e-4)
         trainer = FNO_SCRIPT.make_trainer(config,context,pfr_normalizer,wall_normalizer,shape)
         training = trainer.fit(dataset,dataset,context)
         model = trainer.model
@@ -523,7 +478,7 @@ def test_coupled_fno_checkpoint_round_trip(tmp_path) -> None:
         restored_shape = tuple(restored_trainer.checkpoint_metadata["shape"])
         outcome = FNO_SCRIPT.evaluate_run(trainer,dataset,context,pfr_normalizer,wall_normalizer,cases=1)
         assert outcome.reconstructions["wall_prediction"].shape == (1,1,9,7)
-        assert "solid_loss" in outcome.metrics
+        assert "wall_energy_pde_loss" in outcome.metrics
         with torch.no_grad():
             expected = model(
                 sample["pfr_x"].unsqueeze(0),
@@ -587,11 +542,11 @@ def test_coupled_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         assert outcome.reconstructions["pfr_prediction"].shape == (1, 4, 9)
         assert outcome.reconstructions["wall_prediction"].shape == (1, 1, 9, 7)
         assert {
-            "data_loss",
-            "species_loss",
-            "gas_loss",
-            "solid_loss",
-            "bc_loss",
+            "domain_balanced_mse_loss",
+            "species_pde_loss",
+            "gas_energy_pde_loss",
+            "wall_energy_pde_loss",
+            "boundary_loss",
         }.issubset(outcome.metrics)
         with torch.no_grad():
             inputs = (
@@ -659,7 +614,7 @@ def test_coupled_pod_deeponet_fno_shapes_physics_and_wall_gradient(tmp_path) -> 
             wall_normalizer,
             InformerCache(torch.device("cpu")),
         )
-        assert set(losses) == {"species", "gas", "solid", "bc"}
+        assert set(losses) == {"species_pde", "gas_energy_pde", "wall_energy_pde", "boundary"}
         assert all(torch.isfinite(value) for value in losses.values())
 
         prediction["wall"].square().mean().backward()
@@ -700,8 +655,8 @@ def test_coupled_pod_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         )
         sample = dataset[0]
         config = _small_pod_hybrid_config()
-        config.update(epochs=1, lambda_f=1e-4, lambda_g=1e-4,
-                      lambda_s=1e-4, lambda_bc=1e-4)
+        config.update(epochs=1, species_pde_weight=1e-4, gas_energy_pde_weight=1e-4,
+                      wall_energy_pde_weight=1e-4, boundary_weight=1e-4)
         from chem_operator.experiments import RunContext
 
         context = RunContext.create(
@@ -738,7 +693,7 @@ def test_coupled_pod_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         assert outcome.reconstructions["pfr_prediction"].shape == (1, 4, 9)
         assert outcome.reconstructions["wall_prediction"].shape == (1, 1, 9, 7)
         assert {
-            "data_loss", "species_loss", "gas_loss", "solid_loss", "bc_loss",
+            "domain_balanced_mse_loss", "species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss",
         }.issubset(outcome.metrics)
         with torch.no_grad():
             inputs = (

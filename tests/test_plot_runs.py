@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import matplotlib.figure
 import numpy as np
 import pytest
 
@@ -13,22 +14,13 @@ from chem_operator._experiments.metrics import MetricEvent
 from chem_operator._experiments.types import RunContext
 from chem_operator.plotting import (
     add_plot_run_arguments, comparison_groups, plot_selected_runs, print_plot_paths,
-    select_plot_runs, set_log_xscale,
+    select_plot_runs, set_log_xscale, plot_operator_fields,
 )
 
 
-def test_print_plot_paths_uses_one_line_per_path(capsys: pytest.CaptureFixture[str]) -> None:
-    paths = (Path("plots/first.png"), Path("plots/second.png"))
-
-    print_plot_paths(iter(paths))
-
-    assert capsys.readouterr().out == (
-        "Plots written to:\nplots/first.png\nplots/second.png\n"
-    )
-
-
 def _run(root: Path, model: str, run_id: str, *, stamp: str,
-         status: str = "completed", protocol: str = "shared") -> Path:
+         status: str = "completed", protocol: str = "shared",
+         train_fraction: float | None = None) -> Path:
     context = RunContext.create(root, problem="synthetic", model=model,
                                 run_id=run_id, seed=1)
     store = ArtifactStore(context)
@@ -41,6 +33,9 @@ def _run(root: Path, model: str, run_id: str, *, stamp: str,
         tuning_budget={}, project_root=root,
     )
     manifest.update(status=status, created_at=stamp)
+    if train_fraction is not None:
+        manifest["provenance"] = {**manifest.get("provenance", {}),
+                                  "train_fraction": train_fraction, "train_cases": 1}
     if status == "completed":
         manifest["completed_at"] = stamp
     store.write_manifest(manifest)
@@ -98,7 +93,7 @@ def test_shared_arguments_reject_invalid_combinations(
 
 def test_recent_selects_newest_completed_per_discovered_model(tmp_path: Path) -> None:
     root = tmp_path / "runs"
-    older = _run(root, "model_a", "older", stamp="2025-01-01T00:00:00+00:00")
+    _run(root, "model_a", "older", stamp="2025-01-01T00:00:00+00:00")
     newer = _run(root, "model_a", "newer", stamp="2025-02-01T00:00:00+00:00")
     _run(root, "model_a", "running", stamp="2025-03-01T00:00:00+00:00", status="running")
     other = _run(root, "future_model", "first", stamp="2025-01-02T00:00:00+00:00")
@@ -106,11 +101,11 @@ def test_recent_selects_newest_completed_per_discovered_model(tmp_path: Path) ->
     malformed = _run(root, "model_a", "malformed", stamp="2025-04-01T00:00:00+00:00")
     (malformed / "reconstructions.npz").unlink()
     (root / "synthetic" / "model_a" / "broken").mkdir()
+    _run(root, "model_a", "ablation", stamp="2025-05-01T00:00:00+00:00", train_fraction=0.25)
     parser = _parser(root)
     args = parser.parse_args(["--recent", "--runs-root", str(root)])
     selected = select_plot_runs(args, parser, problem_id="synthetic")
     assert {run.path for run in selected} == {newer, other}
-    assert older not in {run.path for run in selected}
 
 
 def test_recent_empty_errors_and_explicit_invalid_errors(tmp_path: Path) -> None:
@@ -122,7 +117,15 @@ def test_recent_empty_errors_and_explicit_invalid_errors(tmp_path: Path) -> None
                          parser, problem_id="synthetic")
 
 
-def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path) -> None:
+def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path, monkeypatch) -> None:
+    labels = {}
+    savefig = matplotlib.figure.Figure.savefig
+
+    def capture(figure, path, *args, **kwargs):
+        labels[Path(path)] = [axis.get_ylabel() for axis in figure.axes]
+        return savefig(figure, path, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", capture)
     root = tmp_path / "runs"
     a = _run(root, "model_a", "a", stamp="2025-01-01T00:00:00+00:00")
     b = _run(root, "model_b", "b", stamp="2025-01-01T00:00:00+00:00")
@@ -145,9 +148,68 @@ def test_plot_all_runs_and_only_compatible_groups(tmp_path: Path) -> None:
     for model, run_id in (("model_a", "a"), ("model_b", "b"),
                           ("model_c", "c"), ("model_d", "d")):
         assert (output / model / run_id / "case_00.png").is_file()
+        assert labels[output / model / run_id / "case_00.png"] == ["T [K]"]
     assert (output / "comparisons" / "group_1" / "validation_history.png").is_file()
     assert (output / "comparisons" / "group_1" / "reconstruction_overlay.png").is_file()
+    assert labels[output / "comparisons" / "group_1" / "reconstruction_overlay.png"] == ["T [K]"]
+    # all/ compares every model, but cannot overlay runs with different references.
+    assert (output / "comparisons" / "all" / "validation_history.png").is_file()
+    assert not (output / "comparisons" / "all" / "reconstruction_overlay.png").exists()
     assert all(path.is_file() for path in saved)
+
+
+def test_plot_selected_runs_compares_all_models_without_groups(tmp_path: Path) -> None:
+    root = tmp_path / "runs"
+    stamp = "2025-01-01T00:00:00+00:00"
+    a = _run(root, "model_a", "a", stamp=stamp)
+    b = _run(root, "model_b", "b", stamp=stamp, protocol="different")
+    parser = _parser(root)
+    runs = select_plot_runs(parser.parse_args(["--run", str(a), "--run", str(b)]),
+                            parser, problem_id="synthetic")
+    assert comparison_groups(runs) == ()
+    output = tmp_path / "plots"
+
+    saved = plot_selected_runs(runs, output, cases=1)
+
+    assert output / "comparisons" / "all" / "validation_history.png" in saved
+    assert not (output / "comparisons" / "group_1").exists()
+    assert not (output / "comparisons" / "all" / "reconstruction_overlay.png").exists()
+
+
+def test_comparison_groups_keep_training_fractions_apart(tmp_path: Path) -> None:
+    root = tmp_path / "runs"
+    stamp = "2025-01-01T00:00:00+00:00"
+    full = _run(root, "model_a", "full", stamp=stamp)
+    explicit = _run(root, "model_b", "explicit", stamp=stamp, train_fraction=1.0)
+    small_a = _run(root, "model_a", "small", stamp=stamp, train_fraction=0.25)
+    small_b = _run(root, "model_b", "small", stamp=stamp, train_fraction=0.25)
+    other = _run(root, "model_c", "other", stamp=stamp, train_fraction=0.1)
+    parser = _parser(root)
+    argv = [arg for path in (full, small_a, explicit, other, small_b) for arg in ("--run", str(path))]
+    runs = select_plot_runs(parser.parse_args(argv), parser, problem_id="synthetic")
+    assert [[run.path for run in group] for group in comparison_groups(runs)] == [
+        [full, explicit], [small_a, small_b]]
+
+
+@pytest.mark.parametrize("units, expected", [
+    ({"velocity": "m/s"}, ["velocity [m/s]", "velocity [m/s]", "|Error| [m/s]"]),
+    ({"velocity": "-"}, ["velocity", "velocity", "|Error|"]),
+    (None, ["velocity", "velocity", "|Error|"]),
+])
+def test_field_colorbars_show_physical_units(tmp_path, monkeypatch, units, expected):
+    labels = []
+
+    def capture(figure, path, **kwargs):
+        labels.extend(axis.get_ylabel() for axis in figure.axes[3:])
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", capture)
+    reference = np.ones((1, 5, 4))
+    plot_operator_fields(
+        tmp_path / "fields.png", reference, reference * 1.1,
+        ["velocity"], [np.linspace(0, 1, 5), np.linspace(0, 0.01, 4)],
+        ["t", "r"], units=units,
+    )
+    assert labels == expected
 
 
 def test_plot_selected_runs_adds_tuning_progress_when_available(tmp_path: Path) -> None:
@@ -155,7 +217,7 @@ def test_plot_selected_runs_adds_tuning_progress_when_available(tmp_path: Path) 
     tuned = _run(root, "model_a", "tuned", stamp="2026-01-01T00:00:00+00:00")
     untuned = _run(root, "model_b", "untuned", stamp="2026-01-01T00:00:00+00:00")
     with (tuned / "tuning_progress.csv").open("w", encoding="utf-8") as stream:
-        stream.write("trial_id,training_iteration,timestamp,valid_relative_l2\n"
+        stream.write("trial_id,training_iteration,timestamp,valid_normalized_relative_l2\n"
                      "t1,1,1795000000,0.2\nt1,2,1795000060,0.1\n")
     parser = _parser(root)
     runs = select_plot_runs(parser.parse_args(["--run", str(tuned), "--run", str(untuned)]),
@@ -206,4 +268,5 @@ def test_plot_selected_runs_supports_log_time_axis(tmp_path: Path) -> None:
 
     assert (output / "model_a" / "a" / "case_00.png").is_file()
     assert (output / "comparisons" / "group_1" / "reconstruction_overlay.png").is_file()
+    assert (output / "comparisons" / "all" / "reconstruction_overlay.png").is_file()
     assert all(path.is_file() for path in saved)

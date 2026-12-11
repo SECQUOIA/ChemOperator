@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import time
 from typing import Any
 
 from .artifacts import ArtifactStore, build_manifest
@@ -185,9 +186,15 @@ class ExperimentRunner:
         evaluator: Evaluator,
         tuning: TuningOutcome | None = None,
         data_generation_seconds: float = 0.0,
+        preprocessing_seconds: float | None = None,
         complete: bool = True,
     ) -> ExperimentResult:
         """Train, evaluate and write the run's artifacts, then mark it completed.
+
+        ``preprocessing_seconds``, when given, is recorded as the run's one-time
+        preprocessing cost. ``evaluation_seconds`` is the wall time of the whole
+        ``evaluator`` call, while the evaluator's ``inference_seconds`` covers
+        model calls only.
 
         With ``complete=False`` the run stays ``running``: the caller does any
         follow-up work and then calls :meth:`complete` with the returned result.
@@ -210,12 +217,25 @@ class ExperimentRunner:
             parameter_count = int(
                 training.metadata.get("n_params", training.metadata.get("parameter_count", 0))
             )
+            offline_timings = {"tuning_seconds": tuning_seconds, **training.timings}
+            if preprocessing_seconds is not None:
+                offline_timings["preprocessing_seconds"] = preprocessing_seconds
             self.artifacts.update_manifest(
                 parameter_count=parameter_count,
-                timings={"tuning_seconds": tuning_seconds, **training.timings},
-                training_metadata=dict(training.metadata),
+                timings=offline_timings,
+                training_metadata={
+                    **dict(training.metadata),
+                    "executed_epochs": (
+                        int(training.metadata["executed_epochs"])
+                        if training.metadata.get("executed_epochs") is not None
+                        else max((event.epoch for event in training.history), default=0)
+                    ),
+                    "best_epoch": int(training.best_epoch),
+                },
             )
+            started = time.perf_counter()
             evaluation = evaluator(trainer, test, self.context)
+            evaluation_seconds = time.perf_counter() - started
             self.artifacts.write_metrics(evaluation.metrics)
             self.artifacts.write_reconstructions(**evaluation.reconstructions)
             self.artifacts.update_manifest(evaluation_metadata=dict(evaluation.metadata))
@@ -228,6 +248,7 @@ class ExperimentRunner:
                     "tuning_seconds": tuning_seconds,
                     "final_training_seconds": float(training.timings.get("final_training_seconds", 0.0)),
                     "inference_seconds": evaluation.inference_seconds,
+                    "evaluation_seconds": evaluation_seconds,
                 },
             )
             if complete:
@@ -253,6 +274,7 @@ class ExperimentRunner:
         config: Mapping[str, Any],
         tuning: TuningOutcome | None = None,
         train_config_source: str = "best",
+        preprocessing_seconds: float | None = None,
     ) -> tuple[ExperimentResult, ...]:
         """Train ``config`` once per seed into ``<run>/seeds/<seed>/``.
 
@@ -273,7 +295,11 @@ class ExperimentRunner:
         try:
             manifest = self.artifacts.read_manifest()
             self.artifacts.update_manifest(
-                tuning_seed=self.context.seed,
+                tuning_seed=(
+                    self.context.seed
+                    if tuning is not None
+                    else manifest.get("tuning_seed", manifest["random_seed"])
+                ),
                 provenance={
                     **manifest.get("provenance", {}),
                     "train_config_source": train_config_source,
@@ -289,6 +315,11 @@ class ExperimentRunner:
             else:
                 self.artifacts.write_tuning_trials(tuning.trials)
                 tuning_seconds = tuning.tuning_seconds
+            # Recorded before the seeds train, so a member can read the shared costs.
+            shared_timings = {"tuning_seconds": tuning_seconds}
+            if preprocessing_seconds is not None:
+                shared_timings["preprocessing_seconds"] = preprocessing_seconds
+            self.artifacts.update_manifest(timings=shared_timings)
             results: list[ExperimentResult] = []
             for seed in requested:
                 child = self.context.seed_child(seed)
@@ -304,10 +335,12 @@ class ExperimentRunner:
                 raise RuntimeError(f"Seeds {missing} did not produce completed runs.")
             training_seconds = 0.0
             inference_seconds = 0.0
+            evaluation_seconds = 0.0
             for seed in completed:
                 timings = ArtifactStore(self.context.seed_child(seed)).read_manifest()["timings"]
                 training_seconds += float(timings.get("final_training_seconds") or 0.0)
                 inference_seconds += float(timings.get("inference_seconds") or 0.0)
+                evaluation_seconds += float(timings.get("evaluation_seconds") or 0.0)
             self.artifacts.update_manifest(seeds=list(completed))
             self.artifacts.mark_completed(
                 timings={
@@ -315,6 +348,7 @@ class ExperimentRunner:
                     "tuning_seconds": tuning_seconds,
                     "final_training_seconds": training_seconds,
                     "inference_seconds": inference_seconds,
+                    "evaluation_seconds": evaluation_seconds,
                 }
             )
             return tuple(results)

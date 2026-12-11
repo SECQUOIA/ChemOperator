@@ -54,6 +54,8 @@ class HistoryPanel:
     loss terms. Set ``splits`` to ``None`` to include every recorded split.
     ``metrics_by_model`` selects equivalent quantities stored under different
     metric names; it overrides ``metrics`` for the specified model IDs.
+    ``symlog_fallback`` lets ``auto`` use a symmetric log scale when the panel
+    contains a nonpositive value and at least one nonzero value.
     """
 
     metrics: tuple[str, ...]
@@ -61,6 +63,7 @@ class HistoryPanel:
     splits: tuple[str, ...] | None = None
     yscale: str | None = None
     metrics_by_model: Mapping[str, tuple[str, ...]] | None = None
+    symlog_fallback: bool = False
 
     def __post_init__(self) -> None:
         patterns = (self.metrics, *(self.metrics_by_model or {}).values())
@@ -356,7 +359,7 @@ def _plot_deeponet_run_reconstructions(
                     linewidth=1.3,
                     label=MODEL_LABELS[model_id],
                 )
-            axis.set_ylabel(label)
+            axis.set_ylabel(_format_unit_label(str(label), runs[0].manifest.get("units")))
             axis.grid(alpha=0.2)
             if row == 0:
                 case_id = np.asarray(baseline["case_ids"])[column]
@@ -428,8 +431,7 @@ def plot_deeponet_run_set(
         runs,
         output=output / "training_validation_loss.png",
         panels=(HistoryPanel(
-            ("relative_l2",), "Validation mean per-case relative L2", ("val",),
-            metrics_by_model={"fno": ("data_loss",)},
+            ("normalized_relative_l2",), "Validation mean per-case relative L2", ("val",),
         ),),
     )
     reconstruction = _plot_deeponet_run_reconstructions(
@@ -457,8 +459,8 @@ def plot_experiment_histories(
     By default, overlay the selected ``metric`` and ``split`` across runs.
     Provide ``panels`` to select several metrics/splits and show them in
     separate panels. A panel's ``yscale`` overrides the function-level scale.
-    ``auto`` uses a log scale only when every plotted value in that panel is
-    positive. A multi-seed run draws the mean across its members with a
+    ``auto`` uses a log scale for all-positive panels and falls back to linear
+    by default. A multi-seed run draws the mean across its members with a
     shaded ±1 standard-deviation band (clipped to the members' range).
     """
     if yscale not in {"auto", "linear", "log"}:
@@ -562,15 +564,21 @@ def plot_experiment_histories(
             continue
         any_values = True
         effective_yscale = panel.yscale or yscale
+        scale_options = {}
         if effective_yscale == "auto":
-            effective_yscale = (
-                "log" if all(value > 0 for value in panel_values) else "linear"
-            )
-        if effective_yscale == "log" and any(value <= 0 for value in panel_values):
+            if all(value > 0 for value in panel_values):
+                effective_yscale = "log"
+            elif panel.symlog_fallback and any(panel_values):
+                effective_yscale = "symlog"
+                smallest = min(abs(value) for value in panel_values if value != 0)
+                scale_options["linthresh"] = smallest / 2.0 or smallest
+            else:
+                effective_yscale = "linear"
+        elif effective_yscale == "log" and any(value <= 0 for value in panel_values):
             raise ValueError(
                 f"Cannot use a log y-scale for {panel.title}: values must be positive."
             )
-        axis.set_yscale(effective_yscale)
+        axis.set_yscale(effective_yscale, **scale_options)
         axis.set(xlabel="Epoch", ylabel=panel.title, title=panel.title)
         axis.grid(alpha=0.25)
         axis.legend(fontsize=8)
@@ -684,12 +692,21 @@ def set_log_xscale(axis, values) -> None:
     axis.set_xscale("symlog", linthresh=linthresh)
 
 
+def _format_unit_label(label: str, units: Mapping[str, str] | None, *, prefix: str | None = None) -> str:
+    unit = str((units or {}).get(label) or "").strip()
+    text = label if prefix is None else prefix
+    if unit.lower() in {"", "-", "1", "unknown", "none", "dimensionless"}:
+        return text
+    return f"{text} [{unit}]"
+
+
 def plot_operator_fields(path, reference, prediction, labels, coordinates, coordinate_names,
-                         *, xlog=False):
+                         *, xlog=False, units: Mapping[str, str] | None = None):
     """Draw channel-first one- or two-dimensional physical fields.
 
     ``xlog`` puts the first coordinate on a log (or symlog, when it includes
     zero) axis, which spreads out early transients in time-series fields.
+    ``units`` maps field labels to physical units for y-axes and colorbars.
     """
     reference, prediction = np.asarray(reference), np.asarray(prediction)
     if reference.shape != prediction.shape or reference.shape[0] != len(labels):
@@ -708,7 +725,7 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
         for i, label in enumerate(labels):
             axes[i, 0].plot(coordinates[0], reference[i], label="Reference")
             axes[i, 0].plot(coordinates[0], prediction[i], "--", label="Prediction")
-            axes[i, 0].set(xlabel=str(coordinate_names[0]), ylabel=str(label))
+            axes[i, 0].set(xlabel=str(coordinate_names[0]), ylabel=_format_unit_label(str(label), units))
             axes[i, 0].legend()
     else:
         fig, axes = plt.subplots(len(labels), 3, squeeze=False, figsize=(12, 3.5 * len(labels)))
@@ -720,7 +737,8 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
                 options = {"vmin": low, "vmax": high} if j < 2 else {"cmap": "magma"}
                 artist = axes[i, j].pcolormesh(coordinates[0], coordinates[1], field.T, shading="auto", **options)
                 axes[i, j].set(title=f"{label}: {title}", xlabel=str(coordinate_names[0]), ylabel=str(coordinate_names[1]))
-                fig.colorbar(artist, ax=axes[i, j])
+                fig.colorbar(artist, ax=axes[i, j]).set_label(
+                    _format_unit_label(str(label), units, prefix="|Error|" if j == 2 else None))
     if xlog:
         for axis in axes.flat:
             set_log_xscale(axis, coordinates[0])
@@ -795,8 +813,12 @@ def plot_operator_runs(run_paths, output_dir, *, cases=2, labels=None, xlog=Fals
             (run,),
             output=path,
             panels=(
-                HistoryPanel(("relative_l2",), "Relative L2", yscale="auto"),
-                HistoryPanel(("objective", "*_loss"), "Model objectives", yscale="auto"),
+                HistoryPanel(("relative_l2", "normalized_relative_l2", "rollout_normalized_relative_l2"),
+                             "Relative L2", yscale="auto"),
+                HistoryPanel(
+                    ("objective", "*_loss"), "Model objectives", yscale="auto",
+                    symlog_fallback=True,
+                ),
             ),
         )
         saved.append(path)
@@ -839,7 +861,7 @@ def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases:
                 saved.append(plot_operator_fields(destination / f"case_{index:02d}_{prefix}.png",
                     data[f"{prefix}_reference"][index][channels], data[f"{prefix}_prediction"][index][channels],
                     data[f"{prefix}_labels"][channels], [data[axis][index] for axis in axes], axes,
-                    xlog=xlog))
+                    xlog=xlog, units=member.manifest.get("units")))
         else:
             if "coordinate_names" in data:
                 axes = data["coordinate_names"].tolist()
@@ -853,14 +875,18 @@ def _plot_member_reconstructions(member: RunArtifacts, destination: Path, cases:
             channels = select_channels(data["labels"], labels)
             saved.append(plot_operator_fields(destination / f"case_{index:02d}.png",
                 reference[channels], prediction[channels], data["labels"][channels], coordinates, axes,
-                xlog=xlog))
+                xlog=xlog, units=member.manifest.get("units")))
     return saved
 
 
-TUNING_PROGRESS_METRIC = "valid_relative_l2"
+TUNING_PROGRESS_METRIC = "valid_normalized_relative_l2"
 TUNING_METRIC_LABELS = {
     "valid_relative_l2": r"Validation relative $L^2$",
     "best_valid_relative_l2": r"Best validation relative $L^2$",
+    "valid_normalized_relative_l2": r"Validation normalized relative $L^2$",
+    "best_valid_normalized_relative_l2": r"Best validation normalized relative $L^2$",
+    "valid_rollout_normalized_relative_l2": r"Validation rollout normalized relative $L^2$",
+    "best_valid_rollout_normalized_relative_l2": r"Best validation rollout normalized relative $L^2$",
 }
 
 
@@ -917,14 +943,14 @@ def plot_tuning_comparison(
     runs: Iterable[RunArtifacts],
     output: str | Path,
     *,
-    metric: str = "valid_relative_l2",
+    metric: str = TUNING_PROGRESS_METRIC,
 ) -> Path | None:
     """Overlay several models' tuning studies against elapsed study time.
 
     Each trial is a faint line in its model's color and each study's running
-    best is a bold step line. ``metric`` defaults to the validation relative
-    L2, the one validation value every model reports on a common scale (the
-    tuning objectives themselves are model-specific). Runs whose study is
+    best is a bold step line. ``metric`` defaults to the validation mean
+    per-case normalized relative L2, which every non-rollout model reports on
+    the same scale (the tuning objectives themselves are model-specific). Runs whose study is
     missing or lacks ``metric`` are skipped, and runs that share a study are
     drawn once. Returns ``None`` when fewer than two studies remain.
     """

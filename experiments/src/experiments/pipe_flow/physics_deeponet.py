@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Mapping
-import time
 from typing import Any
 
 import numpy as np
@@ -16,15 +14,20 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from chem_operator.experiments import (
+    DEFAULT_EVALUATION_BATCH_SIZE,
     EvaluationOutcome,
+    ForwardTimer,
     LossTerm,
     OperatorTrainer,
     OperatorExperiment,
-    StreamingRegressionMetrics,
+    StreamingMultiFieldMetrics,
+    TimingRecorder,
     parse_operator_args,
     reader_split,
     run_operator,
+    split_max_cases,
 )
+from chem_operator.models import relative_l2_loss
 from experiments.pipe_flow.dataset_generator import HagenPoiseuille, hagen_poiseuille_velocity
 from experiments.pipe_flow.common import PROBLEM
 from experiments.pipe_flow.physics_data import (
@@ -116,9 +119,9 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "batch_size": tune.choice([64, 128, 256]),
     }
     if variant == "data":
-        space["physics_weight"] = 0.0
+        space["pde_weight"] = 0.0
     elif variant == "physics":
-        space["physics_weight"] = tune.loguniform(*PHYSICS_WEIGHT_RANGE)
+        space["pde_weight"] = tune.loguniform(*PHYSICS_WEIGHT_RANGE)
     else:
         raise ValueError(f"Unknown variant {variant!r}.")
     return space
@@ -199,75 +202,76 @@ def make_trainer(config, context, statistics):
         batch = {k: v.to(device=device,dtype=dtype) for k,v in batch.items()}
         return (batch["branch"],batch["coordinates"],batch["radius"]),batch["y"],batch
     def forward(model, inputs, batch, *, compute_physics=True):
-        if compute_physics and (float(config.get("physics_weight",0)) > 0 or not model.training):
+        if compute_physics and (float(config.get("pde_weight",0)) > 0 or not model.training):
             prediction,residual = physics_mse(model,physics,*inputs,batch["viscosity"],batch["pressure_gradient"],statistics)
         else:
             prediction = model(*inputs)
             residual = prediction.new_zeros(())
-        batch["physics_loss"] = residual
+        batch["pde_loss"] = residual
         return prediction
     def physical(value):
         return value * statistics.velocity_std.to(value.device) + statistics.velocity_mean.to(value.device)
     return OperatorTrainer(lambda cfg: model_from_config(cfg,context.device),config,
         batch_adapter=adapt,forward_adapter=forward,validation_requires_grad=True,
-        loss_terms=[LossTerm("data_loss",lambda p,t,b: torch.nn.functional.mse_loss(p,t)),
-                    LossTerm("physics_loss",lambda p,t,b: b["physics_loss"],float(config.get("physics_weight",0)),physics=True)],
-        metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="relative_l2",
+        loss_terms=[LossTerm("normalized_mse_loss",lambda p,t,b: torch.nn.functional.mse_loss(p,t)),
+                    LossTerm("normalized_relative_l2",lambda p,t,b: relative_l2_loss(p,t,eps=1.0e-8),weight=0.0),
+                    LossTerm("pde_loss",lambda p,t,b: b["pde_loss"],float(config.get("pde_weight",0)),physics=True)],
+        metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={"normalizer": {name: getattr(statistics,name).cpu() for name in
                             ("branch_mean","branch_std","velocity_mean","velocity_std")},
                              "pde_name": "HagenPoiseuille", "branch_names": list(BRANCH_NAMES)})
 
 
 def evaluate_run(trainer,data,context,statistics,cases=3):
-    scores = StreamingRegressionMetrics()
+    scores = StreamingMultiFieldMetrics(("velocity",), channel_axis=-1)
     stored = {k: [] for k in ("reference","prediction","coordinates")}
-    started = time.perf_counter()
+    model = trainer.model.to(context.device).eval()
+    timer = ForwardTimer(context.device)
     with torch.no_grad():
-        for batch in DataLoader(data,batch_size=int(trainer.config["batch_size"])):
-            prediction = trainer.model(batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
-            prediction = prediction * statistics.velocity_std + statistics.velocity_mean
-            scores.update(prediction,batch["reference"])
+        for batch in DataLoader(data,batch_size=DEFAULT_EVALUATION_BATCH_SIZE):
+            normalized = timer(model,batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
+            prediction = normalized * statistics.velocity_std + statistics.velocity_mean
+            scores.update(prediction,batch["reference"],normalized_prediction=normalized,normalized_target=batch["y"])
             take = max(0,min(cases-len(stored["reference"]),len(prediction)))
             for i in range(take):
                 stored["prediction"].append(prediction[i].numpy())
                 stored["reference"].append(batch["reference"][i].numpy())
                 stored["coordinates"].append(batch["coordinates"][i].numpy())
-    elapsed = time.perf_counter()-started
     diagnostics = trainer.evaluate_losses(data, context)
-    return EvaluationOutcome({**scores.compute(), "physics_loss": diagnostics["physics_loss"]},
-        {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},elapsed)
+    return EvaluationOutcome({**scores.compute(), "pde_loss": diagnostics["pde_loss"]},
+        {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},timer.seconds)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--variant", choices=("data", "physics", "both"), default="both")
-    args = parse_operator_args(
-        PROBLEM, parser=parser
-    )
+    args = parse_operator_args(PROBLEM, description=__doc__, variants=True)
 
     verify_exact_residual()
-    statistics = fit_physics_normalization(load_physics_split(args.data_dir, "train", args.max_cases))
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        statistics = fit_physics_normalization(
+            load_physics_split(args.data_dir, "train", split_max_cases(args, "train")))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
-            lambda: raw_split(args.data_dir, split, max_cases=args.max_cases, preload=cache),
+            lambda: raw_split(args.data_dir, split, max_cases=split_max_cases(args, split), preload=cache),
             lambda reader: PhysicsPipeDataset(PipeCases(reader), statistics),
             cache=cache,
         )
 
-    variants = ("data", "physics") if args.variant == "both" else (args.variant,)
-    for variant in variants:
-        model_id = MODEL_IDS[variant]
-        run_operator(args, PROBLEM, OperatorExperiment(
-            model_id=model_id,
+    def experiment(variant: str) -> OperatorExperiment:
+        return OperatorExperiment(
+            model_id=MODEL_IDS[variant],
             open_split=dataset_factory,
-            make_trainer=lambda config, run_context, selected=variant: make_trainer(
-                dict(config, physics_weight=0.0) if selected == "data" else config, run_context, statistics
+            make_trainer=lambda config, run_context: make_trainer(
+                dict(config, pde_weight=0.0) if variant == "data" else config, run_context, statistics
             ),
             search_space=search_space(variant),
             evaluate=lambda trainer, data, run_context: evaluate_run(trainer, data, run_context, statistics, args.plot_cases),
-            tune_metric="best_valid_relative_l2",
-        ))
+            tune_metric="best_valid_normalized_relative_l2",
+        )
+
+    for variant in args.variants:
+        run_operator(args, PROBLEM, experiment(variant), prep_timings=prep.timings)
 
 
 if __name__ == "__main__":

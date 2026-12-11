@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
-from argparse import Namespace
-from dataclasses import replace
 import json
 import subprocess
 import sys
+from argparse import Namespace
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
+from experiments.q2d import common, deeponet, fno, plot, pod_deeponet
+from experiments.q2d.dataset_generator import CMRSim
 
 from chem_operator.datasets import SimulationDatasetGenerator, SimulationRecord
 from chem_operator.experiments import (
-    DeepONetTrainer, ExperimentRunner, RunContext, deeponet_training_config,
-    evaluate_fields, load_run, operator_spec, unwrap_dataset, validate_model_comparison,
+    DeepONetTrainer,
+    ExperimentRunner,
+    RunContext,
+    deeponet_training_config,
+    evaluate_fields,
+    load_run,
+    operator_spec,
+    unwrap_dataset,
+    validate_model_comparison,
 )
-from experiments.q2d.dataset_generator import CMRSim
 from chem_operator.normalization import normalizer_from_state_dict
-from experiments.q2d import common, deeponet, fno, plot, pod_deeponet
 
 
 def record(offset=0.0):
@@ -132,7 +139,7 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
         predictions = torch.stack([test[i]["target"] for i in range(len(test))])
 
         class SavedPredictions:
-            def predict(self, data, context):
+            def predict(self, data, context, *, batch_size=None, timer=None):
                 return predictions
 
         # Simulate DeepXDE changing the default device without requiring CUDA.
@@ -157,7 +164,7 @@ def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp
 
     def evaluate(test, predictions, *, layout):
         class SavedPredictions:
-            def predict(self, data, context):
+            def predict(self, data, context, *, batch_size=None, timer=None):
                 return predictions
 
         if layout == "fields":
@@ -168,7 +175,7 @@ def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp
             SavedPredictions(), adapter.dataset, context, labels=adapter.labels,
             coordinate_names=common.COORDINATE_NAMES, cases=2,
             batch_size=common.EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
-            predict=lambda trained, _, run_context: adapter.field_output(
+            predict=lambda trained, _, run_context, timer: adapter.field_output(
                 trained.predict(test, run_context)),
         )
 
@@ -310,35 +317,6 @@ def test_deeponet_runs_plot_and_compare_with_fno(data_dir, tmp_path, monkeypatch
     for model_id in ("deeponet", "pod_deeponet", "fno"):
         assert (tmp_path / "plots" / model_id / "smoke" / "case_00.png").is_file()
     assert (tmp_path / "plots" / "comparisons" / "group_1" / "validation_history.png").is_file()
-
-
-@pytest.mark.parametrize("module", (deeponet, pod_deeponet))
-def test_tuning_setup_and_train_validation_factory(data_dir, tmp_path, monkeypatch, module):
-    normalizer, geometry, coordinates = common.prepare_deeponet_data(data_dir)
-    pod = pod_deeponet.prepare_pod(data_dir, normalizer, geometry, coordinates) if module is pod_deeponet else None
-    args = arguments(data_dir, tmp_path, tune=True, train=False, tune_epochs=3, samples=2, max_cases=2)
-    space = module.search_space(pod.n_components) if pod else module.search_space()
-    captured = []
-
-    def tune_without_ray(runner, tuner, train, validation, **kwargs):
-        assert train is validation is None
-        assert tuner.config.metric == "best_valid_loss"
-        assert tuner.config.max_epochs == 3
-        assert not {"seed", "epochs"} & set(tuner.search_space)
-        assert tuner.config.num_samples == 2
-        assert tuner.config.resources_per_trial == {"cpu": 1, "gpu": 0}  # library default
-        with tuner.dataset_factory(runner.context) as (training, valid):
-            assert len(training) == len(valid) == 2
-            assert unwrap_dataset(training).dataset.dataset.path.name == "q2d_cmr_train.h5"
-            assert unwrap_dataset(valid).dataset.dataset.path.name == "q2d_cmr_valid.h5"
-            trial = tuner.trainer_factory(config(), context=runner.context)
-            assert trial.pod is pod
-        assert unwrap_dataset(training).dataset.dataset._file_handle is None
-        captured.append(tuner)
-
-    monkeypatch.setattr(ExperimentRunner, "tune", tune_without_ray)
-    common.run_deeponet(args, module.MODEL_ID, space, normalizer, geometry, coordinates, pod=pod)
-    assert len(captured) == 1
 
 
 @pytest.mark.parametrize("module", (deeponet, pod_deeponet))

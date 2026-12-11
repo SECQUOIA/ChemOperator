@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import math
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,7 @@ from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.plotting import plot_operator_fields
 from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import rollout_nemo_deeponet as script
+from experiments.pipe_flow_transient import common, rollout_physics_deeponet as script
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +44,7 @@ def config():
         "branch_width": 16, "trunk_width": 16, "latent_width": 8,
         "depth": 2, "activation": "tanh", "learning_rate": 1e-3,
         "weight_decay": 0.0, "batch_size": 2, "epochs": 1,
-        "physics_weight": 1e-4, "constraint_weight": 1e-4,
+        "pde_weight": 1e-4, "boundary_weight": 1e-4,
     }
 
 
@@ -63,25 +64,25 @@ def test_rollout_windows_and_physics(data_dir):
         batch = next(iter(DataLoader(data, batch_size=2)))
         prediction = batch["y"].clone().requires_grad_(True)
         informer = script.make_physics_informer("TransientHagenPoiseuille", 1 / 7, torch.device("cpu"))
-        physics, constraint = script.physics_losses(
+        pde, boundary = script.physics_losses(
             prediction, batch, normalizer, informer,
             pde_name="TransientHagenPoiseuille", radial_spacing=1 / 7,
         )
-        assert math.isfinite(float(physics.detach()))
-        assert math.isfinite(float(constraint.detach()))
-        assert float(constraint.detach()) < 1e-5
-        (physics + constraint).backward()
+        assert math.isfinite(float(pde.detach()))
+        assert math.isfinite(float(boundary.detach()))
+        assert float(boundary.detach()) < 1e-5
+        (pde + boundary).backward()
         assert torch.isfinite(prediction.grad).all()
 
 
 def test_data_mode_skips_training_physics(data_dir, monkeypatch):
     normalizer = script.fit_normalizer(data_dir)
     context = SimpleNamespace(device=torch.device("cpu"))
+    monkeypatch.setattr(common, "rollout_physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     trainer = script.make_trainer(config(), context, normalizer, 8,
                                   pde_name="TransientHagenPoiseuille",
                                   radial_spacing=1 / 7, variant="data")
     assert all(trainer.config[key] == 0.0 for key in script.PHYSICS_WEIGHT_KEYS)
-    monkeypatch.setattr(script, "physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.train()
     prediction = trainer.forward_adapter(model, (torch.zeros(1, 15), torch.linspace(0, 1, 8).unsqueeze(0)), {})
@@ -91,27 +92,29 @@ def test_data_mode_skips_training_physics(data_dir, monkeypatch):
 def test_tuning_validation_skips_physics(data_dir, monkeypatch):
     normalizer = script.fit_normalizer(data_dir)
     context = SimpleNamespace(device=torch.device("cpu"))
+    monkeypatch.setattr(common, "rollout_physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
     trainer = script.make_trainer(config(), context, normalizer, 8,
                                   pde_name="TransientHagenPoiseuille",
                                   radial_spacing=1 / 7, variant="physics")
-    assert [t.name for t in trainer.loss_terms if t.physics] == ["physics_loss", "constraint_loss"]
-    monkeypatch.setattr(script, "physics_losses", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("physics called")))
+    assert [t.name for t in trainer.loss_terms if t.physics] == ["pde_loss", "boundary_loss"]
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.eval()
     batch = {}
     trainer.forward_adapter(model, (torch.zeros(1, 15), torch.linspace(0, 1, 8).unsqueeze(0)), batch,
                             compute_physics=False)
-    assert batch["physics_loss"] == 0.0 and batch["constraint_loss"] == 0.0
+    assert batch["pde_loss"] == 0.0 and batch["boundary_loss"] == 0.0
 
 
-def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
+@pytest.mark.parametrize("target", common.ROLLOUT_TARGETS)
+def test_training_checkpoint_and_recursive_evaluation(target, data_dir, tmp_path):
+    settings = {**config(), "target": target}
     normalizer = script.fit_normalizer(data_dir)
     splits = ExitStack()
     train = splits.enter_context(script.open_rollout_split(data_dir, "train", normalizer, 8))
     valid = splits.enter_context(script.open_rollout_split(data_dir, "valid", normalizer, 8))
-    context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="nemo_deeponet_physics", run_id="smoke", seed=42)
+    context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="rollout_physics_deeponet_physics", run_id="smoke", seed=42)
     try:
-        trainer = script.make_trainer(config(), context, normalizer, 8,
+        trainer = script.make_trainer(settings, context, normalizer, 8,
                                       pde_name="TransientHagenPoiseuille", radial_spacing=1 / 7)
         outcome = trainer.fit(train, valid, context)
         assert outcome.metadata["checkpoint_reload_verified"]
@@ -126,39 +129,9 @@ def test_training_checkpoint_and_recursive_evaluation(data_dir, tmp_path):
         )
         assert plot_path.is_file()
         restored_normalizer = normalizer_from_state_dict(torch.load(outcome.checkpoint, weights_only=True)["metadata"]["normalizer"])
-        restored = script.make_trainer(config(), context, restored_normalizer, 8,
+        restored = script.make_trainer(settings, context, restored_normalizer, 8,
                                        pde_name="TransientHagenPoiseuille", radial_spacing=1 / 7)
         restored.load_checkpoint(outcome.checkpoint, context)
         torch.testing.assert_close(restored.predict(valid, context), trainer.predict(valid, context))
     finally:
         splits.close()
-
-
-def test_both_variants_have_independent_model_ids(monkeypatch, tmp_path):
-    args = SimpleNamespace(variant="both", data_dir=tmp_path, plot_cases=1, max_cases=None)
-    monkeypatch.setattr(script, "parse_cli_args", lambda: args)
-    monkeypatch.setattr(script, "fit_normalizer", lambda *_args: object())
-    factories = []
-    monkeypatch.setattr(script, "rollout_split_factory",
-                        lambda *args: factories.append(args) or (lambda split, cache: None))
-
-    class Raw:
-        def __getitem__(self, index):
-            return {"input_fields": {"velocity": torch.zeros(1, 8)},
-                    "input_coordinates": {"r": torch.linspace(0, 1, 8)},
-                    "constant_inputs": {"radius": torch.tensor(1.0)}}
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(script, "raw_dataset", lambda *args, **kwargs: Raw())
-    monkeypatch.setattr(script, "dataset_pde_name", lambda _: "TransientHagenPoiseuille")
-    calls = []
-    monkeypatch.setattr(script, "run_operator", lambda _args, _problem, experiment: calls.append(
-        (experiment.model_id, experiment.search_space, experiment.protocol)))
-    script.main()
-    assert [item[0] for item in calls] == ["nemo_deeponet_data", "nemo_deeponet_physics"]
-    assert {item[2] for item in calls} == {"rollout-one-step-v1"}
-    assert len(factories) == 1
-    assert calls[0][1]["physics_weight"] == 0.0
-    assert calls[1][1]["physics_weight"] != 0.0

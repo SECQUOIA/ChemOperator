@@ -45,8 +45,6 @@ def _valid_cstr_parameter_space() -> dict[str, Constant]:
 def test_non_isothermal_dataset_prefixes():
     assert CSTRSim.name == "cstr"
     assert NonIsothermalCSTRSim.name == "cstr_non_isothermal"
-    assert NonIsothermalCSTRSim.make_case is CSTRSim.make_case
-    assert NonIsothermalCSTRSim.run_case is CSTRSim.run_case
     assert (
         PFRNonIsothermalChainOfReactorsSim.name
         == "pfr_non_isothermal_chain"

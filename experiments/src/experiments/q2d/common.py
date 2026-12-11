@@ -28,12 +28,13 @@ from chem_operator.experiments import (
     OperatorExperiment,
     OperatorProblem,
     RunContext,
+    TimingRecorder,
     deeponet_training_config,
     evaluate_fields,
-    parse_operator_args,
     reader_split,
     run_operator,
     unwrap_dataset,
+    split_max_cases,
 )
 from ray import tune
 
@@ -425,13 +426,6 @@ def find_superresolution_pair(
     raise RuntimeError("No matched coarse/fine case exists for superresolution.")
 
 
-def parse_args(*, model_name: str = "FNO", benchmark: bool = True):
-    parser = argparse.ArgumentParser(description=f"Tune and train a Q2D {model_name} with canonical artifacts.")
-    if benchmark:
-        parser.add_argument("--benchmark", action=argparse.BooleanOptionalAction, default=True,
-                            help="Evaluate available mesh-sweep files and save cost and superresolution artifacts.")
-    return parse_operator_args(PROBLEM, parser=parser)
-
 ModelFactory = Callable[[Mapping[str, Any], torch.device], torch.nn.Module]
 
 
@@ -457,10 +451,19 @@ def make_trainer(
     return OperatorTrainer(
         lambda cfg: model_factory(cfg, context.device),
         config,
-        loss_terms=[LossTerm("data_loss", lambda prediction, target, batch: relative_l2_loss(
-            prediction, target, eps=RELATIVE_L2_EPS,
-        ))],
-        checkpoint_metric="data_loss",
+        loss_terms=[
+            LossTerm("normalized_relative_l2_loss", lambda prediction, target, batch: relative_l2_loss(
+                prediction, target, eps=RELATIVE_L2_EPS,
+            )),
+            LossTerm(
+                "normalized_relative_l2",
+                lambda prediction, target, batch: relative_l2_loss(
+                    prediction, target, eps=RELATIVE_L2_EPS,
+                ),
+                weight=0.0,
+            ),
+        ],
+        checkpoint_metric="normalized_relative_l2",
         metric_adapter=lambda prediction, target, batch: (
             physical(prediction),
             physical(target),
@@ -478,12 +481,15 @@ def run_model(
     ``after_run`` receives the trainer and result, plus the prepared data
     directory, normalizer, geometry, and training shape as keyword arguments.
     """
-    normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5", args.max_cases)
+    prep = TimingRecorder()
+    with prep.measure("normalizer_seconds"):
+        normalizer, geometry, shape = fit_normalizer(args.data_dir / f"{PROBLEM_ID}_train.h5",
+                                                     split_max_cases(args, "train"))
 
     def dataset_factory(split: str, cache: bool):
         return reader_split(
             lambda: raw_dataset(args.data_dir / f"{PROBLEM_ID}_{split}.h5",
-                                preload=cache, max_cases=args.max_cases),
+                                preload=cache, max_cases=split_max_cases(args, split)),
             lambda raw: domain_adapter(raw, normalizer, geometry, shape),
             cache=cache,
         )
@@ -491,7 +497,7 @@ def run_model(
     def evaluate_run(trainer: OperatorTrainer, data: FNOAdapter, context: Any):
         return evaluate_fields(
             trainer, data, context, labels=OUTPUT_LABELS, coordinate_names=COORDINATE_NAMES,
-            cases=args.plot_cases, normalized_relative_l2=True,
+            cases=args.plot_cases, batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
         )
 
     run_operator(args, PROBLEM, OperatorExperiment(
@@ -502,12 +508,12 @@ def run_model(
         ),
         search_space=search_space,
         evaluate=evaluate_run,
-        tune_metric="best_valid_data_loss",
+        tune_metric="best_valid_normalized_relative_l2",
         after_run=partial(
             after_run, data_dir=args.data_dir, normalizer=normalizer,
             geometry=geometry, shape=shape,
         ) if after_run is not None else None,
-    ))
+    ), prep_timings=prep.timings)
 
 
 class Q2DDeepONetAdapter(Dataset):
@@ -681,8 +687,8 @@ def evaluate_q2d_deeponet(
         trainer, _DeepONetFields(data, adapter), context,
         labels=adapter.labels, coordinate_names=COORDINATE_NAMES, cases=cases,
         batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
-        predict=lambda trained, _, run_context: adapter.field_output(
-            trained.predict(data, run_context)
+        predict=lambda trained, _, run_context, timer: adapter.field_output(
+            trained.predict(data, run_context, batch_size=EVALUATION_BATCH_SIZE, timer=timer)
         ),
     )
 
@@ -696,6 +702,7 @@ def run_deeponet(
     coordinates: tuple[torch.Tensor, torch.Tensor],
     *,
     pod: PODTransform | None = None,
+    prep_timings: Mapping[str, float] | None = None,
 ) -> RunContext:
     """Run the fixed-mesh DeepXDE tuning and final training on the shared workflow."""
     shape = tuple(len(value) for value in coordinates)
@@ -704,7 +711,7 @@ def run_deeponet(
     def dataset_factory(split: str, cache: bool):
         return deeponet_split(
             args.data_dir / f"{PROBLEM_ID}_{split}.h5", normalizer, geometry, coordinates,
-            max_cases=args.max_cases, cache=cache,
+            max_cases=split_max_cases(args, split), cache=cache,
         )
 
     def trainer_factory(config: Mapping[str, Any], context: RunContext) -> DeepONetTrainer:
@@ -722,5 +729,5 @@ def run_deeponet(
         make_trainer=trainer_factory,
         search_space=search_space,
         evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
-        tune_metric="best_valid_loss",
-    ))
+        tune_metric="best_valid_normalized_relative_l2",
+    ), prep_timings=prep_timings)

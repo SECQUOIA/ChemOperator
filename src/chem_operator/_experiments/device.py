@@ -5,9 +5,14 @@ from __future__ import annotations
 import os
 import platform
 import random
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import psutil
 import torch
 
 
@@ -67,13 +72,78 @@ def seed_worker(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def synchronize_device(device: str | torch.device) -> None:
+    """Block until queued asynchronous kernels on ``device`` finish."""
+    resolved = torch.device(device)
+    if resolved.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize(resolved)
+    elif resolved.type == "mps" and hasattr(torch, "mps") and torch.backends.mps.is_available():
+        torch.mps.synchronize()
+
+
+class ForwardTimer:
+    """Accumulate synchronized model-call time, excluding input/output handling."""
+
+    def __init__(self, device: str | torch.device):
+        self.device = device
+        self.seconds = 0.0
+
+    def __call__(self, forward: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        synchronize_device(self.device)
+        started = time.perf_counter()
+        result = forward(*args, **kwargs)
+        synchronize_device(self.device)
+        self.seconds += time.perf_counter() - started
+        return result
+
+
+def _cpu_model_name() -> str:
+    """Return a human-readable CPU model string across Linux, macOS, and Windows."""
+    machine = platform.machine().strip()
+    processor = platform.processor().strip()
+    if platform.system() == "Darwin":
+        try:
+            completed = subprocess.run(
+                ("sysctl", "-n", "machdep.cpu.brand_string"),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            candidate = completed.stdout.strip()
+            if completed.returncode == 0 and candidate:
+                return candidate
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if processor and processor != machine:
+        return processor
+    if platform.system() == "Linux":
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.is_file():
+            try:
+                for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    key, sep, value = line.partition(":")
+                    if not sep:
+                        continue
+                    key_norm = key.strip().lower()
+                    if key_norm in ("model name", "hardware", "processor"):
+                        candidate = value.strip()
+                        if candidate and not candidate.isdigit():
+                            return candidate
+            except OSError:
+                pass
+    return processor or machine or "unavailable"
+
+
 def hardware_metadata(device: str | torch.device) -> dict[str, Any]:
     """Describe the hardware visible to the current process."""
     resolved = resolve_device(device)
+    cpu_model = _cpu_model_name()
     metadata: dict[str, Any] = {
         "platform": platform.platform(),
-        "processor": platform.processor(),
+        "cpu_model": cpu_model,
         "logical_cpu_count": os.cpu_count(),
+        "total_ram_bytes": int(psutil.virtual_memory().total),
         "device_type": resolved.type,
     }
     if resolved.type == "cuda":
@@ -90,5 +160,5 @@ def hardware_metadata(device: str | torch.device) -> dict[str, Any]:
     elif resolved.type == "mps":
         metadata["device_name"] = "Apple Metal Performance Shaders"
     else:
-        metadata["device_name"] = platform.processor() or "CPU"
+        metadata["device_name"] = cpu_model if cpu_model != "unavailable" else "CPU"
     return metadata
