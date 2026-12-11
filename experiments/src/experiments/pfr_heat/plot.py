@@ -43,7 +43,7 @@ def _load_pfr_heat(run_path, extra_keys=()):
     return data, label_to_index
 
 
-def plot_wall_field_profiles(run_path, output_dir, *, cases=2):
+def plot_wall_field_profiles(run_path, output_dir, cases=2):
     """Plot a 2x2 reference/prediction figure of wall and gas-side fields.
 
     The top row is the wall temperature over (z/L, r/R_i). The bottom row has
@@ -160,7 +160,7 @@ def plot_wall_field_profiles(run_path, output_dir, *, cases=2):
     return tuple(saved)
 
 
-def plot_pfr_profiles(run_path, output_dir, *, cases=2):
+def plot_pfr_profiles(run_path, output_dir, cases=2):
     """Plot the PFR flow rates and gas temperature in a two-panel figure."""
     import matplotlib.pyplot as plt
 

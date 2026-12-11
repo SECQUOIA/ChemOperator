@@ -52,7 +52,7 @@ PROBLEM = OperatorProblem(
 
 
 def raw_dataset(
-    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None
+    data_dir: Path, split: str, preload: bool = False, max_cases: int | None = None
 ) -> ChemOperatorDataset:
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",

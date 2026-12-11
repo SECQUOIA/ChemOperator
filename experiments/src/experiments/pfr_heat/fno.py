@@ -237,7 +237,7 @@ def search_space(variant="physics"):
 MODEL_IDS = {"data": "fno_data", "physics": "fno_physics"}
 MODEL_ID = MODEL_IDS["physics"]
 
-def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
+def make_trainer(config, context, pfr, wall, shape, variant="physics"):
     config = dict(config)
     if variant == "data":
         config.update({key: 0.0 for key in PHYSICS_WEIGHT_KEYS})
@@ -250,7 +250,7 @@ def make_trainer(config, context, pfr, wall, shape, *, variant="physics"):
     def adapt(batch, device, dtype):
         batch = {key: value.to(device=device, dtype=dtype) for key, value in batch.items()}
         return (batch["pfr_x"], batch["wall_conditions"]), {"pfr": batch["pfr_y"], "wall": batch["wall_y"]}, batch
-    def forward(model, inputs, batch, *, compute_physics=True):
+    def forward(model, inputs, batch, compute_physics=True):
         prediction = model(*inputs)
         if compute_physics and (physics_active or not model.training):
             batch["physics_losses"] = physics_losses(
@@ -285,7 +285,6 @@ def evaluate_pfr_heat_reference_residuals(
     pfr_normalizer,
     wall_normalizer,
     device: torch.device,
-    *,
     batch_size: int = 16,
 ) -> dict[str, float]:
     """Compute discrete PDE and BC residuals of held-out reference BVP fields on the shared stencil."""

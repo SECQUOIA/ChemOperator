@@ -60,7 +60,6 @@ class TransientHagenPoiseuille(PDE):
 def startup_hagen_poiseuille_dimensionless_velocity(
     fourier_number: np.ndarray,
     radius_fraction: np.ndarray,
-    *,
     n_terms: int = DEFAULT_BESSEL_SERIES_TERMS,
 ) -> np.ndarray:
     """Evaluate the exact Fourier--Bessel startup velocity solution.
@@ -109,7 +108,6 @@ def startup_hagen_poiseuille_dimensionless_velocity(
 
 def startup_hagen_poiseuille_dimensionless_flow_rate(
     fourier_number: np.ndarray,
-    *,
     n_terms: int = DEFAULT_BESSEL_SERIES_TERMS,
 ) -> np.ndarray:
     """Evaluate the exact startup flow rate normalized by its steady value."""
@@ -166,7 +164,6 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
     def __init__(
         self,
         parameter_space: Mapping[str, ParameterSpec] | None = None,
-        *,
         series_terms: int = DEFAULT_BESSEL_SERIES_TERMS,
     ) -> None:
         if int(series_terms) != series_terms or series_terms < 1:

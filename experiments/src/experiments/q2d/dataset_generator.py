@@ -656,7 +656,6 @@ _SOLVER_UNIT_SPELLINGS = {
 
 def _q2d_units(
     fields: Mapping[str, Any],
-    *,
     manifest: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     unit_defaults = {

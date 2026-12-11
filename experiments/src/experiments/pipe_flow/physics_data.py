@@ -60,7 +60,7 @@ class PipeData:
 
 
 def raw_split(
-    data_dir: Path, split: str, *, max_cases: int | None = None, preload: bool = False,
+    data_dir: Path, split: str, max_cases: int | None = None, preload: bool = False,
 ) -> ChemOperatorDataset:
     """Open one split's velocity profiles and constants, one sample per case."""
     torch.set_default_device("cpu")

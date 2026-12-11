@@ -57,7 +57,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
     return physics_search_space(space, variant)
 
 
-def make_trainer(config, context, normalizer, shape: tuple[int, int], *, pde_name: str,
+def make_trainer(config, context, normalizer, shape: tuple[int, int], pde_name: str,
                  radial_spacing: float, variant: str = "physics"):
     return physics_trainer(
         lambda cfg: model_from_config(cfg, shape, context.device), config, normalizer,

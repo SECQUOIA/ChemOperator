@@ -87,7 +87,6 @@ def complete_fno_evaluation(
     physical_input: torch.Tensor,
     dataset: FNOAdapter,
     output_shape: tuple[int, int],
-    *,
     device: torch.device,
 ) -> torch.Tensor:
     """Run preprocessing, inference, and postprocessing once."""
@@ -101,7 +100,6 @@ def inference_latency(
     physical_input: torch.Tensor,
     dataset: FNOAdapter,
     output_shape: tuple[int, int],
-    *,
     device: torch.device,
 ) -> float:
     """Return median end-to-end single-case FNO evaluation time."""
@@ -137,7 +135,6 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
     normalizer: ZScoreNormalizer,
     geometry: tuple[float, float],
     mesh_files: Sequence[MeshFile],
-    *,
     device: torch.device,
 ) -> pd.DataFrame:
     """Evaluate all runs in every discovered resolution-sweep file."""
@@ -404,7 +401,7 @@ def offline_timings(context) -> dict[str, Any]:
     return timings
 
 
-def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
+def save_benchmarks(trainer, result, data_dir, normalizer, geometry, shape):
     output = result.context.paths.run_dir
     mesh_files = discover_mesh_files(data_dir)
     frame = benchmark_meshes(trainer.model,normalizer,geometry,mesh_files,device=result.context.device)

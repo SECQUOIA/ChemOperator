@@ -66,7 +66,7 @@ MODEL_IDS = {
 }
 MODEL_ID = MODEL_IDS["physics"]
 
-def make_trainer(config, context, normalizer, *, pde_name, radial_spacing, variant="physics"):
+def make_trainer(config, context, normalizer, pde_name, radial_spacing, variant="physics"):
     return physics_trainer(
         lambda cfg: model_from_config(cfg, context.device), config, normalizer,
         losses=physics_losses,

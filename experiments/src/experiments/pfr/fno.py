@@ -198,7 +198,6 @@ def evaluate(
     trainer: OperatorTrainer,
     data: PFRFNOAdapter,
     context: Any,
-    *,
     reconstruction_cases: int = 2,
 ) -> EvaluationOutcome:
     """Score the full test set and save bounded DeepONet-layout plot arrays."""

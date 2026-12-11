@@ -40,7 +40,7 @@ class PODRolloutDeepXDE(RolloutDeepXDEGrid):
 
 
 class PODRolloutDeepXDETrainer(RolloutTrainerBase):
-    def __init__(self, config, normalizer, n_radial: int, pod: PODTransform, *, validation=None):
+    def __init__(self, config, normalizer, n_radial: int, pod: PODTransform, validation=None):
         self.pod = pod
         super().__init__(
             config, normalizer, n_radial, model_id=MODEL_ID,

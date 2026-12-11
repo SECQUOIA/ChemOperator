@@ -61,7 +61,7 @@ def log_time_grid() -> np.ndarray:
 
 
 def raw_dataset(
-    data_dir: Path, split: str, *, max_cases: int | None = None
+    data_dir: Path, split: str, max_cases: int | None = None
 ) -> TrajectoryResamplingDataset:
     """Read the first ``max_cases`` cases of one split, resampled onto the log-time grid.
 

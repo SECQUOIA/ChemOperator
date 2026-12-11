@@ -92,7 +92,6 @@ def pod(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def plot_top_species_correlation(
     states: ct.SolutionArray,
     output_path: Path,
-    *,
     n: int = 15,
     annotate: bool = True,
     dpi: int = 150,
@@ -129,7 +128,6 @@ def plot_pca_pod_variance(
     pca: PCA,
     pod_eigenvalues: np.ndarray,
     output_path: Path,
-    *,
     n_components: int = 10,
     dpi: int = 150,
 ) -> None:
@@ -185,7 +183,7 @@ def plot_pca_pod_variance(
 
 
 def plot_time_histories(
-    states: ct.SolutionArray, output_dir: Path, *, dpi: int = 150
+    states: ct.SolutionArray, output_dir: Path, dpi: int = 150
 ) -> None:
     """Save the CO mole fraction, temperature, and density histories."""
     histories = (

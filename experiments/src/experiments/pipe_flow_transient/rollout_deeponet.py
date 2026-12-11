@@ -35,7 +35,7 @@ class RolloutDeepXDE(RolloutDeepXDEGrid):
 
 
 class RolloutDeepXDETrainer(RolloutTrainerBase):
-    def __init__(self, config, normalizer, n_radial: int, *, validation=None):
+    def __init__(self, config, normalizer, n_radial: int, validation=None):
         super().__init__(
             config, normalizer, n_radial, model_id=MODEL_ID,
             model_builder=RolloutDeepXDE, validation=validation,

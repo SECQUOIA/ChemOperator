@@ -202,7 +202,7 @@ def make_trainer(config, context, statistics):
     def adapt(batch, device, dtype):
         batch = {k: v.to(device=device,dtype=dtype) for k,v in batch.items()}
         return (batch["branch"],batch["coordinates"],batch["radius"]),batch["y"],batch
-    def forward(model, inputs, batch, *, compute_physics=True):
+    def forward(model, inputs, batch, compute_physics=True):
         if compute_physics and (float(config.get("pde_weight",0)) > 0 or not model.training):
             prediction,residual = physics_mse(model,physics,*inputs,batch["viscosity"],batch["pressure_gradient"],statistics)
         else:

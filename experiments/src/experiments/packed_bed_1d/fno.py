@@ -200,7 +200,6 @@ def evaluate(
     trainer: OperatorTrainer,
     data: PackedBedFNOAdapter,
     context: Any,
-    *,
     reconstruction_cases: int = 2,
 ) -> EvaluationOutcome:
     """Score the full test set and save bounded plot arrays."""

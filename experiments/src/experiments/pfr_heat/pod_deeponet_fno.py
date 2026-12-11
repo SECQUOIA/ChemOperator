@@ -150,7 +150,7 @@ def search_space(variant="physics", pod: PODTransform | None = None) -> dict[str
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def make_trainer(config, context, pod, pfr, wall, shape, *, variant="physics"):
+def make_trainer(config, context, pod, pfr, wall, shape, variant="physics"):
     """Build the end-to-end trainer around the POD reactor model."""
     return deeponet_fno.make_trainer(
         config, context, pfr, wall, shape, variant=variant,

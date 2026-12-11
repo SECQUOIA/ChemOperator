@@ -74,7 +74,7 @@ def select_pod(pods: PODTransform | Mapping[str, PODTransform], config: Mapping[
 
 
 def make_trainer(config, context, normalizer, n_radial: int,
-                 pods: PODTransform | Mapping[str, PODTransform], *,
+                 pods: PODTransform | Mapping[str, PODTransform],
                  pde_name: str, radial_spacing: float, variant: str = "physics", validation=None):
     """``pods`` maps each target to its basis (a single basis serves ``state`` only)."""
     pod = select_pod(pods, config)

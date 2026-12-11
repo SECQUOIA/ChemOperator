@@ -25,7 +25,6 @@ def plot_tolerance_superresolution(
     path: Path,
     run_path: Path,
     data_dir: Path,
-    *,
     target_shape: tuple[int, int] = (14, 20),
 ) -> None:
     """Compare coarse interpolation and FNO against the 1e-6 fine solution.
@@ -424,7 +423,6 @@ def _resolution_plot_summary(
 def _set_resolution_ticks(
     axis: plt.Axes,
     summary: pd.DataFrame,
-    *,
     maximum_ticks: int = 14,
 ) -> None:
     """Label an ordered categorical axial-by-radial resolution axis."""
