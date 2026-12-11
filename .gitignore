@@ -13,16 +13,21 @@ wheels/
 .venv
 .ray/
 
+# ray
+ray_results/
+core
+core.*
+
 # datasets
 *.h5
 
 # artifacts
 artifacts/
 
-# ray
-ray_results/
-core
-core.*
+# paper
+paper/**/*.png
+paper/**/*.pdf
+paper/**/*.tex
 
 # experiment figures
 experiments/src/experiments/*/results/

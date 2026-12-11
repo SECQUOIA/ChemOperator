@@ -115,6 +115,33 @@ reconstructions per seed. Pass the parent run to plot the aggregate or a
 `seeds/<seed>` path to plot one member. `paper/export_model_tables.py` also
 reports aggregate test errors and seed counts.
 
+### Paper tables
+
+```bash
+uv run python paper/export_model_tables.py
+```
+
+writes the manuscript's LaTeX tables: run results to `paper/Tables/model`
+and search spaces to `paper/Tables/search` (`--model-dir`, `--search-dir`).
+Each model with a search space gets its newest completed run in
+`artifacts/runs` (`--runs-dir`), skipping `--max-cases` and
+`--train-fraction` runs. Dataset generation and reference solver times come
+from the case wall times in `datasets/` (`--datasets-dir`). Values a run
+does not record are left blank.
+
+The other scripts in `paper/` write the remaining manuscript inputs:
+
+- `export_dataset_summary_table.py`: case counts, sizes and solver times
+  per dataset, to `paper/Tables`.
+- `export_data_generation_tables.py`: each simulator's sampled and full
+  parameter tables, to `paper/Tables/data_generation`, with notation and
+  units from `paper/variable_latex_map.tsv`. It also warns when saved
+  datasets fall outside the configured parameter ranges.
+- `export_nemo_pdes.py`: the PhysicsNeMo PDE residuals from the dataset
+  generators, as text and LaTeX, to `paper/Eqs`.
+- `export_plots.py`: copies the plots in `artifacts/plots` to
+  `paper/Figures` (`--include-seeds` adds per-seed plots).
+
 ### Reduced training data
 
 `--train-fraction F` trains on the first ceil(F x N) training cases. Cases are
