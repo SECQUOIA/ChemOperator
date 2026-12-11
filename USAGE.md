@@ -112,33 +112,35 @@ hyperparameter keys and values except `seed` and `epochs`; use
 
 Plotters aggregate completed members as mean ± standard deviation and write
 reconstructions per seed. Pass the parent run to plot the aggregate or a
-`seeds/<seed>` path to plot one member.
+`seeds/<seed>` path to plot one member. `paper/export_model_tables.py` also
+reports aggregate test errors and seed counts.
 
-### Exporting benchmark LaTeX tables
-
-Export publication-ready `booktabs` summary, epoch, timing, break-even,
-search-space, sampled-parameter, and configuration tables directly from
-canonical run directories:
+### Paper tables
 
 ```bash
-uv run python paper/export_model_tables.py \
-  --runs-root artifacts/runs \
-  --datasets-root datasets \
-  --output-dir paper/tables
+uv run python paper/export_model_tables.py
 ```
 
-By default, primary tables require at least 2 completed seeds (`--min-seeds 2`)
-and route single-seed exploratory runs to `model_configs_exploratory.tex`; pass
-`--include-exploratory` (or `--min-seeds 1`) to include single-seed runs in
-primary tables. Pass `--datasets-root` to populate `breakeven_evaluations.tex`
-with reference per-case solve times and fallback test-split sizes from dataset
-HDF5 metadata. Pass `--no-sampled-tables` or `--no-search-space` to omit the
-dynamically introspected `data_generation/sampled/*.tex` or `search_space.tex`
-tables. Every exported table includes an explicit `Task` column (separating
-`rollout` and `operator_cartesian`, plus `data` and `physics` variants), reports
-tuning epochs (`E_tune`) separately from executed final epochs (`E_train`), and
-includes `preprocessing_seconds` (`T_prep`) in offline cost and break-even
-tables.
+writes the manuscript's LaTeX tables: run results to `paper/Tables/model`
+and search spaces to `paper/Tables/search` (`--model-dir`, `--search-dir`).
+Each model with a search space gets its newest completed run in
+`artifacts/runs` (`--runs-dir`), skipping `--max-cases` and
+`--train-fraction` runs. Dataset generation and reference solver times come
+from the case wall times in `datasets/` (`--datasets-dir`). Values a run
+does not record are left blank.
+
+The other scripts in `paper/` write the remaining manuscript inputs:
+
+- `export_dataset_summary_table.py`: case counts, sizes and solver times
+  per dataset, to `paper/Tables`.
+- `export_data_generation_tables.py`: each simulator's sampled and full
+  parameter tables, to `paper/Tables/data_generation`, with notation and
+  units from `paper/variable_latex_map.tsv`. It also warns when saved
+  datasets fall outside the configured parameter ranges.
+- `export_nemo_pdes.py`: the PhysicsNeMo PDE residuals from the dataset
+  generators, as text and LaTeX, to `paper/Eqs`.
+- `export_plots.py`: copies the plots in `artifacts/plots` to
+  `paper/Figures` (`--include-seeds` adds per-seed plots).
 
 ### Reduced training data
 

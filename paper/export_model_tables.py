@@ -1,1466 +1,1475 @@
-"""Export LaTeX benchmark, timing, epoch, configuration, and sampling tables.
+"""Export model, timing, and search-space views from one pandas DataFrame.
 
-Reads canonical ``ExperimentRunner`` run directories
-(``<runs-root>/<problem_id>/<model_id>/<run_id>/``) and optional HDF5 dataset
-splits (``--datasets-root``) to generate publication-ready ``booktabs`` LaTeX
-tables with:
-
-- An explicit ``Task`` column disambiguating ``rollout`` vs.
-  ``operator_cartesian`` (and ``data`` vs. ``physics``) variants.
-- Separate ``E_tune`` and executed ``E_train`` columns read directly from
-  saved manifests and ``history.csv`` trajectories (never mixing tuning and
-  final-training epochs across model families).
-- Filtering of ``--max-cases`` smoke runs, unrun directories, and single-seed
-  exploratory runs out of primary summary tables (selecting primary multi-seed
-  runs before exploratory runs and routing exploratory runs to
-  ``model_configs_exploratory.tex`` unless ``--include-exploratory`` is given).
-- Offline cost and break-even tables incorporating preprocessing time
-  (``T_prep`` / ``preprocessing_seconds``), reference solver timing
-  (``T_ref``), and per-case test-set normalization for ``T_inf`` (s/case).
-- Explicit ``auto (POD rank at $\\tau_{\\mathrm{POD}}=99.9\\%$)`` labeling for
-  ``latent_width = 0`` in ``search_space.tex``.
-- ``booktabs``-formatted sampled-parameter tables with zero vertical rules.
+Run metrics come from each model's newest completed manifest, skipping
+``--max-cases`` and ``--train-fraction`` runs. A multi-seed run
+(``seeds/<seed>/`` children, plus the root when it holds ``metrics.csv``)
+reports the mean across its members and the sample standard deviation of each
+test error: the relative L2 (for rollouts, over full recursive rollouts), the
+normalized relative L2, and, for rollouts, the teacher-forced one-step relative
+L2. An error a run does not record is left blank. Dataset generation time is the sum of case wall times in the three
+dataset splits for its problem. The reference solver time per case, T_ref, is
+the mean case wall time of the test split. Inference time, T_inf, is per test
+case: one batched prediction over the test split divided by its case count.
+The preprocessing time, T_prep, is the run's one-time normalizer and POD
+fitting time; runs from before it was recorded leave it blank and count it as
+0 in T_offline = T_data + T_prep + T_tune + T_train.
+The breakeven number of evaluations N solves
+T_offline + N T_inf = N T_ref and is defined only when
+T_inf < T_ref. A run trained from another run's
+hyperparameters reports the tuning time and tuning epochs per trial, E_tune, of
+the run that tuned them. E_train is the number of final-training epochs the run
+executed, and the training time per epoch divides by it (by the configured
+epochs for runs from before it was recorded). Trained
+hyperparameters come from the same run's ``best_config.json``. The largest
+parameter count in each search space is found by building the model for every
+combination of its architecture choices, with data-dependent sizes taken from
+the selected run's checkpoint. A POD-DeepONet's latent width is the POD rank
+the run picks to reach the script's variance threshold, so the search-space
+tables label it "auto". The test residual of a data/physics model pair
+is the unweighted sum of a run's physics loss terms on the test split,
+averaged over its seed members, and is left blank when a run does not record
+them.
 """
-
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
-import hashlib
-import importlib
+import dataclasses
+from datetime import datetime
+import itertools
 import json
 import math
+from pathlib import Path
 import re
 import statistics
-import sys
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
-from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
-
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-for _candidate in (_REPO_ROOT / "src", _REPO_ROOT / "experiments" / "src"):
-    if _candidate.is_dir() and str(_candidate) not in sys.path:
-        sys.path.append(str(_candidate))
+import warnings
 
 import h5py
+import pandas as pd
 
-from chem_operator._experiments.comparison import (
-    MetricSummary,
-    RunArtifacts,
-    aggregate_metrics,
-    load_run,
-    read_best_config,
-)
-from chem_operator.sampling import (
-    CallableSample,
-    Choice,
-    Constant,
-    Grid,
-    LogUniform,
-    Normal,
-    ParameterSpec,
-    Uniform,
-)
 
-POD_VARIANCE_THRESHOLD_PCT = 99.9
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_RUNS = ROOT / "artifacts" / "runs"
+DEFAULT_DATASETS = ROOT / "datasets"
+# Experiment scripts live in the ``experiments`` package (``experiments/src``).
+EXPERIMENTS_SRC = ROOT / "experiments" / "src"
+# Tables built from experiment scripts (search spaces) go in ``search``; all
+# other tables (run artifacts, datasets, model metadata) go in ``model``.
+DEFAULT_MODEL_DIR = ROOT / "paper" / "Tables" / "model"
+DEFAULT_SEARCH_DIR = ROOT / "paper" / "Tables" / "search"
 
-# Fallback defaults used only when the ``experiments`` package is not importable.
-_FALLBACK_EPOCH_DEFAULTS: dict[str, tuple[int, int]] = {
-    "cstr_non_isothermal": (40, 80),
-    "pfr_chain": (40, 80),
-    "packed_bed_1d": (30, 60),
-    "pipe_flow": (20, 40),
-    "pipe_flow_transient": (10, 20),
-    "pfr_heat": (60, 120),
-    "q2d_cmr": (30, 60),
+PROBLEM_NAMES = {
+    "cstr_non_isothermal": "CSTR",
+    "pfr_chain": "PFR",
+    "packed_bed_1d": "Packed-bed",
+    "pipe_flow": "Steady pipe",
+    "pipe_flow_transient": "Transient pipe",
+    "pfr_heat": "PFR with wall",
+    "q2d_cmr": "CMR",
+}
+PROBLEM_DIMENSIONS = {
+    "cstr_non_isothermal": 1,
+    "pfr_chain": 1,
+    "pipe_flow_transient": 2,
+    "pfr_heat": 2,
+    "q2d_cmr": 2,
+    "packed_bed_1d": 1,
+    "pipe_flow": 1,
+}
+PROBLEM_DATASETS = {
+    "cstr_non_isothermal": ("cstr", "cstr_non_isothermal"),
+    "pfr_chain": ("pfr", "pfr_chain"),
+    "pipe_flow_transient": ("pipe_flow_transient", "pipe_flow_transient"),
+    "pfr_heat": ("pfr_heat", "pfr_heat"),
+    "q2d_cmr": ("q2d_cmr", "q2d_cmr"),
+    "packed_bed_1d": ("packed_bed_1D", "packed_bed_1d"),
+    "pipe_flow": ("pipe_flow", "pipe_flow"),
+}
+MODEL_NAMES = {
+    "deeponet": "DeepONet",
+    "pod_deeponet": "POD-DeepONet",
+    "fno": "FNO",
+    # "tfno": "TFNO",
+    # "uno": "U-NO",
+    "fno_data": "FNO (data)",
+    "fno_physics": "FNO (physics)",
+    "deeponet_fno_data": "DeepONet--FNO (data)",
+    "deeponet_fno_physics": "DeepONet--FNO (physics)",
+    "pod_deeponet_fno_data": "POD-DeepONet--FNO (data)",
+    "pod_deeponet_fno_physics": "POD-DeepONet--FNO (physics)",
+    "field_physics_fno": "FNO",
+    "field_physics_fno_data": "FNO (data)",
+    "field_physics_fno_physics": "FNO (physics)",
+    "rollout_physics_deeponet_data": "DeepONet (data)",
+    "rollout_physics_deeponet_physics": "DeepONet (physics)",
+    "rollout_physics_pod_deeponet_data": "POD-DeepONet (data)",
+    "rollout_physics_pod_deeponet_physics": "POD-DeepONet (physics)",
+    "rollout_physics_fno_data": "FNO (data)",
+    "rollout_physics_fno_physics": "FNO (physics)",
+    "field_physics_deeponet_data": "DeepONet (data)",
+    "field_physics_deeponet_physics": "DeepONet (physics)",
+    "field_physics_pod_deeponet_data": "POD-DeepONet (data)",
+    "field_physics_pod_deeponet_physics": "POD-DeepONet (physics)",
+    "physics_deeponet_data": "DeepONet (data)",
+    "physics_deeponet_physics": "DeepONet (physics)",
+}
+ROW_MODEL_NAMES = {
+    ("pfr_heat", "fno_data"): "FNO--FNO (data)",
+    ("pfr_heat", "fno_physics"): "FNO--FNO (physics)",
+}
+MODEL_LIBRARIES = {
+    "deeponet": "DeepXDE",
+    "pod_deeponet": "DeepXDE",
+    "fno": "neuralop",
+    # "tfno": "neuralop",
+    # "uno": "neuralop",
+    "fno_data": "Physics NeMo",
+    "fno_physics": "Physics NeMo",
+    "deeponet_fno_data": "Physics NeMo",
+    "deeponet_fno_physics": "Physics NeMo",
+    "pod_deeponet_fno_data": "Physics NeMo",
+    "pod_deeponet_fno_physics": "Physics NeMo",
+    "field_physics_fno": "Physics NeMo",
+    "field_physics_fno_data": "Physics NeMo",
+    "field_physics_fno_physics": "Physics NeMo",
+    "rollout_physics_deeponet_data": "Physics NeMo",
+    "rollout_physics_deeponet_physics": "Physics NeMo",
+    "rollout_physics_pod_deeponet_data": "Physics NeMo",
+    "rollout_physics_pod_deeponet_physics": "Physics NeMo",
+    "rollout_physics_fno_data": "Physics NeMo",
+    "rollout_physics_fno_physics": "Physics NeMo",
+    "field_physics_deeponet_data": "Physics NeMo",
+    "field_physics_deeponet_physics": "Physics NeMo",
+    "field_physics_pod_deeponet_data": "Physics NeMo",
+    "field_physics_pod_deeponet_physics": "Physics NeMo",
+    "physics_deeponet_data": "Physics NeMo",
+    "physics_deeponet_physics": "Physics NeMo",
+}
+# Model IDs reused across problems with different libraries: the steady-pipe
+# FNOs share pfr_heat's IDs but are built with neuralop, not PhysicsNeMo.
+ROW_MODEL_LIBRARIES = {
+    ("pipe_flow", "fno_data"): "neuralop",
+    ("pipe_flow", "fno_physics"): "neuralop",
 }
 
-_PROBLEM_COMMON_MODULES: dict[str, str] = {
-    "cstr_non_isothermal": "experiments.cstr.common",
-    "pfr_chain": "experiments.pfr.common",
-    "packed_bed_1d": "experiments.packed_bed_1d.common",
-    "pipe_flow": "experiments.pipe_flow.common",
-    "pipe_flow_transient": "experiments.pipe_flow_transient.common",
-    "pfr_heat": "experiments.pfr_heat.common",
-    "q2d_cmr": "experiments.q2d.common",
-}
 
-_LATEX_ESCAPES: dict[str, str] = {
-    "\\": r"\textbackslash{}",
-    "&": r"\&",
-    "%": r"\%",
-    "$": r"\$",
-    "#": r"\#",
-    "_": r"\_",
-    "{": r"\{",
-    "}": r"\}",
-    "~": r"\textasciitilde{}",
-    "^": r"\textasciicircum{}",
-}
+def model_library(problem: str, model: str) -> str:
+    return ROW_MODEL_LIBRARIES.get((problem, model), MODEL_LIBRARIES.get(model, "Unknown"))
 
 
-@dataclass(frozen=True)
-class RunSummary:
-    """Aggregated summary of one completed canonical run (flat or multi-seed)."""
-
-    problem_id: str
-    task: str
-    variant: str
-    model_id: str
-    run_id: str
-    run_dir: Path
-    seed_count: int
-    seeds: tuple[int, ...]
-    tune_epochs: int | None
-    configured_final_epochs: int | None
-    executed_epochs_min: int | None
-    executed_epochs_max: int | None
-    parameter_count: int
-    relative_l2: MetricSummary | None
-    normalized_relative_l2: MetricSummary | None
-    data_generation_seconds: float | None
-    preprocessing_seconds: float | None
-    tuning_seconds: float | None
-    final_training_seconds: MetricSummary
-    inference_seconds: MetricSummary
-    best_config: dict[str, Any]
-    completed_at: str = ""
-    test_case_count: int | None = None
-    reference_case_seconds: float | None = None
-    inference_is_per_case: bool = False
-
-    @property
-    def task_label(self) -> str:
-        if self.variant in ("data", "physics"):
-            return f"{self.task} ({self.variant})"
-        return self.task
-
-    @property
-    def tune_plus_train_seconds(self) -> float | None:
-        if self.tuning_seconds is None or self.final_training_seconds.count == 0:
-            return None
-        return self.tuning_seconds + self.final_training_seconds.mean
-
-    @property
-    def prep_tune_train_seconds(self) -> float | None:
-        base = self.tune_plus_train_seconds
-        if base is None or self.preprocessing_seconds is None:
-            return None
-        return self.preprocessing_seconds + base
-
-    @property
-    def offline_seconds(self) -> float | None:
-        base = self.prep_tune_train_seconds
-        if base is None or self.data_generation_seconds is None:
-            return None
-        return self.data_generation_seconds + base
-
-    @property
-    def inference_per_case_seconds(self) -> float | None:
-        """Per-case inference latency in s/case when units are established."""
-        if self.inference_seconds.count == 0:
-            return None
-        if self.inference_is_per_case:
-            return self.inference_seconds.mean
-        if self.test_case_count is not None and self.test_case_count > 0:
-            return self.inference_seconds.mean / float(self.test_case_count)
-        return None
-
-
-def escape_latex(text: Any) -> str:
-    """Escape plain-text tokens for safe LaTeX table rendering in a single pass."""
-    return "".join(_LATEX_ESCAPES.get(ch, ch) for ch in str(text))
-
-
-def _safe_positive_float(value: Any) -> float:
-    if isinstance(value, bool) or value is None:
-        return 0.0
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def infer_task_and_variant(
-    manifest: Mapping[str, Any],
-    best_config: Mapping[str, Any] | None = None,
-) -> tuple[str, str]:
-    """Infer explicit task (``rollout`` vs ``operator_cartesian``) and loss variant."""
-    protocol = str(manifest.get("benchmark_protocol_id") or "").strip().lower()
-    model_id = str(manifest.get("model_id") or "").strip().lower()
-
-    if "rollout" in protocol:
-        task = "rollout"
-    elif "field" in protocol or "cartesian" in protocol or "operator" in protocol:
-        task = "operator_cartesian"
-    elif protocol:
-        task = protocol
-    elif "rollout" in model_id:
-        task = "rollout"
-    else:
-        task = "operator_cartesian"
-
-    if model_id.endswith("_physics") or (
-        "physics" in model_id and not model_id.endswith("_data")
-    ):
-        variant = "physics"
-    elif model_id.endswith("_data"):
-        variant = "data"
-    else:
-        cfg = best_config or {}
-        physics_keys = (
-            "physics_weight",
-            "constraint_weight",
-            "lambda_f",
-            "lambda_g",
-            "lambda_s",
-            "lambda_bc",
-        )
-        if any(_safe_positive_float(cfg.get(k)) > 0.0 for k in physics_keys):
-            variant = "physics"
-        else:
-            variant = "standard"
-    return task, variant
-
-
-def _read_tuning_max_iteration(run_dir: Path) -> int | None:
-    trials_path = run_dir / "tuning_trials.csv"
-    if not trials_path.is_file():
-        return None
-    max_iter: int | None = None
-    with trials_path.open(encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream):
-            raw = row.get("training_iteration")
-            if raw not in (None, ""):
-                try:
-                    val = int(float(raw))
-                except ValueError:
-                    continue
-                max_iter = val if max_iter is None else max(max_iter, val)
-    return max_iter
-
-
-def _member_executed_epochs(member: RunArtifacts) -> int | None:
-    """Return authoritative executed epoch count or terminal positive history epoch.
-
-    Prefers ``training_metadata["executed_epochs"]`` (and
-    ``provenance["executed_epochs"]``) when recorded. Otherwise uses the
-    terminal positive epoch number in ``member.history`` (handling sparse
-    logging intervals and ignoring epoch-0 initial evaluations). Returns
-    ``None`` when history cannot establish executed epochs.
-    """
-    tm = member.manifest.get("training_metadata") or {}
-    explicit = tm.get("executed_epochs")
-    if explicit is None:
-        explicit = (member.manifest.get("provenance") or {}).get("executed_epochs")
-    if explicit is not None and not isinstance(explicit, bool):
-        return int(explicit)
-    if member.history:
-        positive_epochs = [int(event.epoch) for event in member.history if int(event.epoch) > 0]
-        if positive_epochs:
-            return max(positive_epochs)
-    return None
-
-
-def _summarize_values(values: Sequence[float]) -> MetricSummary:
-    vals = tuple(float(v) for v in values)
-    if not vals:
-        return MetricSummary(0.0, 0.0, 0, ())
-    std = statistics.stdev(vals) if len(vals) > 1 else 0.0
-    return MetricSummary(statistics.fmean(vals), std, len(vals), vals)
-
-
-def load_canonical_epoch_defaults() -> dict[str, tuple[int, int]]:
-    """Load canonical ``(tune_epochs, final_epochs)`` defaults from ``experiments.*.common``."""
-    defaults: dict[str, tuple[int, int]] = dict(_FALLBACK_EPOCH_DEFAULTS)
-    for problem_id, mod_name in _PROBLEM_COMMON_MODULES.items():
-        try:
-            mod = importlib.import_module(mod_name)
-        except ImportError as exc:
-            print(
-                f"[warn] skipping epoch defaults for {problem_id} ({mod_name}): {exc}",
-                file=sys.stderr,
-            )
-            continue
-        problem = getattr(mod, "PROBLEM", None)
-        tune_ep = getattr(mod, "TUNE_EPOCHS", None)
-        if tune_ep is None and problem is not None:
-            tune_ep = getattr(problem, "tune_epochs", None)
-        if tune_ep is not None:
-            tune_int = int(tune_ep)
-            final_ep = getattr(mod, "FINAL_EPOCHS", 2 * tune_int)
-            defaults[problem_id] = (tune_int, int(final_ep))
-    return defaults
-
-
-def load_canonical_sampled_spaces() -> tuple[
-    dict[str, Mapping[str, ParameterSpec]],
-    dict[str, Mapping[str, str]],
-]:
-    """Load canonical dataset-generator parameter spaces from ``experiments``."""
-    specs: list[tuple[str, str, str, Mapping[str, str]]] = [
+ROW_TASKS = {
+    (problem, model): task
+    for problem, task, models in (
+        ("cstr_non_isothermal", "operator_cartesian", ("deeponet", "pod_deeponet", "fno")),
+        ("pfr_chain", "operator_cartesian", ("deeponet", "pod_deeponet", "fno")),
         (
-            "cstr",
-            "experiments.cstr.generate_dataset",
-            "cstr_non_isothermal_simulator",
-            {
-                "T0": "K",
-                "P0": "Pa",
-                "phi": "-",
-                "reactive_fraction": "-",
-                "reactor_volume": "m^3",
-                "residence_time": "s",
-                "ambient_temperature": "K",
-                "wall_area": "m^2",
-                "heat_transfer_coefficient": "W/(m^2 K)",
-                "t_final": "s",
-            },
-        ),
-        (
-            "pfr",
-            "experiments.pfr.generate_dataset",
-            "pfr_chain_param_space",
-            {
-                "T0": "K",
-                "P0": "Pa",
-                "phi": "-",
-                "ar_o2_ratio": "-",
-                "u0": "m/s",
-                "length": "m",
-                "area": "m^2",
-            },
-        ),
-        (
-            "packed_bed_1d",
-            "experiments.packed_bed_1d.generate_dataset",
-            "packed_bed_simulator",
-            {
-                "T0": "K",
-                "P0": "Pa",
-                "inlet_velocity": "m/s",
-                "inlet_nh3_mole_fraction": "-",
-                "wall_temperature": "K",
-                "length": "m",
-                "radius": "m",
-                "porosity": "-",
-                "particle_diameter": "m",
-            },
-        ),
-        (
-            "pipe_flow",
-            "experiments.pipe_flow.generate_dataset",
-            "pipe_flow_simulator",
-            {
-                "radius": "m",
-                "length": "m",
-                "pressure_drop": "Pa",
-                "dynamic_viscosity": "Pa s",
-                "density": "kg/m^3",
-            },
+            "pipe_flow_transient",
+            "operator_cartesian",
+            (
+                "field_physics_deeponet_data",
+                "field_physics_deeponet_physics",
+                "field_physics_pod_deeponet_data",
+                "field_physics_pod_deeponet_physics",
+                "field_physics_fno_data",
+                "field_physics_fno_physics",
+            ),
         ),
         (
             "pipe_flow_transient",
-            "experiments.pipe_flow_transient.generate_dataset",
-            "pipe_flow_transient_simulator",
-            {
-                "radius": "m",
-                "length": "m",
-                "pressure_drop": "Pa",
-                "dynamic_viscosity": "Pa s",
-                "density": "kg/m^3",
-                "max_fourier_number": "-",
-            },
+            "rollout",
+            (
+                "rollout_physics_deeponet_data",
+                "rollout_physics_deeponet_physics",
+                "rollout_physics_pod_deeponet_data",
+                "rollout_physics_pod_deeponet_physics",
+                "rollout_physics_fno_data",
+                "rollout_physics_fno_physics",
+            ),
         ),
         (
             "pfr_heat",
-            "experiments.pfr_heat.generate_dataset",
-            "pfr_heat_simulator",
-            {
-                "inlet_flow_a": "mol/s",
-                "inlet_concentration_a": "mol/m^3",
-                "inlet_temperature": "K",
-                "outer_temperature": "K",
-                "volumetric_heat_transfer": "W/(m^3 K)",
-                "wall_aspect_ratio_sq": "-",
-                "interface_biot": "-",
-                "inner_radius": "m",
-                "outer_radius": "m",
-            },
+            "field_map",
+            (
+                "fno_data",
+                "fno_physics",
+                "deeponet_fno_data",
+                "deeponet_fno_physics",
+                "pod_deeponet_fno_data",
+                "pod_deeponet_fno_physics",
+            ),
         ),
+        # TFNO and U-NO are left out of the tables; restore with:
+        # ("q2d_cmr", "field_map", ("fno", "tfno", "uno", "deeponet", "pod_deeponet")),
+        ("q2d_cmr", "field_map", ("fno", "deeponet", "pod_deeponet")),
+        ("packed_bed_1d", "operator_cartesian", ("deeponet", "pod_deeponet", "fno")),
         (
-            "q2d_cmr",
-            "experiments.q2d.generate_dataset",
-            "q2d_parameter_space",
-            {
-                "T0": "K",
-                "P0": "Pa",
-                "sccm": "sccm",
-            },
+            "pipe_flow",
+            "operator_cartesian",
+            (
+                "deeponet",
+                "pod_deeponet",
+                "fno_data",
+                "fno_physics",
+                "physics_deeponet_data",
+                "physics_deeponet_physics",
+            ),
         ),
-    ]
-    spaces: dict[str, Mapping[str, ParameterSpec]] = {}
-    units: dict[str, Mapping[str, str]] = {}
-    for name, mod_name, attr_name, unit_map in specs:
-        try:
-            mod = importlib.import_module(mod_name)
-        except ImportError as exc:
-            print(
-                f"[warn] skipping sampled parameter space for {name} ({mod_name}): {exc}",
-                file=sys.stderr,
-            )
-            continue
-        obj = getattr(mod, attr_name)
-        if callable(obj):
-            obj = obj()
-        param_space = getattr(obj, "parameter_space", obj)
-        if isinstance(param_space, Mapping) and param_space:
-            spaces[name] = dict(param_space)
-            units[name] = dict(unit_map)
-    return spaces, units
-
-
-def load_canonical_search_spaces() -> list[tuple[str, str, str, Mapping[str, Any]]]:
-    """Load canonical model hyperparameter search spaces from ``experiments``."""
-    entries: list[tuple[str, str, str, Mapping[str, Any]]] = []
-    targets: list[tuple[str, str, str, str, tuple[Any, ...], dict[str, Any]]] = [
-        ("cstr_non_isothermal", "operator_cartesian", "deeponet", "experiments.cstr.deeponet", (), {}),
-        ("cstr_non_isothermal", "operator_cartesian", "pod_deeponet", "experiments.cstr.pod_deeponet", (0,), {}),
-        ("cstr_non_isothermal", "operator_cartesian", "fno", "experiments.cstr.fno", (), {}),
-        ("pfr_chain", "operator_cartesian", "deeponet", "experiments.pfr.deeponet", (), {}),
-        ("pfr_chain", "operator_cartesian", "pod_deeponet", "experiments.pfr.pod_deeponet", (0,), {}),
-        ("pfr_chain", "operator_cartesian", "fno", "experiments.pfr.fno", (), {}),
-        ("packed_bed_1d", "operator_cartesian", "deeponet", "experiments.packed_bed_1d.deeponet", (), {}),
-        ("packed_bed_1d", "operator_cartesian", "pod_deeponet", "experiments.packed_bed_1d.pod_deeponet", (0,), {}),
-        ("packed_bed_1d", "operator_cartesian", "fno", "experiments.packed_bed_1d.fno", (), {}),
-        ("pipe_flow", "operator_cartesian", "deeponet", "experiments.pipe_flow.deeponet", (), {}),
-        ("pipe_flow", "operator_cartesian", "pod_deeponet", "experiments.pipe_flow.pod_deeponet", (0,), {}),
-        ("pipe_flow", "operator_cartesian (data)", "physics_deeponet_data", "experiments.pipe_flow.physics_deeponet", (), {"variant": "data"}),
-        ("pipe_flow", "operator_cartesian (physics)", "physics_deeponet_physics", "experiments.pipe_flow.physics_deeponet", (), {"variant": "physics"}),
-        ("pipe_flow", "operator_cartesian (data)", "fno_data", "experiments.pipe_flow.fno", (), {"variant": "data"}),
-        ("pipe_flow", "operator_cartesian (physics)", "fno_physics", "experiments.pipe_flow.fno", (), {"variant": "physics"}),
-        ("pipe_flow_transient", "rollout", "rollout_deeponet", "experiments.pipe_flow_transient.rollout_deeponet", (), {}),
-        ("pipe_flow_transient", "rollout", "rollout_pod_deeponet", "experiments.pipe_flow_transient.rollout_pod_deeponet", (SimpleNamespace(n_components=0),), {}),
-        ("pipe_flow_transient", "rollout", "rollout_fno", "experiments.pipe_flow_transient.rollout_fno", (), {}),
-        ("pipe_flow_transient", "rollout (data)", "nemo_deeponet_data", "experiments.pipe_flow_transient.rollout_nemo_deeponet", (), {"variant": "data"}),
-        ("pipe_flow_transient", "rollout (physics)", "nemo_deeponet_physics", "experiments.pipe_flow_transient.rollout_nemo_deeponet", (), {"variant": "physics"}),
-        ("pipe_flow_transient", "operator_cartesian", "transient_fno", "experiments.pipe_flow_transient.field_fno", (), {}),
-        ("pipe_flow_transient", "operator_cartesian (data)", "transient_nemo_fno_data", "experiments.pipe_flow_transient.field_nemo_fno", (), {"variant": "data"}),
-        ("pipe_flow_transient", "operator_cartesian (physics)", "transient_nemo_fno_physics", "experiments.pipe_flow_transient.field_nemo_fno", (), {"variant": "physics"}),
-        ("pfr_heat", "operator_cartesian (data)", "fno_data", "experiments.pfr_heat.fno", (), {"variant": "data"}),
-        ("pfr_heat", "operator_cartesian (physics)", "fno_physics", "experiments.pfr_heat.fno", (), {"variant": "physics"}),
-        ("pfr_heat", "operator_cartesian (data)", "deeponet_fno_data", "experiments.pfr_heat.deeponet_fno", (), {"variant": "data"}),
-        ("pfr_heat", "operator_cartesian (physics)", "deeponet_fno_physics", "experiments.pfr_heat.deeponet_fno", (), {"variant": "physics"}),
-        ("pfr_heat", "operator_cartesian (data)", "pod_deeponet_fno_data", "experiments.pfr_heat.pod_deeponet_fno", (), {"variant": "data", "pod": None}),
-        ("pfr_heat", "operator_cartesian (physics)", "pod_deeponet_fno_physics", "experiments.pfr_heat.pod_deeponet_fno", (), {"variant": "physics", "pod": None}),
-        ("q2d_cmr", "operator_cartesian", "deeponet", "experiments.q2d.deeponet", (), {}),
-        ("q2d_cmr", "operator_cartesian", "pod_deeponet", "experiments.q2d.pod_deeponet", (0,), {}),
-        ("q2d_cmr", "operator_cartesian", "fno", "experiments.q2d.fno", (), {}),
-        ("q2d_cmr", "operator_cartesian", "tfno", "experiments.q2d.tfno", (), {}),
-        ("q2d_cmr", "operator_cartesian", "uno", "experiments.q2d.uno", (), {}),
-    ]
-    for problem_id, task_label, model_id, mod_name, pos_args, kw_args in targets:
-        try:
-            mod = importlib.import_module(mod_name)
-        except ImportError as exc:
-            print(
-                f"[warn] skipping search space for {problem_id}/{model_id} ({mod_name}): {exc}",
-                file=sys.stderr,
-            )
-            continue
-        fn = getattr(mod, "search_space")
-        space = dict(fn(*pos_args, **kw_args))
-        if model_id.startswith("pod_deeponet_fno_") and "latent_width" not in space:
-            space["latent_width"] = 0
-        entries.append((problem_id, task_label, model_id, space))
-    return entries
-
-
-_MESH_SWEEP_STEM_RE = re.compile(r"_\d+_\d+_test$")
-_SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
-
-
-def _is_sweep_split_path(h5_path: Path, root: Path) -> bool:
-    rel_parts = h5_path.relative_to(root).parts
-    if any("sweep" in part.lower() for part in rel_parts[:-1]):
-        return True
-    stem = h5_path.stem
-    if _MESH_SWEEP_STEM_RE.search(stem):
-        return True
-    lowered = stem.lower()
-    return any(tok in lowered for tok in ("tolerance", "multires", "sweep"))
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _normalize_sha256(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not _SHA256_RE.match(text):
-        return None
-    return text.removeprefix("sha256:").lower()
-
-
-def load_dataset_reference_stats(
-    datasets_root: str | Path,
-) -> tuple[dict[str, float], dict[str, int]]:
-    """Read per-case reference solver wall times and test-case counts from HDF5 test splits.
-
-    Scans ``<datasets_root>/**/*_test.h5`` while skipping resolution/tolerance
-    sweep directories and mesh-sweep splits (``*_<nz>_<nr>_test.h5``). Raises
-    ``ValueError`` if duplicate non-sweep splits share the same problem stem
-    with conflicting contents so ambiguous datasets never overwrite silently.
-    """
-    ref_times, test_counts, _ = _load_dataset_reference_index(datasets_root)
-    return ref_times, test_counts
-
-
-def _load_dataset_reference_index(
-    datasets_root: str | Path,
-) -> tuple[dict[str, float], dict[str, int], dict[str, str]]:
-    root = Path(datasets_root)
-    if not root.is_dir():
-        return {}, {}, {}
-    ref_times: dict[str, float] = {}
-    test_counts: dict[str, int] = {}
-    fingerprints: dict[str, str] = {}
-    seen_paths: dict[str, Path] = {}
-    for h5_path in sorted(root.rglob("*_test.h5")):
-        if _is_sweep_split_path(h5_path, root):
-            continue
-        stem = h5_path.stem
-        if not stem.endswith("_test"):
-            continue
-        problem_key = stem.removesuffix("_test")
-        try:
-            with h5py.File(h5_path, "r") as h5:
-                if "cases" not in h5:
-                    continue
-                cases = h5["cases"]
-                keys = list(cases.keys())
-                if not keys:
-                    continue
-                count = len(keys)
-                wall_times: list[float] = []
-                for key in keys:
-                    raw_meta = cases[key].attrs.get("metadata")
-                    if raw_meta is None:
-                        continue
-                    if isinstance(raw_meta, bytes):
-                        raw_meta = raw_meta.decode("utf-8", errors="replace")
-                    if isinstance(raw_meta, str):
-                        meta = json.loads(raw_meta)
-                        wt = meta.get("wall_time")
-                        if (
-                            isinstance(wt, (int, float))
-                            and not isinstance(wt, bool)
-                            and math.isfinite(float(wt))
-                            and float(wt) >= 0.0
-                        ):
-                            wall_times.append(float(wt))
-                mean_ref = statistics.fmean(wall_times) if wall_times else None
-        except (OSError, ValueError, KeyError):
-            continue
-
-        fp = _file_sha256(h5_path)
-        if problem_key in seen_paths and fingerprints.get(problem_key) != fp:
-            raise ValueError(
-                f"Ambiguous duplicate test split for {problem_key!r}: "
-                f"{seen_paths[problem_key]} vs {h5_path}."
-            )
-        seen_paths[problem_key] = h5_path
-        fingerprints[problem_key] = fp
-        test_counts[problem_key] = count
-        if mean_ref is not None:
-            ref_times[problem_key] = mean_ref
-    return ref_times, test_counts, fingerprints
-
-
-def _opt_non_negative_float(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        fval = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(fval) or fval < 0.0:
-        return None
-    return fval
-
-
-def summarize_run(
-    run_dir: str | Path,
-    *,
-    reference_case_seconds: float | None = None,
-    test_case_count: int | None = None,
-    test_dataset_fingerprint: str | None = None,
-    data_generation_seconds_override: float | None = None,
-) -> RunSummary:
-    """Load one completed canonical run directory into a ``RunSummary``."""
-    run = load_run(run_dir, require_complete=True)
-    manifest = run.manifest
-    best_config = read_best_config(run.path) if (run.path / "best_config.json").is_file() else {}
-    members = run.seed_members
-    task, variant = infer_task_and_variant(manifest, best_config)
-
-    # Metrics across seed members
-    all_metrics = aggregate_metrics(members, split="test")
-    rel_l2 = all_metrics.get("relative_l2")
-    norm_rel_l2 = all_metrics.get("normalized_relative_l2")
-
-    # Epochs: tuning vs executed final training (strictly separated)
-    tuning_budget = manifest.get("tuning_budget") or {}
-    raw_tune_epochs = tuning_budget.get("epochs")
-    tune_epochs = (
-        int(raw_tune_epochs)
-        if raw_tune_epochs is not None
-        else _read_tuning_max_iteration(run.path)
     )
+    for model in models
+}
 
-    raw_cfg_epochs = best_config.get("epochs")
-    if raw_cfg_epochs is None:
-        raw_cfg_epochs = (manifest.get("provenance") or {}).get("final_epochs")
-    configured_final_epochs = int(raw_cfg_epochs) if raw_cfg_epochs is not None else None
+# Search-space values are stored independently of Ray so that extracting them
+# does not import model libraries or initialize accelerator code. Only
+# ``max_search_parameters`` imports the experiment scripts, to build models.
+Choice = tuple[str, tuple[object, ...]]
+Range = tuple[str, float, float]
+SearchValue = Choice | Range
+SearchSpaceRow = tuple[str, str, dict[str, SearchValue]]
+SearchSpaceSpec = tuple[str, str, str, tuple[object, ...]]
 
-    exec_counts = [c for c in (_member_executed_epochs(m) for m in members) if c is not None]
-    exec_min = min(exec_counts) if exec_counts else None
-    exec_max = max(exec_counts) if exec_counts else None
 
-    # Timings: preserve missing (None) entries without silently coercing to 0.0
-    parent_timings = manifest.get("timings") or {}
-    data_gen_s = (
-        _opt_non_negative_float(data_generation_seconds_override)
-        if data_generation_seconds_override is not None
-        else _opt_non_negative_float(parent_timings.get("data_generation_seconds"))
+SEARCH_SPACE_SPECS: tuple[SearchSpaceSpec, ...] = (
+    ("cstr_non_isothermal", "deeponet", "cstr/deeponet.py", ()),
+    ("cstr_non_isothermal", "pod_deeponet", "cstr/pod_deeponet.py", (0,)),
+    ("cstr_non_isothermal", "fno", "cstr/fno.py", ()),
+    ("pfr_chain", "deeponet", "pfr/deeponet.py", ()),
+    ("pfr_chain", "pod_deeponet", "pfr/pod_deeponet.py", (0,)),
+    ("pfr_chain", "fno", "pfr/fno.py", ()),
+    ("pipe_flow_transient", "field_physics_deeponet_data", "pipe_flow_transient/field_physics_deeponet.py", ("data",)),
+    ("pipe_flow_transient", "field_physics_deeponet_physics", "pipe_flow_transient/field_physics_deeponet.py", ("physics",)),
+    ("pipe_flow_transient", "field_physics_pod_deeponet_data", "pipe_flow_transient/field_physics_pod_deeponet.py", ("data",)),
+    ("pipe_flow_transient", "field_physics_pod_deeponet_physics", "pipe_flow_transient/field_physics_pod_deeponet.py", ("physics",)),
+    ("pipe_flow_transient", "field_physics_fno_data", "pipe_flow_transient/field_physics_fno.py", ("data",)),
+    ("pipe_flow_transient", "field_physics_fno_physics", "pipe_flow_transient/field_physics_fno.py", ("physics",)),
+    ("pipe_flow_transient", "rollout_physics_deeponet_data", "pipe_flow_transient/rollout_physics_deeponet.py", ("data",)),
+    ("pipe_flow_transient", "rollout_physics_deeponet_physics", "pipe_flow_transient/rollout_physics_deeponet.py", ("physics",)),
+    ("pipe_flow_transient", "rollout_physics_pod_deeponet_data", "pipe_flow_transient/rollout_physics_pod_deeponet.py", ("data",)),
+    ("pipe_flow_transient", "rollout_physics_pod_deeponet_physics", "pipe_flow_transient/rollout_physics_pod_deeponet.py", ("physics",)),
+    ("pipe_flow_transient", "rollout_physics_fno_data", "pipe_flow_transient/rollout_physics_fno.py", ("data",)),
+    ("pipe_flow_transient", "rollout_physics_fno_physics", "pipe_flow_transient/rollout_physics_fno.py", ("physics",)),
+    ("pfr_heat", "fno_data", "pfr_heat/fno.py", ("data",)),
+    ("pfr_heat", "fno_physics", "pfr_heat/fno.py", ("physics",)),
+    ("pfr_heat", "deeponet_fno_data", "pfr_heat/deeponet_fno.py", ("data",)),
+    ("pfr_heat", "deeponet_fno_physics", "pfr_heat/deeponet_fno.py", ("physics",)),
+    (
+        "pfr_heat",
+        "pod_deeponet_fno_data",
+        "pfr_heat/pod_deeponet_fno.py",
+        ("data", SimpleNamespace(n_components=0)),
+    ),
+    (
+        "pfr_heat",
+        "pod_deeponet_fno_physics",
+        "pfr_heat/pod_deeponet_fno.py",
+        ("physics", SimpleNamespace(n_components=0)),
+    ),
+    ("q2d_cmr", "fno", "q2d/fno.py", ()),
+    # ("q2d_cmr", "tfno", "q2d/tfno.py", ()),
+    # ("q2d_cmr", "uno", "q2d/uno.py", ()),
+    ("q2d_cmr", "deeponet", "q2d/deeponet.py", ()),
+    ("q2d_cmr", "pod_deeponet", "q2d/pod_deeponet.py", (0,)),
+    ("packed_bed_1d", "deeponet", "packed_bed_1d/deeponet.py", ()),
+    ("packed_bed_1d", "pod_deeponet", "packed_bed_1d/pod_deeponet.py", (0,)),
+    ("packed_bed_1d", "fno", "packed_bed_1d/fno.py", ()),
+    ("pipe_flow", "deeponet", "pipe_flow/deeponet.py", ()),
+    ("pipe_flow", "pod_deeponet", "pipe_flow/pod_deeponet.py", (0,)),
+    ("pipe_flow", "fno_data", "pipe_flow/fno.py", ("data",)),
+    ("pipe_flow", "fno_physics", "pipe_flow/fno.py", ("physics",)),
+    ("pipe_flow", "physics_deeponet_data", "pipe_flow/physics_deeponet.py", ("data",)),
+    ("pipe_flow", "physics_deeponet_physics", "pipe_flow/physics_deeponet.py", ("physics",)),
+)
+
+
+class _Tune:
+    @staticmethod
+    def choice(values: list[object]) -> Choice:
+        return ("choice", tuple(values))
+
+    @staticmethod
+    def uniform(lower: float, upper: float) -> Range:
+        return ("uniform", lower, upper)
+
+    @staticmethod
+    def loguniform(lower: float, upper: float) -> Range:
+        return ("loguniform", lower, upper)
+
+
+def extract_search_space(path: Path, args: tuple[object, ...]) -> dict[str, SearchValue]:
+    """Evaluate only ``search_space`` from an import-safe experiment script."""
+    values = _search_function(path)(*args)
+    return {
+        name: value if is_search_value(value) else ("constant", value)
+        for name, value in values.items()
+        if is_search_value(value) or isinstance(value, (int, float, str))
+    }
+
+
+def _search_function(path: Path):
+    """Compile a script's ``search_space`` without importing the script."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    has_main_guard = any(
+        isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare)
+        and ast.unparse(node.test) == "__name__ == '__main__'"
+        for node in tree.body
     )
-    prep_s = _opt_non_negative_float(parent_timings.get("preprocessing_seconds"))
-    if prep_s is None:
-        member_preps = [
-            val
-            for m in members
-            if (val := _opt_non_negative_float((m.manifest.get("timings") or {}).get("preprocessing_seconds"))) is not None
-        ]
-        if member_preps:
-            prep_s = statistics.fmean(member_preps)
-    tune_s = _opt_non_negative_float(parent_timings.get("tuning_seconds"))
-
-    train_vals = [
-        val
-        for m in members
-        if (val := _opt_non_negative_float((m.manifest.get("timings") or {}).get("final_training_seconds"))) is not None
-    ]
-    inf_vals = [
-        val
-        for m in members
-        if (val := _opt_non_negative_float((m.manifest.get("timings") or {}).get("inference_seconds"))) is not None
-    ]
-    train_summary = _summarize_values(train_vals)
-    inf_summary = _summarize_values(inf_vals)
-
-    param_count = int(
-        manifest.get("parameter_count")
-        or (members[0].manifest.get("parameter_count") if members else 0)
-        or 0
+    if not has_main_guard:
+        raise ValueError(f"{path}: expected an if __name__ == '__main__' guard")
+    function = next(
+        (node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "search_space"),
+        None,
     )
+    if function is None:
+        raise ValueError(f"{path}: no search_space function")
 
-    eval_meta = manifest.get("evaluation_metadata") or {}
-    if not eval_meta and members:
-        eval_meta = members[0].manifest.get("evaluation_metadata") or {}
-    prov = manifest.get("provenance") or {}
-    # Prefer the run's own recorded evaluation count and reference time before
-    # consulting external dataset splits; reject external stats when real SHA-256
-    # test fingerprints disagree.
-    saved_test_fp = _normalize_sha256((manifest.get("dataset_fingerprints") or {}).get("test"))
-    external_fp = _normalize_sha256(test_dataset_fingerprint)
-    fingerprint_compatible = (
-        saved_test_fp is None or external_fp is None or saved_test_fp == external_fp
-    )
-    raw_tc = eval_meta.get("test_case_count", prov.get("test_case_count"))
-    if raw_tc is not None and not isinstance(raw_tc, bool):
-        resolved_test_cases: int | None = int(raw_tc)
-    elif fingerprint_compatible:
-        resolved_test_cases = test_case_count
-    else:
-        resolved_test_cases = None
-
-    raw_ref = eval_meta.get("reference_case_seconds", prov.get("reference_case_seconds"))
-    if raw_ref is not None and not isinstance(raw_ref, bool):
-        resolved_ref_s: float | None = _opt_non_negative_float(raw_ref)
-    elif fingerprint_compatible:
-        resolved_ref_s = _opt_non_negative_float(reference_case_seconds)
-    else:
-        resolved_ref_s = None
-    inf_is_per_case = bool(eval_meta.get("inference_is_per_case", False))
-    completed_at = str(manifest.get("completed_at") or manifest.get("created_at") or "")
-
-    return RunSummary(
-        problem_id=str(manifest["problem_id"]),
-        task=task,
-        variant=variant,
-        model_id=str(manifest["model_id"]),
-        run_id=run.path.name,
-        run_dir=run.path,
-        seed_count=len(members),
-        seeds=run.seeds,
-        tune_epochs=tune_epochs,
-        configured_final_epochs=configured_final_epochs,
-        executed_epochs_min=exec_min,
-        executed_epochs_max=exec_max,
-        parameter_count=param_count,
-        relative_l2=rel_l2,
-        normalized_relative_l2=norm_rel_l2,
-        data_generation_seconds=data_gen_s,
-        preprocessing_seconds=prep_s,
-        tuning_seconds=tune_s,
-        final_training_seconds=train_summary,
-        inference_seconds=inf_summary,
-        best_config=best_config,
-        completed_at=completed_at,
-        test_case_count=resolved_test_cases,
-        reference_case_seconds=resolved_ref_s,
-        inference_is_per_case=inf_is_per_case,
-    )
-
-
-def _is_smoke_run(run_dir: Path) -> bool:
-    manifest_path = run_dir / "manifest.json"
-    if not manifest_path.is_file():
-        return False
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    prov = manifest.get("provenance") or {}
-    return prov.get("max_cases") is not None
-
-
-def discover_completed_runs(
-    runs_root: str | Path,
-    *,
-    latest_only: bool = True,
-    exclude_smoke: bool = True,
-    reference_case_seconds_by_problem: Mapping[str, float] | None = None,
-    test_case_count_by_problem: Mapping[str, int] | None = None,
-    test_fingerprint_by_problem: Mapping[str, str] | None = None,
-) -> list[RunSummary]:
-    """Discover completed runs under ``<runs_root>/<problem>/<model>/<run_id>``.
-
-    Excludes ``--max-cases`` smoke runs when ``exclude_smoke=True``. When
-    ``latest_only=True``, selects the latest run per
-    ``(problem_id, task_label, model_id)`` so distinct tasks/variants under the
-    same model directory never collide.
-    """
-    root = Path(runs_root)
-    if not root.is_dir():
-        return []
-    all_runs: list[RunSummary] = []
-    ref_map = reference_case_seconds_by_problem or {}
-    count_map = test_case_count_by_problem or {}
-    fp_map = test_fingerprint_by_problem or {}
-    for problem_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-        for model_dir in sorted(m for m in problem_dir.iterdir() if m.is_dir()):
-            for run_dir in sorted(r for r in model_dir.iterdir() if r.is_dir()):
-                if not (run_dir / "manifest.json").is_file():
-                    continue
-                if exclude_smoke and _is_smoke_run(run_dir):
-                    continue
+    namespace: dict[str, object] = {"tune": _Tune, "Any": object}
+    sources = [tree]
+    common_path = path.with_name("common.py")
+    if common_path.is_file():
+        sources.insert(0, ast.parse(common_path.read_text(encoding="utf-8")))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("experiments."):
+            imported_path = EXPERIMENTS_SRC.joinpath(*node.module.split(".")).with_suffix(".py")
+            if imported_path.is_file():
+                sources.insert(0, ast.parse(imported_path.read_text(encoding="utf-8")))
+    for source in sources:
+        for node in source.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
                 try:
-                    summary = summarize_run(
-                        run_dir,
-                        reference_case_seconds=ref_map.get(problem_dir.name),
-                        test_case_count=count_map.get(problem_dir.name),
-                        test_dataset_fingerprint=fp_map.get(problem_dir.name),
-                    )
-                except (OSError, ValueError, KeyError):
+                    value = ast.literal_eval(node.value)
+                except (ValueError, TypeError):
                     continue
-                # Fallback lookup by manifest problem_id without redundant re-reading
-                if summary.problem_id != problem_dir.name:
-                    new_ref = summary.reference_case_seconds
-                    new_cnt = summary.test_case_count
-                    if new_ref is None and summary.problem_id in ref_map:
-                        new_ref = ref_map[summary.problem_id]
-                    if new_cnt is None and summary.problem_id in count_map:
-                        new_cnt = count_map[summary.problem_id]
-                    if new_ref != summary.reference_case_seconds or new_cnt != summary.test_case_count:
-                        summary = replace(
-                            summary,
-                            reference_case_seconds=new_ref,
-                            test_case_count=new_cnt,
-                        )
-                all_runs.append(summary)
-
-    if not latest_only:
-        return sorted(
-            all_runs,
-            key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id),
-        )
-
-    by_key: dict[tuple[str, str, str], list[RunSummary]] = {}
-    for s in all_runs:
-        by_key.setdefault((s.problem_id, s.task_label, s.model_id), []).append(s)
-
-    selected: list[RunSummary] = []
-    for group in by_key.values():
-        best = max(group, key=lambda s: (s.completed_at, s.run_id))
-        selected.append(best)
-    return sorted(
-        selected,
-        key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id),
-    )
-
-
-def partition_primary_and_exploratory(
-    summaries: Sequence[RunSummary],
-    *,
-    min_seeds: int | None = None,
-    include_exploratory: bool = False,
-    deduplicate_latest: bool = True,
-) -> tuple[list[RunSummary], list[RunSummary]]:
-    """Separate multi-seed primary runs from single-seed exploratory runs.
-
-    Applies primary seed eligibility BEFORE choosing the latest run per
-    ``(problem_id, task_label, model_id)`` so a newer single-seed exploratory
-    run can never shadow an existing completed multi-seed primary run.
-    """
-    if include_exploratory:
-        if not deduplicate_latest:
-            return list(summaries), []
-        by_key: dict[tuple[str, str, str], list[RunSummary]] = {}
-        for s in summaries:
-            by_key.setdefault((s.problem_id, s.task_label, s.model_id), []).append(s)
-        picked = [
-            max(group, key=lambda s: (s.completed_at, s.run_id))
-            for group in by_key.values()
-        ]
-        return (
-            sorted(picked, key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id)),
-            [],
-        )
-
-    threshold = 2 if min_seeds is None else int(min_seeds)
-
-    eligible_primary = [s for s in summaries if s.seed_count >= threshold]
-    eligible_exploratory = [s for s in summaries if s.seed_count < threshold]
-
-    if not deduplicate_latest:
-        return eligible_primary, eligible_exploratory
-
-    def _latest_per_key(items: Sequence[RunSummary]) -> list[RunSummary]:
-        grouped: dict[tuple[str, str, str], list[RunSummary]] = {}
-        for item in items:
-            grouped.setdefault(
-                (item.problem_id, item.task_label, item.model_id), []
-            ).append(item)
-        return sorted(
-            (max(g, key=lambda s: (s.completed_at, s.run_id)) for g in grouped.values()),
-            key=lambda s: (s.problem_id, s.task_label, s.model_id, s.run_id),
-        )
-
-    return _latest_per_key(eligible_primary), _latest_per_key(eligible_exploratory)
-
-
-def reconcile_epoch_defaults(
-    summaries: Sequence[RunSummary],
-    *,
-    epoch_defaults: Mapping[str, tuple[int, int]] | None = None,
-) -> list[str]:
-    """Compare saved configured epochs against canonical ``common.py`` defaults.
-
-    Reports configured-budget overrides separately from early stopping
-    (``executed_epochs_max < configured_final_epochs``).
-    """
-    defaults = (
-        dict(epoch_defaults)
-        if epoch_defaults is not None
-        else load_canonical_epoch_defaults()
-    )
-    notes: list[str] = []
-    for s in summaries:
-        pair = defaults.get(s.problem_id)
-        if pair is None:
-            continue
-        default_tune, default_final = pair
-        if s.tune_epochs is not None and s.tune_epochs != default_tune:
-            notes.append(
-                f"{s.problem_id}/{s.model_id} ({s.task_label}): saved E_tune={s.tune_epochs} "
-                f"differs from common.py default {default_tune}"
-            )
-        if (
-            s.configured_final_epochs is not None
-            and s.configured_final_epochs != default_final
-        ):
-            notes.append(
-                f"{s.problem_id}/{s.model_id} ({s.task_label}): configured E_train={s.configured_final_epochs} "
-                f"differs from common.py default {default_final}"
-            )
-        if (
-            s.configured_final_epochs is not None
-            and s.executed_epochs_min is not None
-            and s.executed_epochs_min < s.configured_final_epochs
-        ):
-            exec_label = _fmt_epochs(s.executed_epochs_min, s.executed_epochs_max)
-            notes.append(
-                f"{s.problem_id}/{s.model_id} ({s.task_label}): early stopping triggered "
-                f"(executed E_train={exec_label} < configured {s.configured_final_epochs})"
-            )
-    return notes
-
-
-def _fmt_sci_number(value: float) -> str:
-    if not math.isfinite(value):
-        return "--"
-    if value == 0.0:
-        return "0"
-    mantissa_str, exp_str = f"{value:.2e}".split("e")
-    exponent = int(exp_str)
-    if exponent == 0:
-        return mantissa_str
-    return rf"{mantissa_str} \times 10^{{{exponent}}}"
-
-
-def _fmt_seconds(value: float | None, *, in_math: bool = False) -> str:
-    if value is None or not math.isfinite(value):
-        return "--"
-    if value == 0.0:
-        return "0"
-    if abs(value) < 1.0e-3:
-        sci = _fmt_sci_number(value)
-        return sci if in_math else f"${sci}$"
-    if abs(value) < 1.0:
-        return f"{value:.3g}"
-    if abs(value) < 100.0:
-        return f"{value:.2f}"
-    return f"{value:,.1f}"
-
-
-def _fmt_seconds_summary(summary: MetricSummary | None) -> str:
-    if summary is None or summary.count == 0:
-        return "--"
-    if not math.isfinite(summary.mean) or not math.isfinite(summary.std):
-        return "--"
-    if summary.count == 1:
-        return _fmt_seconds(summary.mean)
-    return f"${_fmt_seconds(summary.mean, in_math=True)} \\pm {_fmt_seconds(summary.std, in_math=True)}$"
-
-
-def _fmt_mean_std(summary: MetricSummary | None, *, sci: bool = False) -> str:
-    if summary is None or summary.count == 0:
-        return "--"
-    if not math.isfinite(summary.mean) or not math.isfinite(summary.std):
-        return "--"
-    if sci:
-        if summary.count == 1:
-            return f"${_fmt_sci_number(summary.mean)}$"
-        return f"${_fmt_sci_number(summary.mean)} \\pm {_fmt_sci_number(summary.std)}$"
-    return _fmt_seconds_summary(summary)
-
-
-def _fmt_epochs(lo: int | None, hi: int | None) -> str:
-    if lo is None or hi is None:
-        return "--"
-    return str(lo) if lo == hi else f"{lo}--{hi}"
-
-
-def _booktabs_table(
-    headers: Sequence[str],
-    colspec: str,
-    rows: Sequence[Sequence[str]],
-) -> str:
-    lines = [
-        f"\\begin{{tabular}}{{{colspec}}}",
-        "\\toprule",
-        " & ".join(headers) + r" \\",
-        "\\midrule",
+                targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        namespace[target.id] = value
+    referenced = {node.id for node in ast.walk(function) if isinstance(node, ast.Name)}
+    for name in referenced:
+        namespace.setdefault(name, None)
+    namespace["tune"] = _Tune
+    namespace["Any"] = object
+    # Sibling scripts imported as modules (``from experiments.pfr_heat import
+    # deeponet_fno``) expose their own ``search_space``.
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("experiments."):
+            for alias in node.names:
+                module_path = EXPERIMENTS_SRC.joinpath(*node.module.split("."), alias.name).with_suffix(".py")
+                name = alias.asname or alias.name
+                if name in referenced and module_path.is_file():
+                    namespace[name] = SimpleNamespace(search_space=_search_function(module_path))
+    # Shared search-space helpers (e.g. ``rollout_search_space`` in common.py).
+    helpers = [
+        node
+        for source in sources
+        for node in source.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in referenced
+        and node.name != "search_space"
     ]
-    for row in rows:
-        lines.append(" & ".join(row) + r" \\")
-    lines.extend(["\\bottomrule", "\\end{tabular}", ""])
+    if helpers:
+        exec(compile(ast.Module(body=helpers, type_ignores=[]), str(path), "exec"), namespace)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
+    return namespace["search_space"]
+
+
+def is_search_value(value: object) -> bool:
+    return isinstance(value, tuple) and bool(value) and value[0] in {"choice", "uniform", "loguniform"}
+
+
+def search_space_rows() -> list[SearchSpaceRow]:
+    """Extract tunable variables from each experiment script."""
+    scripts = EXPERIMENTS_SRC / "experiments"
+    return [
+        (problem, model, extract_search_space(scripts / relative_path, args))
+        for problem, model, relative_path, args in SEARCH_SPACE_SPECS
+    ]
+
+
+# POD-DeepONet scripts take the POD rank as an argument, and the specs above
+# pass 0 for it, so their latent width reads as this constant.
+POD_RANK_PLACEHOLDER = ("constant", 0)
+
+
+def pod_rank_label(problem: str, model: str) -> str:
+    """Search-space cell for a latent width that the POD rank sets at run time.
+
+    The threshold is the script's ``POD_VARIANCE_THRESHOLD``: each run keeps
+    the fewest POD modes that explain that fraction of the training variance.
+    """
+    relative_path = next(path for p, m, path, _ in SEARCH_SPACE_SPECS if (p, m) == (problem, model))
+    path = EXPERIMENTS_SRC / "experiments" / relative_path
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "POD_VARIANCE_THRESHOLD"):
+            return f"auto (POD rank, {ast.literal_eval(node.value):.1%} variance)"
+    raise ValueError(f"{path}: no POD_VARIANCE_THRESHOLD")
+
+
+# Search-space choices that never change a model's parameter count; skipping
+# them keeps the enumeration of architecture choices small. The rollout
+# ``target`` (state or delta) keeps the architecture; for POD-DeepONets it picks
+# the basis, and the count uses the basis stored in the checkpoint.
+NON_ARCHITECTURE_KEYS = frozenset({
+    "activation", "batch_size", "epochs", "learning_rate", "loss", "seed", "weight_decay",
+    "domain_padding", "padding", "wall_padding", "target",
+})
+
+
+def _script(name: str):
+    """Import an experiment script (``experiments/<dir>/<file>.py``) as a module."""
+    import importlib
+
+    return importlib.import_module(f"experiments.{name}")
+
+
+def _deepxde_model(config: dict, payload: dict, meta):
+    """Rebuild a DeepONetTrainer network from its checkpoint's data dimensions."""
+    from chem_operator._models.deeponet import _network, _PODOnlyDeepONet
+    from chem_operator.models import DeepONetTrainingConfig, PODTransform
+
+    names = {field.name for field in dataclasses.fields(DeepONetTrainingConfig)}
+    settings = DeepONetTrainingConfig(**{key: value for key, value in config.items() if key in names})
+    architecture = payload["architecture"]
+    if payload.get("pod") is not None:
+        pod = PODTransform.from_state_dict(payload["pod"])
+        return _PODOnlyDeepONet(int(architecture["branch_width"]), pod, settings)
+    return _network(int(architecture["branch_width"]), int(architecture["trunk_width"]),
+                    int(architecture["output_width"]), settings)
+
+
+def _checkpoint_pod(payload: dict):
+    from chem_operator.models import PODTransform
+
+    return PODTransform.from_state_dict(payload["metadata"]["pod"])
+
+
+# (problem, model) -> (config, checkpoint payload, device) -> torch module. The
+# payload supplies data-dependent sizes (species, grid points, POD basis) that
+# the search space does not determine.
+MODEL_BUILDERS = {
+    **{
+        (problem, model): _deepxde_model
+        for problem in ("cstr_non_isothermal", "pfr_chain", "packed_bed_1d", "pipe_flow", "q2d_cmr")
+        for model in ("deeponet", "pod_deeponet")
+    },
+    ("cstr_non_isothermal", "fno"): lambda c, p, d: _script("cstr.fno").model_from_config(
+        c, d, int(p["metadata"]["input_channels"]) - 3),
+    ("pfr_chain", "fno"): lambda c, p, d: _script("pfr.fno").model_from_config(
+        c, d, int(p["metadata"]["output_channels"]) - 3),
+    ("packed_bed_1d", "fno"): lambda c, p, d: _script("packed_bed_1d.fno").model_from_config(
+        c, d, int(p["metadata"]["output_channels"])),
+    ("pipe_flow", "fno_data"): lambda c, p, d: _script("pipe_flow.fno").model_from_config(c, d),
+    ("pipe_flow", "fno_physics"): lambda c, p, d: _script("pipe_flow.fno").model_from_config(c, d),
+    **{
+        ("pipe_flow", f"physics_deeponet_{variant}"): lambda c, p, d: _script(
+            "pipe_flow.physics_deeponet").model_from_config(c, d)
+        for variant in ("data", "physics")
+    },
+    ("q2d_cmr", "fno"): lambda c, p, d: _script("q2d.fno").model_from_config(c, d),
+    # ("q2d_cmr", "tfno"): lambda c, p, d: _script("q2d.tfno").model_from_config(c, d),
+    # ("q2d_cmr", "uno"): lambda c, p, d: _script("q2d.uno").model_from_config(c, d),
+    **{
+        ("pipe_flow_transient", f"field_physics_fno_{variant}"): lambda c, p, d: _script(
+            "pipe_flow_transient.field_physics_fno").model_from_config(c, d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pipe_flow_transient", f"rollout_physics_deeponet_{variant}"): lambda c, p, d: _script(
+            "pipe_flow_transient.rollout_physics_deeponet").model_from_config(
+            c, int(p["metadata"]["n_radial"]), d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pipe_flow_transient", f"rollout_physics_pod_deeponet_{variant}"): lambda c, p, d: _script(
+            "pipe_flow_transient.rollout_physics_pod_deeponet").model_from_config(
+            c, int(p["metadata"]["n_radial"]), _checkpoint_pod(p), d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pipe_flow_transient", f"rollout_physics_fno_{variant}"): lambda c, p, d: _script(
+            "pipe_flow_transient.rollout_physics_fno").model_from_config(
+            c, int(p["metadata"]["n_radial"]), d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pipe_flow_transient", f"field_physics_deeponet_{variant}"): lambda c, p, d: _script(
+            "pipe_flow_transient.field_physics_deeponet").model_from_config(
+            c, tuple(p["metadata"]["field_shape"]), d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pipe_flow_transient", f"field_physics_pod_deeponet_{variant}"): lambda c, p, d: _script(
+            "pipe_flow_transient.field_physics_pod_deeponet").model_from_config(
+            c, _checkpoint_pod(p), d)
+        for variant in ("data", "physics")
+    },
+    # Normalizers are stored on the coupled models but hold no parameters.
+    **{
+        ("pfr_heat", f"fno_{variant}"): lambda c, p, d: _script("pfr_heat.fno").model_from_config(
+            c, None, None, d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pfr_heat", f"deeponet_fno_{variant}"): lambda c, p, d: _script(
+            "pfr_heat.deeponet_fno").model_from_config(c, None, None, d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pfr_heat", f"pod_deeponet_fno_{variant}"): lambda c, p, d: _script(
+            "pfr_heat.pod_deeponet_fno").model_from_config(c, _checkpoint_pod(p), None, None, d)
+        for variant in ("data", "physics")
+    },
+}
+
+
+def search_configurations(space: dict[str, SearchValue], base: dict) -> list[dict]:
+    """Every combination of the architecture choices in a search space.
+
+    Constants keep their value and ranges (optimizer and loss weights) take
+    their upper bound; neither changes the parameter count.
+    """
+    fixed = {name: value[1] if value[0] == "constant" else value[2]
+             for name, value in space.items() if value[0] != "choice"}
+    choices = {name: value[1] for name, value in space.items()
+               if value[0] == "choice" and name not in NON_ARCHITECTURE_KEYS}
+    fixed.update({name: value[1][0] for name, value in space.items()
+                  if value[0] == "choice" and name in NON_ARCHITECTURE_KEYS})
+    return [{**base, **fixed, **dict(zip(choices, combination))}
+            for combination in itertools.product(*choices.values())]
+
+
+def max_search_parameters(
+    problem: str, model: str, space: dict[str, SearchValue], manifest_path: Path | None
+) -> float:
+    """Largest parameter count over a search space's architecture choices.
+
+    Models are built on PyTorch's meta device, so no weights are allocated,
+    except PhysicsNeMo models, whose constructors read tensor values and are
+    built on the CPU.
+    Data-dependent sizes come from the selected run's checkpoint, so a row
+    without a run, or without a builder, gives NaN. The trained configuration
+    is rebuilt first and a warning is issued if it does not reproduce the
+    run's recorded ``parameter_count``.
+    """
+    builder = MODEL_BUILDERS.get((problem, model))
+    if builder is None or manifest_path is None:
+        return math.nan
+    import torch
+
+    member = run_member_dirs(manifest_path.parent)[0]
+    payload = torch.load(member / "checkpoint.pt", map_location="cpu", weights_only=True)
+    trained = json.loads((member / "best_config.json").read_text(encoding="utf-8"))
+    device = torch.device("meta")
+    try:
+        with device:
+            builder(trained, payload, device)
+    except RuntimeError:  # e.g. Tensor.item() inside a PhysicsNeMo constructor
+        device = torch.device("cpu")
+
+    def count(config: dict) -> int:
+        with device:
+            network = builder(config, payload, device)
+        return sum(parameter.numel() for parameter in network.parameters() if parameter.requires_grad)
+
+    expected = json.loads((member / "manifest.json").read_text(encoding="utf-8"))["parameter_count"]
+    if count(trained) != expected:
+        warnings.warn(
+            f"{problem}/{model}: rebuilding {member} gives {count(trained):,} parameters, "
+            f"not the recorded {expected:,}; the script may have changed since the run.",
+            stacklevel=2,
+        )
+    return float(max(count(config) for config in search_configurations(space, trained)))
+
+
+_ESCAPES = {"&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_",
+            "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}",
+            "^": r"\textasciicircum{}", "\\": r"\textbackslash{}"}
+
+
+def latex_text(value: str) -> str:
+    return "".join(_ESCAPES.get(char, char) for char in value)
+
+
+def test_metric(path: Path, metric: str, *, required: bool = True) -> float:
+    """Read exactly one aggregate test value of ``metric`` from a run's metrics.csv.
+
+    With ``required=False`` a metric the run does not record gives NaN.
+    """
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if not {"split", "metric", "value"}.issubset(reader.fieldnames or ()):
+            raise ValueError(f"{path}: expected split, metric, value columns")
+        values = [row["value"] for row in reader
+                  if row["split"] == "test" and row["metric"] == metric]
+    if not values and not required:
+        return math.nan
+    if len(values) != 1:
+        raise ValueError(f"{path}: expected one test {metric} metric, found {len(values)}")
+    value = float(values[0])
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{path}: invalid {metric} value {value!r}")
+    return value
+
+
+def run_member_dirs(run_dir: Path) -> list[Path]:
+    """Return the seed members of a run: the root if it holds metrics, plus children."""
+    members = [run_dir] if (run_dir / "metrics.csv").is_file() else []
+    seeds_dir = run_dir / "seeds"
+    if seeds_dir.is_dir():
+        for child in sorted(seeds_dir.iterdir(), key=lambda path: int(path.name) if path.name.isdigit() else -1):
+            manifest_path = child / "manifest.json"
+            if not child.is_dir() or not child.name.isdigit() or not manifest_path.is_file():
+                continue
+            if json.loads(manifest_path.read_text(encoding="utf-8")).get("status") == "completed":
+                members.append(child)
+    if not members:
+        raise ValueError(f"{run_dir}: no completed seed members")
+    return members
+
+
+def latest_run_paths(runs_dir: Path = DEFAULT_RUNS) -> list[tuple[str, str, Path]]:
+    """Select the newest completed run for each problem/model.
+
+    The glob is depth-anchored, so ``seeds/<seed>/manifest.json`` children are
+    never selected on their own. Test runs on a few cases (``--max-cases``)
+    and reduced-data ablation runs (``--train-fraction`` below 1) are skipped.
+    """
+    from chem_operator.experiments import manifest_train_fraction
+
+    selected: dict[tuple[str, str], tuple[datetime, Path]] = {}
+    for manifest_path in runs_dir.glob("*/*/*/manifest.json"):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("status") != "completed":
+            continue
+        if (manifest.get("provenance") or {}).get("max_cases") is not None:
+            continue
+        if manifest_train_fraction(manifest) < 1:
+            continue
+        problem, model = manifest_path.relative_to(runs_dir).parts[:2]
+        if manifest.get("problem_id") != problem or manifest.get("model_id") != model:
+            raise ValueError(f"{manifest_path}: problem/model does not match its directory")
+        created_at = datetime.fromisoformat(manifest["created_at"])
+        key = (problem, model)
+        if key not in selected or (created_at, str(manifest_path)) > (
+            selected[key][0], str(selected[key][1])
+        ):
+            selected[key] = (created_at, manifest_path)
+    problem_order = {name: index for index, name in enumerate(PROBLEM_NAMES)}
+    keys = sorted(selected, key=lambda key: (problem_order.get(key[0], len(problem_order)), *key))
+    return [(problem, model, selected[(problem, model)][1]) for problem, model in keys]
+
+
+DATA_TIME = r"$T_{\mathrm{data}}$ (s)"
+PREP_TIME = r"$T_{\mathrm{prep}}$ (s)"
+TUNE_TIME = r"$T_{\mathrm{tune}}$ (s)"
+TRAIN_TIME = r"$T_{\mathrm{train}}$ (s)"
+TUNE_TRAIN_TIME = r"$T_{\mathrm{tune}} + T_{\mathrm{train}}$ (s)"
+OFFLINE_TIME = r"$T_{\mathrm{offline}}$ (s)"
+INFERENCE_TIME = r"$T_{\mathrm{inf}}$ (s)"
+REFERENCE_TIME = r"$T_{\mathrm{ref}}$ (s)"
+BREAKEVEN = "N"
+EPOCH_TIME = "Training time per epoch (s)"
+TUNE_EPOCHS = r"$E_{\mathrm{tune}}$"
+TRAIN_EPOCHS = r"$E_{\mathrm{train}}$"
+EPOCH_COUNT_COLUMNS = {TUNE_EPOCHS, TRAIN_EPOCHS}
+ERROR = "Relative L2 Error"
+ERROR_STD = "Relative L2 Error (std)"
+NORMALIZED_ERROR = "Normalized Relative L2 Error"
+NORMALIZED_ERROR_STD = "Normalized Relative L2 Error (std)"
+ONE_STEP_ERROR = "One-step Relative L2 Error"
+ONE_STEP_ERROR_STD = "One-step Relative L2 Error (std)"
+# Each test error column, its standard-deviation column and its metrics.csv name.
+ERROR_COLUMNS = {
+    ERROR: (ERROR_STD, "relative_l2"),
+    NORMALIZED_ERROR: (NORMALIZED_ERROR_STD, "normalized_relative_l2"),
+    ONE_STEP_ERROR: (ONE_STEP_ERROR_STD, "one_step_relative_l2"),
+}
+ERROR_STDS = {error: std for error, (std, _) in ERROR_COLUMNS.items()}
+SEEDS = "Seeds"
+PARAMETERS = "Model parameters"
+MAX_PARAMETERS = "max " + PARAMETERS
+PARAMETER_COLUMNS = {PARAMETERS, MAX_PARAMETERS}
+IDENTITY_COLUMNS = ["Problem", "Dimension", "Model", "Model Library"]
+MODEL_COLUMNS = ["Problem", "Dimension", "Task", "Model", "Model Library"]
+STATS_COLUMNS = [*IDENTITY_COLUMNS, PARAMETERS, EPOCH_TIME,
+                 DATA_TIME, PREP_TIME, TUNE_TIME, TRAIN_TIME, INFERENCE_TIME,
+                 ERROR, NORMALIZED_ERROR, SEEDS]
+EPOCH_COLUMNS = [*MODEL_COLUMNS, TUNE_EPOCHS, TRAIN_EPOCHS]
+SECOND_COLUMNS = (DATA_TIME, PREP_TIME, TUNE_TIME, TRAIN_TIME, TUNE_TRAIN_TIME, OFFLINE_TIME,
+                  REFERENCE_TIME, INFERENCE_TIME)
+# Each seconds column also has a minutes twin, exported as its own comparison table.
+MINUTE_COLUMNS = {column: column.replace("(s)", "(min)") for column in SECOND_COLUMNS}
+TIME_COLUMNS = {*SECOND_COLUMNS, *MINUTE_COLUMNS.values()}
+# Headers already written in LaTeX, so render_table must not escape them.
+LATEX_HEADERS = {*TIME_COLUMNS, *EPOCH_COUNT_COLUMNS}
+NUMERIC_COLUMNS = {*ERROR_COLUMNS, *ERROR_STDS.values(), EPOCH_TIME, BREAKEVEN, *TIME_COLUMNS}
+RIGHT_ALIGNED_COLUMNS = {*NUMERIC_COLUMNS, *PARAMETER_COLUMNS, *EPOCH_COUNT_COLUMNS}
+COMPARISON_MODELS = ["DeepONet", "POD-DeepONet", "FNO"]
+COMPARISON_MODEL_SELECTIONS = {
+    "pipe_flow_transient": {
+        "field_physics_deeponet_data": "DeepONet",
+        "field_physics_pod_deeponet_data": "POD-DeepONet",
+        "field_physics_fno_data": "FNO",
+    },
+    "pfr_heat": {
+        "deeponet_fno_data": "DeepONet",
+        "pod_deeponet_fno_data": "POD-DeepONet",
+        "fno_data": "FNO",
+    },
+}
+RESIDUAL = "Residual on test set"
+PFR_HEAT_RESIDUALS = ("species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss")
+# Problem, model ID stem (+ "_data" / "_physics"), row label, and the test
+# metrics summed as the residual.
+PHYSICS_COMPARISONS = (
+    ("pipe_flow", "fno", "FNO", ("pde_loss", "boundary_loss")),
+    ("pipe_flow", "physics_deeponet", "DeepONet", ("pde_loss",)),
+    ("pipe_flow_transient", "field_physics_fno", "FNO", ("pde_loss", "boundary_loss")),
+    ("pipe_flow_transient", "field_physics_deeponet", "DeepONet", ("pde_loss", "boundary_loss")),
+    ("pipe_flow_transient", "field_physics_pod_deeponet", "POD-DeepONet", ("pde_loss", "boundary_loss")),
+    ("pipe_flow_transient", "rollout_physics_deeponet", "DeepONet (rollout)", ("pde_loss", "boundary_loss")),
+    ("pipe_flow_transient", "rollout_physics_pod_deeponet", "POD-DeepONet (rollout)", ("pde_loss", "boundary_loss")),
+    ("pipe_flow_transient", "rollout_physics_fno", "FNO (rollout)", ("pde_loss", "boundary_loss")),
+    ("pfr_heat", "fno", "FNO--FNO", PFR_HEAT_RESIDUALS),
+    ("pfr_heat", "deeponet_fno", "DeepONet--FNO", PFR_HEAT_RESIDUALS),
+    ("pfr_heat", "pod_deeponet_fno", "POD-DeepONet--FNO", PFR_HEAT_RESIDUALS),
+)
+RESIDUAL_METRICS = {
+    (problem, f"{stem}_{variant}"): metrics
+    for problem, stem, _, metrics in PHYSICS_COMPARISONS
+    for variant in ("data", "physics")
+}
+
+
+def _case_wall_times(path: Path) -> list[float]:
+    """Read every case's generation wall time without loading solution arrays."""
+    times = []
+    with h5py.File(path, "r") as handle:
+        for case in handle["cases"].values():
+            try:
+                seconds = float(json.loads(case.attrs["metadata"])["wall_time"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"{path}: missing or invalid case wall_time") from exc
+            if not math.isfinite(seconds) or seconds < 0:
+                raise ValueError(f"{path}: invalid case wall_time {seconds!r}")
+            times.append(seconds)
+    return times
+
+
+def _split_path(problem: str, split: str, datasets_dir: Path) -> Path:
+    directory, stem = PROBLEM_DATASETS[problem]
+    return datasets_dir / directory / f"{stem}_{split}.h5"
+
+
+def dataset_generation_seconds(problem: str, datasets_dir: Path = DEFAULT_DATASETS) -> float:
+    """Sum generation wall times over the train, valid, and test splits."""
+    return sum(sum(_case_wall_times(_split_path(problem, split, datasets_dir)))
+               for split in ("train", "valid", "test"))
+
+
+def reference_case_seconds(problem: str, datasets_dir: Path = DEFAULT_DATASETS) -> tuple[float, int]:
+    """Return the mean reference solver time per test case and the test case count."""
+    path = _split_path(problem, "test", datasets_dir)
+    times = _case_wall_times(path)
+    if not times:
+        raise ValueError(f"{path}: no test cases")
+    return statistics.fmean(times), len(times)
+
+
+def _valid_seconds(manifest_path: Path, timings: dict, name: str) -> float:
+    value = timings[name]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{manifest_path}: invalid {name} {value!r}")
+    return float(value)
+
+
+def _config_chain(manifest_path: Path):
+    """Yield a run's manifest, then that of each run its hyperparameters came from.
+
+    Follows ``provenance["train_config_source"]`` (``--no-tune --train-config
+    <run>``) back to the run that tuned. Yields ``(path, None)`` last when the
+    hyperparameters came from a JSON file, whose tuning is unknown.
+    """
+    seen = {manifest_path.resolve()}
+    path = manifest_path
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    while True:
+        yield path, manifest
+        source = (manifest.get("provenance") or {}).get("train_config_source")
+        if not source or source in {"tuning", "best"} or source.startswith("best:"):
+            return
+        if Path(source).is_file():
+            yield Path(source), None
+            return
+        source_path = Path(source) / "manifest.json"
+        if not source_path.is_file():
+            raise ValueError(f"{path}: train_config_source {source!r} is not a run directory")
+        if source_path.resolve() in seen:
+            raise ValueError(f"{manifest_path}: train_config_source cycle through {source}")
+        seen.add(source_path.resolve())
+        source_manifest = json.loads(source_path.read_text(encoding="utf-8"))
+        for key in ("problem_id", "model_id"):
+            if source_manifest.get(key) != manifest.get(key):
+                raise ValueError(f"{path}: train_config_source {source} has a different {key}")
+        path, manifest = source_path, source_manifest
+
+
+def tuning_seconds(manifest_path: Path) -> float:
+    """Return a run's tuning time, following ``train_config_source`` when it is 0.
+
+    Runs trained with ``--no-tune --train-config <run>`` before the runner
+    recorded inherited tuning time report 0, so the chain is followed back to
+    the run that tuned. Hyperparameters from a JSON file have an unknown tuning
+    cost and give NaN.
+    """
+    for path, manifest in _config_chain(manifest_path):
+        if manifest is None:
+            return math.nan
+        seconds = _valid_seconds(path, manifest["timings"], "tuning_seconds")
+        if seconds:
+            break
+    return seconds
+
+
+def tuning_epochs(manifest_path: Path) -> float:
+    """Return the epochs per tuning trial of the run that tuned a run's hyperparameters.
+
+    Gives NaN for hyperparameters from a JSON file and for runs that predate
+    the ``tuning_budget`` record.
+    """
+    *_, (path, manifest) = _config_chain(manifest_path)
+    epochs = None if manifest is None else (manifest.get("tuning_budget") or {}).get("epochs")
+    if epochs is None:
+        return math.nan
+    if not isinstance(epochs, int) or isinstance(epochs, bool) or epochs <= 0:
+        raise ValueError(f"{path}: invalid tuning epoch count {epochs!r}")
+    return epochs
+
+
+def preprocessing_seconds(manifest_path: Path) -> float:
+    """Return a run's one-time preprocessing time, T_prep.
+
+    It is recorded once per run, on the parent of a multi-seed run. Runs that
+    record ``evaluation_seconds`` but no ``preprocessing_seconds`` had nothing
+    to preprocess and give 0; runs from before either was recorded give NaN.
+    """
+    timings = json.loads(manifest_path.read_text(encoding="utf-8"))["timings"]
+    if "preprocessing_seconds" in timings:
+        return _valid_seconds(manifest_path, timings, "preprocessing_seconds")
+    return 0.0 if "evaluation_seconds" in timings else math.nan
+
+
+def _member_metrics(manifest_path: Path) -> dict[str, object]:
+    """Read parameters, epochs, train/inference seconds, and test errors of one member.
+
+    ``executed_epochs`` is None for runs from before it was recorded, and an
+    error the run does not record is NaN; the relative L2 error is required.
+    """
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    metadata = manifest["training_metadata"]
+    epochs = metadata["config"]["epochs"]
+    executed = metadata.get("executed_epochs")
+    parameters = manifest["parameter_count"]
+    for name, count in (("training epoch", epochs), ("executed epoch", executed), ("parameter", parameters)):
+        if count is None and name == "executed epoch":
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            raise ValueError(f"{manifest_path}: invalid {name} count {count!r}")
+    timings = manifest["timings"]
+    metrics_path = manifest_path.with_name("metrics.csv")
+    return {
+        "parameters": parameters,
+        "configured_epochs": epochs,
+        "executed_epochs": executed,
+        "train_seconds": _valid_seconds(manifest_path, timings, "final_training_seconds"),
+        "inference_seconds": _valid_seconds(manifest_path, timings, "inference_seconds"),
+        **{error: test_metric(metrics_path, metric, required=error == ERROR)
+           for error, (_, metric) in ERROR_COLUMNS.items()},
+    }
+
+
+def executed_epoch_range(counts: list[int | None]) -> int | str | float:
+    """Members' executed epochs: one count, ``min--max``, or NaN if any is unrecorded."""
+    if any(count is None for count in counts):
+        return math.nan
+    low, high = min(counts), max(counts)
+    return low if low == high else f"{low}--{high}"
+
+
+def run_metrics(manifest_path: Path) -> dict[str, float | int | str]:
+    """Read the metrics used in all table views from one selected run.
+
+    Tuning time and epochs come from the parent manifest once (or the run its
+    hyperparameters came from, see :func:`tuning_seconds`), and so does the
+    preprocessing time. Training time, inference time, and each test error are
+    averaged over the run's seed members, and each error's sample standard
+    deviation is reported alongside the member count. An error that any member
+    does not record is NaN. Training time per epoch divides by the executed
+    epochs, or by the configured epochs for members that did not record them.
+    """
+    members = [_member_metrics(member / "manifest.json")
+               for member in run_member_dirs(manifest_path.parent)]
+    parameters = {member["parameters"] for member in members}
+    if len(parameters) != 1:
+        raise ValueError(f"{manifest_path}: seed members disagree on parameter_count {sorted(parameters)}")
+    record = {
+        PARAMETERS: parameters.pop(),
+        TUNE_EPOCHS: tuning_epochs(manifest_path),
+        TRAIN_EPOCHS: executed_epoch_range([member["executed_epochs"] for member in members]),
+        EPOCH_TIME: statistics.fmean(
+            member["train_seconds"] / (member["executed_epochs"] or member["configured_epochs"])
+            for member in members
+        ),
+        PREP_TIME: preprocessing_seconds(manifest_path),
+        TUNE_TIME: tuning_seconds(manifest_path),
+        TRAIN_TIME: statistics.fmean(member["train_seconds"] for member in members),
+        INFERENCE_TIME: statistics.fmean(member["inference_seconds"] for member in members),
+        SEEDS: len(members),
+    }
+    for error, std in ERROR_STDS.items():
+        values = [member[error] for member in members]
+        if any(math.isnan(value) for value in values):
+            record[error] = record[std] = math.nan
+        else:
+            record[error] = statistics.fmean(values)
+            record[std] = statistics.stdev(values) if len(values) > 1 else 0.0
+    return record
+
+
+def run_residual(manifest_path: Path, metrics: tuple[str, ...]) -> float:
+    """Average the sum of a run's test physics losses over its seed members.
+
+    NaN when a member does not record one of them, as in older runs that
+    record the physics losses under other names (``physics_loss``,
+    ``constraint_loss``).
+    """
+    return statistics.fmean(
+        sum(test_metric(member / "metrics.csv", metric, required=False) for metric in metrics)
+        for member in run_member_dirs(manifest_path.parent)
+    )
+
+
+BEST_CONFIG_PREFIX = "best_config:"
+
+
+def best_config_column(name: str) -> str:
+    """Frame column for a trained hyperparameter, kept apart from search-space columns."""
+    return BEST_CONFIG_PREFIX + name
+
+
+def display_name(column: str) -> str:
+    return column.removeprefix(BEST_CONFIG_PREFIX)
+
+
+def format_config_value(value: object) -> str:
+    """Format a trained hyperparameter like a search-space constant (3 s.f. floats)."""
+    if isinstance(value, float):
+        return f"{value:.3g}"
+    return str(value)
+
+
+def run_best_config(manifest_path: Path) -> dict[str, str]:
+    """Read the trained hyperparameters shared by a run's seed members.
+
+    Members must agree on every key both configs name except ``seed``; the seed column lists each
+    member's seed when the run has more than one.
+    """
+    run_dir = manifest_path.parent
+    config = json.loads((run_dir / "best_config.json").read_text(encoding="utf-8"))
+    members = run_member_dirs(run_dir)
+    seeds = []
+    for member in members:
+        member_config = json.loads((member / "best_config.json").read_text(encoding="utf-8"))
+        # Members store the trainer's full config (e.g. display_every), so only
+        # keys named by both sides are compared, as in config_differences.
+        differing = sorted(key for key in config.keys() & member_config.keys()
+                           if key != "seed" and config[key] != member_config[key])
+        if differing:
+            raise ValueError(f"{member}: best_config differs from {run_dir} in {differing}")
+        if "seed" in member_config:
+            seeds.append(member_config["seed"])
+    formatted = {name: format_config_value(value) for name, value in config.items() if name != "seed"}
+    if seeds:
+        formatted["seed"] = ",".join(str(seed) for seed in seeds)
+    return formatted
+
+
+def format_error_cell(mean: object, std: object, count: object) -> str:
+    """Format an error as ``mean`` or ``mean $\\pm$ std`` for multi-seed runs."""
+    if pd.isna(mean):
+        return "-"
+    if pd.isna(count) or int(count) <= 1 or pd.isna(std):
+        return f"{mean:.3g}"
+    return rf"{mean:.3g} $\pm$ {std:.2g}"
+
+
+def row_exponent(means: pd.Series) -> int:
+    """Pick the smallest decimal exponent among a row's means so each keeps three digits."""
+    valid = [float(value) for value in means if not pd.isna(value) and float(value) != 0]
+    if not valid:
+        return 0
+    return min(math.floor(math.log10(abs(value))) for value in valid)
+
+
+def format_scaled_error_cell(
+    mean: object, std: object, count: object, exponent: int, *, bold: bool = False
+) -> str:
+    """Format an error as ``$m.mm(s.ss)$`` scaled by a row-wide power of ten.
+
+    The standard deviation sits in parentheses after the mean and shares its
+    scale. Single-seed runs omit it; the lowest error in a row is set in bold.
+    """
+    if pd.isna(mean):
+        return "-"
+    scale = 10 ** exponent
+    body = f"{float(mean) / scale:.2f}"
+    if not (pd.isna(count) or int(count) <= 1 or pd.isna(std)):
+        body += f"({float(std) / scale:.2f})"
+    if bold:
+        body = rf"\mathbf{{{body}}}"
+    return f"${body}$"
+
+
+def format_search_value(value: SearchValue) -> str:
+    """Format a search-space value using the paper's compact notation."""
+    kind = value[0]
+    if kind == "constant":
+        item = value[1]
+        return f"{item:g}" if isinstance(item, float) else str(item)
+    if kind == "choice":
+        return "(" + ",".join(f"{item:g}" if isinstance(item, float) else str(item)
+                              for item in value[1]) + ")"
+    lower, upper = value[1:]
+    prefix = "L" if kind == "loguniform" else ""
+    return f"{prefix}[{lower:g},{upper:g}]"
+
+
+def build_model_dataframe(
+    runs_dir: Path = DEFAULT_RUNS,
+    datasets_dir: Path = DEFAULT_DATASETS,
+    search_spaces: list[SearchSpaceRow] | None = None,
+) -> pd.DataFrame:
+    """Build one wide row per search-space problem/model, including models without runs.
+
+    Runs of models with no ``SEARCH_SPACE_SPECS`` entry are ignored.
+    """
+    spaces = search_space_rows() if search_spaces is None else search_spaces
+    variables = list(dict.fromkeys(name for _, _, space in spaces for name in space))
+    space_by_key = {(problem, model): space for problem, model, space in spaces}
+    if len(space_by_key) != len(spaces):
+        raise ValueError("Duplicate problem/model in search spaces")
+    runs = {(problem, model): path for problem, model, path in latest_run_paths(runs_dir)}
+    keys = list(space_by_key)
+    problems = list(dict.fromkeys(problem for problem, _ in keys))
+    data_times = {problem: dataset_generation_seconds(problem, datasets_dir) for problem in problems}
+    test_cases = {problem: reference_case_seconds(problem, datasets_dir) for problem in problems}
+    records = []
+    config_variables: dict[str, None] = {}
+    for problem, model in keys:
+        record = {
+            "problem_id": problem,
+            "model_id": model,
+            "Problem": PROBLEM_NAMES[problem],
+            "Dimension": PROBLEM_DIMENSIONS[problem],
+            "Task": ROW_TASKS.get((problem, model), "Unknown"),
+            "Model": ROW_MODEL_NAMES.get(
+                (problem, model), MODEL_NAMES.get(model, model.replace("_", " "))
+            ),
+            "Model Library": model_library(problem, model),
+            DATA_TIME: data_times[problem],
+            REFERENCE_TIME: test_cases[problem][0],
+        }
+        if (problem, model) in space_by_key:
+            record[MAX_PARAMETERS] = max_search_parameters(
+                problem, model, space_by_key[(problem, model)], runs.get((problem, model))
+            )
+        if (problem, model) in runs:
+            record.update(run_metrics(runs[(problem, model)]))
+            if (problem, model) in RESIDUAL_METRICS:
+                record[RESIDUAL] = run_residual(runs[(problem, model)], RESIDUAL_METRICS[(problem, model)])
+            for name, value in run_best_config(runs[(problem, model)]).items():
+                config_variables.setdefault(best_config_column(name))
+                record[best_config_column(name)] = value
+        space = space_by_key.get((problem, model), {})
+        record.update({name: format_search_value(value) for name, value in space.items()})
+        if space.get("latent_width") == POD_RANK_PLACEHOLDER:
+            record["latent_width"] = pod_rank_label(problem, model)
+        records.append(record)
+    # Search-space and trained-hyperparameter columns must stay after INFERENCE_TIME.
+    columns = ["problem_id", "model_id", "Problem", "Dimension", "Task", "Model",
+               "Model Library", ERROR, ERROR_STD, NORMALIZED_ERROR, NORMALIZED_ERROR_STD,
+               ONE_STEP_ERROR, ONE_STEP_ERROR_STD, SEEDS, PARAMETERS, MAX_PARAMETERS,
+               TUNE_EPOCHS, TRAIN_EPOCHS, EPOCH_TIME, RESIDUAL, DATA_TIME, PREP_TIME,
+               TUNE_TIME, TRAIN_TIME, TUNE_TRAIN_TIME, OFFLINE_TIME, REFERENCE_TIME, BREAKEVEN,
+               INFERENCE_TIME, *variables, *config_variables]
+    frame = pd.DataFrame.from_records(records, columns=columns)
+    frame[INFERENCE_TIME] = frame[INFERENCE_TIME] / frame["problem_id"].map(
+        {problem: count for problem, (_, count) in test_cases.items()}
+    )
+    frame[TUNE_TRAIN_TIME] = frame[TUNE_TIME] + frame[TRAIN_TIME]
+    # Runs from before T_prep was recorded count it as 0.
+    frame[OFFLINE_TIME] = frame[DATA_TIME] + frame[PREP_TIME].fillna(0) + frame[TUNE_TRAIN_TIME]
+    frame[BREAKEVEN] = [
+        breakeven_evaluations(offline, reference, inference)
+        for offline, reference, inference in zip(
+            frame[OFFLINE_TIME], frame[REFERENCE_TIME], frame[INFERENCE_TIME]
+        )
+    ]
+    return frame
+
+
+def breakeven_evaluations(offline: float, reference: float, inference: float) -> float:
+    """Solve T_offline + N T_inf = N T_ref for whole evaluations N.
+
+    Gives ``inf`` when the surrogate is not faster than the reference solver
+    (N undefined) and NaN when an input is missing.
+    """
+    if any(pd.isna(value) for value in (offline, reference, inference)):
+        return math.nan
+    saving = float(reference) - float(inference)
+    if saving <= 0:
+        return math.inf
+    return float(math.ceil(float(offline) / saving))
+
+
+def format_time(value: float) -> str:
+    """Format seconds as plain digits: 3 significant figures, whole seconds from 1000 s."""
+    value = float(value)
+    if value == 0:
+        return "0"
+    if abs(value) >= 1000:
+        return f"{value:.0f}"
+    decimals = max(0, 2 - math.floor(math.log10(abs(value))))
+    text = f"{value:.{decimals}f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def format_table_value(value: object, column: str) -> str:
+    """Share value formatting between long and model-comparison tables."""
+    if pd.isna(value):
+        return "-"
+    if column == "Dimension":
+        return f"{value}D"
+    if column == BREAKEVEN:
+        return "--" if math.isinf(value) else f"{int(value):,}"
+    if column in PARAMETER_COLUMNS or column == SEEDS:
+        return f"{int(value):,}"
+    if column in EPOCH_COUNT_COLUMNS:
+        return value if isinstance(value, str) else str(int(value))
+    if column in TIME_COLUMNS or column == EPOCH_TIME:
+        return format_time(value)
+    if column in NUMERIC_COLUMNS:
+        return f"{value:.3g}"
+    return latex_text(str(value))
+
+
+def _error_cells(frame: pd.DataFrame, column: str = ERROR) -> pd.Series:
+    """Render an error column as mean ± std using the frame's std/seed columns."""
+    std = ERROR_STDS[column]
+    if std not in frame or SEEDS not in frame:
+        return frame[column].map(lambda value: format_table_value(value, column))
+    return pd.Series(
+        [format_error_cell(mean, deviation, count)
+         for mean, deviation, count in zip(frame[column], frame[std], frame[SEEDS])],
+        index=frame.index,
+    )
+
+
+def render_table(frame: pd.DataFrame, columns: list[str]) -> str:
+    """Format a selected DataFrame view as a booktabs LaTeX tabular."""
+    rendered = frame.loc[:, columns].copy()
+    for column in rendered:
+        rendered[column] = rendered[column].map(
+            lambda value: format_table_value(value, column)
+        )
+    for column in ERROR_STDS:
+        if column in columns:
+            rendered[column] = _error_cells(frame, column)
+    rendered = rendered.rename(columns={column: latex_text(display_name(column))
+                                       for column in columns if column not in LATEX_HEADERS})
+    alignment = "".join(
+        "r" if column in RIGHT_ALIGNED_COLUMNS
+        else "c" if column == "Dimension" or column not in MODEL_COLUMNS + STATS_COLUMNS
+        else "l"
+        for column in columns
+    )
+    return rendered.to_latex(index=False, escape=False,
+                             column_format=alignment)
+
+
+def _comparison_rows(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """Select one row per problem and comparison model, preferring plain FNO."""
+    candidates = frame.copy()
+    candidates["priority"] = candidates["Model"].eq("FNO (data)").astype(int)
+    candidates["Model"] = candidates["Model"].where(
+        candidates["Model"].isin([*COMPARISON_MODELS, "FNO (data)"])
+    ).replace({"FNO (data)": "FNO"})
+    for problem, models in COMPARISON_MODEL_SELECTIONS.items():
+        mask = candidates["problem_id"].eq(problem)
+        candidates.loc[mask, "Model"] = candidates.loc[mask, "model_id"].map(models)
+    selected = candidates.loc[candidates["Model"].notna(), ["Problem", "Model", *columns, "priority"]]
+    return selected.sort_values("priority", kind="stable").drop_duplicates(
+        ["Problem", "Model"], keep="first"
+    )
+
+
+def render_comparison_table(frame: pd.DataFrame, column: str) -> str:
+    """Render selected variants, with plain FNO preferred for other problems."""
+    is_error = column in ERROR_STDS
+    extra = [name for name in (ERROR_STDS.get(column), SEEDS) if is_error and name in frame]
+    selected = _comparison_rows(frame, [column, *extra])
+    comparison = selected.pivot(index="Problem", columns="Model", values=column)
+    comparison = comparison.reindex(index=list(PROBLEM_NAMES.values()), columns=COMPARISON_MODELS)
+    # Bold only rows with a real comparison; a row with a lone entry stays plain.
+    lowest_errors = (
+        comparison.eq(comparison.min(axis=1), axis=0)
+        & comparison.notna()
+        & comparison.notna().sum(axis=1).ge(2).to_numpy()[:, None]
+        if is_error else None
+    )
+    pivots = {name: selected.pivot(index="Problem", columns="Model", values=name)
+              .reindex(index=comparison.index, columns=COMPARISON_MODELS)
+              for name in extra}
+    exponents = comparison.apply(row_exponent, axis=1) if is_error else None
+    for model in COMPARISON_MODELS:
+        if is_error:
+            stds = pivots[ERROR_STDS[column]][model] if extra else [float("nan")] * len(comparison)
+            counts = pivots[SEEDS][model] if extra else [1] * len(comparison)
+            comparison[model] = [
+                format_scaled_error_cell(mean, std, count, exponent, bold=bold)
+                for mean, std, count, exponent, bold in zip(
+                    comparison[model], stds, counts, exponents, lowest_errors[model]
+                )
+            ]
+        else:
+            comparison[model] = comparison[model].map(lambda value: format_table_value(value, column))
+    comparison = comparison.reset_index()
+    if is_error:
+        comparison["Problem"] = [
+            rf"{latex_text(problem)} ($\times 10^{{{exponent}}}$)"
+            for problem, exponent in zip(comparison["Problem"], exponents)
+        ]
+    else:
+        comparison["Problem"] = comparison["Problem"].map(latex_text)
+    comparison.columns.name = None
+    alignment = "@{}l" + ("r" if column in RIGHT_ALIGNED_COLUMNS else "c") * 3 + "@{}"
+    return comparison.to_latex(index=False, escape=False, column_format=alignment)
+
+
+def format_scientific(value: object, *, bold: bool = False) -> str:
+    """Format seconds as ``$m.mm\\times10^{e}$`` (3 s.f.), or ``-`` when missing."""
+    if pd.isna(value):
+        return "-"
+    mantissa, exponent = f"{float(value):.2e}".split("e")
+    body = mantissa if int(exponent) == 0 else rf"{mantissa}\times10^{{{int(exponent)}}}"
+    if bold:
+        body = rf"\mathbf{{{body}}}"
+    return f"${body}$"
+
+
+def render_latency_table(frame: pd.DataFrame) -> str:
+    """Render T_ref beside each comparison model's T_inf, both per test case.
+
+    A T_inf cell is bold when it beats T_ref; the T_ref cell is bold when it
+    beats every surrogate in its row.
+    """
+    problems = list(PROBLEM_NAMES.values())
+    inference = (_comparison_rows(frame, [INFERENCE_TIME])
+                 .pivot(index="Problem", columns="Model", values=INFERENCE_TIME)
+                 .reindex(index=problems, columns=COMPARISON_MODELS))
+    reference = frame.groupby("Problem")[REFERENCE_TIME].first().reindex(problems)
+    lines = [
+        r"\begin{tabular}{@{}lrrrr@{}}",
+        r"\toprule",
+        rf" &  & \multicolumn{{{len(COMPARISON_MODELS)}}}{{c}}{{{INFERENCE_TIME}}} \\",
+        rf"\cmidrule(lr){{3-{2 + len(COMPARISON_MODELS)}}}",
+        " & ".join(["Problem", REFERENCE_TIME, *map(latex_text, COMPARISON_MODELS)]) + r" \\",
+        r"\midrule",
+    ]
+    for problem in problems:
+        ref = reference[problem]
+        surrogates = inference.loc[problem].dropna()
+        ref_bold = not pd.isna(ref) and not surrogates.empty and bool((ref < surrogates).all())
+        cells = [latex_text(problem), format_scientific(ref, bold=ref_bold)]
+        cells.extend(
+            format_scientific(value, bold=not pd.isna(value) and not pd.isna(ref) and value < ref)
+            for value in inference.loc[problem]
+        )
+        lines.append(" & ".join(cells) + r" \\")
+    lines.extend([r"\bottomrule", r"\end{tabular}", ""])
     return "\n".join(lines)
 
 
-def _is_zero_sentinel(value: Any) -> bool:
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, (int, float)):
-        return value == 0
-    if isinstance(value, str):
-        return value.strip() in {"0", "0.0"}
-    return False
+def render_physics_table(frame: pd.DataFrame) -> str:
+    """Render each data/physics model pair's error, test residual, and epoch time.
 
-
-def _fmt_range_bound(value: float) -> str:
-    if not math.isfinite(value):
-        return "--"
-    if value == 0.0:
-        return "0"
-    if abs(value) < 1.0e-3 or abs(value) >= 1.0e5:
-        return _fmt_sci_number(value)
-    return f"{value:g}"
-
-
-def format_search_space_value(name: str, value: Any) -> str:
-    """Format a hyperparameter search-space value for ``search_space.tex``."""
-    auto_pod = (
-        rf"auto (POD rank at $\tau_{{\mathrm{{POD}}}}={POD_VARIANCE_THRESHOLD_PCT:.1f}\%$)"
-    )
-    if isinstance(value, (Choice, Grid)):
-        vals = ", ".join(format_search_space_value(name, v) for v in value.values)
-        return r"\{" + vals + r"\}"
-    if isinstance(value, Constant):
-        return format_search_space_value(name, value.value)
-    if isinstance(value, (Uniform, LogUniform)):
-        return f"$[{_fmt_range_bound(float(value.low))}, {_fmt_range_bound(float(value.high))}]$"
-    if hasattr(value, "categories"):
-        items = list(value.categories)
-        if len(items) == 1:
-            return format_search_space_value(name, items[0])
-        vals = ", ".join(format_search_space_value(name, v) for v in items)
-        return r"\{" + vals + r"\}"
-    if (
-        not isinstance(value, (str, bytes))
-        and hasattr(value, "lower")
-        and hasattr(value, "upper")
-        and not callable(value.lower)
-        and not callable(value.upper)
-    ):
-        return f"$[{_fmt_range_bound(float(value.lower))}, {_fmt_range_bound(float(value.upper))}]$"
-    if isinstance(value, (list, tuple)):
-        if len(value) == 1:
-            return format_search_space_value(name, value[0])
-        return r"\{" + ", ".join(format_search_space_value(name, v) for v in value) + r"\}"
-    if name == "latent_width" and _is_zero_sentinel(value):
-        return auto_pod
-    return escape_latex(value)
-
-
-def render_stats_table(summaries: Sequence[RunSummary]) -> str:
-    headers = (
-        "Problem",
-        "Task",
-        "Model",
-        "Seeds",
-        r"Rel.\ $L_2$ (phys.)",
-        r"Norm.\ Rel.\ $L_2$",
-        "Params",
-        r"$T_{\mathrm{prep}}$ (s)",
-        r"$T_{\mathrm{tune}} + T_{\mathrm{train}}$ (s)",
-        r"$T_{\mathrm{inf}}$ (s)",
-    )
-    rows = [
-        (
-            escape_latex(s.problem_id),
-            escape_latex(s.task_label),
-            escape_latex(s.model_id),
-            str(s.seed_count),
-            _fmt_mean_std(s.relative_l2, sci=True),
-            _fmt_mean_std(s.normalized_relative_l2, sci=True),
-            f"{s.parameter_count:,}",
-            _fmt_seconds(s.preprocessing_seconds),
-            _fmt_seconds(s.tune_plus_train_seconds),
-            _fmt_seconds_summary(s.inference_seconds),
-        )
-        for s in summaries
+    Pairs without runs stay in the table with ``-`` cells.
+    """
+    keys = [(problem, f"{stem}_{variant}")
+            for problem, stem, _, _ in PHYSICS_COMPARISONS for variant in ("data", "physics")]
+    rows = frame.set_index(["problem_id", "model_id"]).reindex(keys)
+    lines = [
+        r"\begin{tabular}{@{}llrrcc@{}}",
+        r"\toprule",
+        " & ".join(["Problem", "Model", "Rel. L2 (data)", "Rel. L2 (physics)",
+                    "Residual on test set (data / physics)",
+                    "Time per epoch (s) (data / physics)"]) + r" \\",
     ]
-    return _booktabs_table(headers, "lllrrrrrrr", rows)
-
-
-def render_epochs_table(summaries: Sequence[RunSummary]) -> str:
-    headers = (
-        "Problem",
-        "Task",
-        "Model",
-        r"$E_{\mathrm{tune}}$",
-        r"$E_{\mathrm{train}}$ (exec.)",
-        r"$E_{\mathrm{train}}$ (cfg.)",
-    )
-    rows = [
-        (
-            escape_latex(s.problem_id),
-            escape_latex(s.task_label),
-            escape_latex(s.model_id),
-            str(s.tune_epochs) if s.tune_epochs is not None else "--",
-            _fmt_epochs(s.executed_epochs_min, s.executed_epochs_max),
-            str(s.configured_final_epochs) if s.configured_final_epochs is not None else "--",
-        )
-        for s in summaries
-    ]
-    return _booktabs_table(headers, "lllrrr", rows)
-
-
-def render_relative_l2_table(summaries: Sequence[RunSummary]) -> str:
-    headers = (
-        "Problem",
-        "Task",
-        "Model",
-        "Seeds",
-        r"Physical Rel.\ $L_2$",
-        r"Normalized Rel.\ $L_2$",
-    )
-    rows = [
-        (
-            escape_latex(s.problem_id),
-            escape_latex(s.task_label),
-            escape_latex(s.model_id),
-            str(s.seed_count),
-            _fmt_mean_std(s.relative_l2, sci=True),
-            _fmt_mean_std(s.normalized_relative_l2, sci=True),
-        )
-        for s in summaries
-    ]
-    return _booktabs_table(headers, "lllrrr", rows)
-
-
-def render_parameters_table(summaries: Sequence[RunSummary]) -> str:
-    headers = ("Problem", "Task", "Model", "Trainable Parameters")
-    rows = [
-        (
-            escape_latex(s.problem_id),
-            escape_latex(s.task_label),
-            escape_latex(s.model_id),
-            f"{s.parameter_count:,}",
-        )
-        for s in summaries
-    ]
-    return _booktabs_table(headers, "lllr", rows)
-
-
-def render_training_time_table(summaries: Sequence[RunSummary]) -> str:
-    headers = (
-        "Problem",
-        "Task",
-        "Model",
-        r"$T_{\mathrm{prep}}$ (s)",
-        r"$T_{\mathrm{tune}}$ (s)",
-        r"$T_{\mathrm{train}}$ (s)",
-        r"$T_{\mathrm{prep}} + T_{\mathrm{tune}} + T_{\mathrm{train}}$ (s)",
-    )
-    rows = [
-        (
-            escape_latex(s.problem_id),
-            escape_latex(s.task_label),
-            escape_latex(s.model_id),
-            _fmt_seconds(s.preprocessing_seconds),
-            _fmt_seconds(s.tuning_seconds),
-            _fmt_seconds_summary(s.final_training_seconds),
-            _fmt_seconds(s.prep_tune_train_seconds),
-        )
-        for s in summaries
-    ]
-    return _booktabs_table(headers, "lllrrrr", rows)
-
-
-def render_inference_time_table(summaries: Sequence[RunSummary]) -> str:
-    headers = ("Problem", "Task", "Model", "Seeds", r"$T_{\mathrm{inf}}$ (s)")
-    rows = [
-        (
-            escape_latex(s.problem_id),
-            escape_latex(s.task_label),
-            escape_latex(s.model_id),
-            str(s.seed_count),
-            _fmt_seconds_summary(s.inference_seconds),
-        )
-        for s in summaries
-    ]
-    return _booktabs_table(headers, "lllrr", rows)
-
-
-def render_breakeven_table(summaries: Sequence[RunSummary]) -> str:
-    headers = (
-        "Problem",
-        "Task",
-        "Model",
-        r"$T_{\mathrm{offline}}$ (s)",
-        r"$T_{\mathrm{ref}}$ (s/case)",
-        r"$T_{\mathrm{inf}}$ (s/case)",
-        r"Break-even $N^*$",
-    )
-    rows = []
-    for s in summaries:
-        t_ref = s.reference_case_seconds
-        t_inf = s.inference_per_case_seconds
-        t_off = s.offline_seconds
-        if t_off is not None and t_ref is not None and t_inf is not None and t_ref > t_inf:
-            breakeven = f"{t_off / (t_ref - t_inf):,.1f}"
-        else:
-            breakeven = "--"
-        rows.append(
-            (
-                escape_latex(s.problem_id),
-                escape_latex(s.task_label),
-                escape_latex(s.model_id),
-                _fmt_seconds(t_off),
-                _fmt_seconds(t_ref),
-                _fmt_seconds(t_inf),
-                breakeven,
-            )
-        )
-    return _booktabs_table(headers, "lllrrrr", rows)
-
-
-def render_model_configs_table(summaries: Sequence[RunSummary]) -> str:
-    headers = ("Problem", "Task", "Model", "Seeds", "Selected Configuration")
-    rows = []
-    for s in summaries:
-        pairs = [
-            f"{escape_latex(k)}={format_search_space_value(str(k), v)}"
-            for k, v in sorted(s.best_config.items())
-            if k not in ("seed",)
+    previous = None
+    for problem, stem, label, _ in PHYSICS_COMPARISONS:
+        data, physics = rows.loc[(problem, f"{stem}_data")], rows.loc[(problem, f"{stem}_physics")]
+        if problem != previous:
+            lines.append(r"\midrule")
+        cells = [
+            latex_text(PROBLEM_NAMES[problem]) if problem != previous else "",
+            latex_text(label),
+            *(format_error_cell(row[ERROR], row[ERROR_STD], row[SEEDS]) for row in (data, physics)),
+            f"{format_scientific(data[RESIDUAL])} / {format_scientific(physics[RESIDUAL])}",
+            " / ".join(format_table_value(row[EPOCH_TIME], EPOCH_TIME) for row in (data, physics)),
         ]
-        rows.append(
-            (
-                escape_latex(s.problem_id),
-                escape_latex(s.task_label),
-                escape_latex(s.model_id),
-                str(s.seed_count),
-                ", ".join(pairs) if pairs else "--",
-            )
-        )
-    return _booktabs_table(headers, "lllrl", rows)
+        lines.append(" & ".join(cells) + r" \\")
+        previous = problem
+    lines.extend([r"\bottomrule", r"\end{tabular}", ""])
+    return "\n".join(lines)
 
 
-def render_search_space_table(
-    entries: Sequence[tuple[str, str, str, Mapping[str, Any]]],
-) -> str:
-    """Render hyperparameter search-space definitions with explicit POD rank labels."""
-    headers = ("Problem", "Task", "Model", "Parameter", "Search Range / Value")
-    rows = []
-    for problem_id, task_label, model_id, space in entries:
-        for param_name, spec in sorted(space.items()):
-            rows.append(
-                (
-                    escape_latex(problem_id),
-                    escape_latex(task_label),
-                    escape_latex(model_id),
-                    escape_latex(param_name),
-                    format_search_space_value(str(param_name), spec),
-                )
-            )
-    return _booktabs_table(headers, "lllll", rows)
+def render_rollout_table(frame: pd.DataFrame) -> str:
+    """Render each rollout model's one-step and full-rollout test errors.
+
+    One-step errors are teacher-forced: each step starts from the reference
+    state. Rollout errors feed every prediction back in over the whole
+    trajectory; the normalized one is the test counterpart of the rollouts'
+    selection metric. Models without runs stay in the table with ``-`` cells.
+    """
+    lines = [
+        r"\begin{tabular}{@{}llrrr@{}}",
+        r"\toprule",
+        " & ".join(["Problem", "Model", "One-step rel. L2", "Rollout rel. L2",
+                    "Rollout normalized rel. L2"]) + r" \\",
+        r"\midrule",
+    ]
+    previous = None
+    for _, row in frame.loc[frame["Task"].eq("rollout")].iterrows():
+        cells = [
+            latex_text(row["Problem"]) if row["Problem"] != previous else "",
+            latex_text(row["Model"]),
+            *(format_error_cell(row[error], row[ERROR_STDS[error]], row[SEEDS])
+              for error in (ONE_STEP_ERROR, ERROR, NORMALIZED_ERROR)),
+        ]
+        lines.append(" & ".join(cells) + r" \\")
+        previous = row["Problem"]
+    lines.extend([r"\bottomrule", r"\end{tabular}", ""])
+    return "\n".join(lines)
 
 
-def _describe_parameter_spec(spec: ParameterSpec) -> tuple[str, str]:
-    if isinstance(spec, Constant):
-        return ("Constant", escape_latex(spec.value))
-    if isinstance(spec, Uniform):
-        return ("Uniform", f"$[{spec.low:g}, {spec.high:g}]$")
-    if isinstance(spec, LogUniform):
-        return ("Log-uniform", f"$[{spec.low:g}, {spec.high:g}]$")
-    if isinstance(spec, Normal):
-        desc = f"$\\mathcal{{N}}({spec.mean:g}, {spec.std:g}^2)$"
-        if spec.clip is not None:
-            desc += f" clipped to $[{spec.clip[0]:g}, {spec.clip[1]:g}]$"
-        return ("Normal", desc)
-    if isinstance(spec, Choice):
-        vals = ", ".join(escape_latex(v) for v in spec.values)
-        return ("Choice", r"\{" + vals + r"\}")
-    if isinstance(spec, Grid):
-        vals = ", ".join(escape_latex(v) for v in spec.values)
-        return ("Grid", r"\{" + vals + r"\}")
-    if isinstance(spec, CallableSample):
-        return ("Callable", "Custom sampler")
-    return (escape_latex(type(spec).__name__), escape_latex(spec))
+def training_variant(frame: pd.DataFrame, variant: str) -> pd.DataFrame:
+    """Rows of one training variant, without the " (variant)" suffix in Model.
+
+    Models with no physics variant train on data only, so the data view keeps
+    them too.
+    """
+    suffix = f" ({variant})"
+    if variant == "data":
+        selected = frame.loc[~frame["Model"].str.endswith(" (physics)")].copy()
+    else:
+        selected = frame.loc[frame["Model"].str.endswith(suffix)].copy()
+    selected["Model"] = selected["Model"].str.removesuffix(suffix)
+    return selected
 
 
-def render_sampled_parameter_table(
-    parameter_space: Mapping[str, ParameterSpec],
-    *,
-    units: Mapping[str, str] | None = None,
-) -> str:
-    """Render a ``booktabs`` sampled-parameter table with zero vertical rules."""
-    headers = ("Parameter", "Distribution", "Range / Values", "Unit")
-    rows = []
-    for name, spec in parameter_space.items():
-        dist, range_desc = _describe_parameter_spec(spec)
-        unit = (units or {}).get(name, "--")
-        rows.append((escape_latex(name), dist, range_desc, escape_latex(unit)))
-    return _booktabs_table(headers, "llll", rows)
+def comparison_filename(column: str) -> str:
+    """Convert a display column, including LaTeX timing labels, to a filename."""
+    plain = re.sub(r"\\[A-Za-z]+", "", display_name(column))
+    name = re.sub(r"[^A-Za-z0-9]+", "_", plain).strip("_")
+    return f"{name}.tex"
 
 
 def export_tables(
-    runs_root: str | Path,
-    output_dir: str | Path,
-    *,
-    min_seeds: int | None = None,
-    include_exploratory: bool = False,
-    datasets_root: str | Path | None = None,
-    reference_case_seconds_by_problem: Mapping[str, float] | None = None,
-    test_case_count_by_problem: Mapping[str, int] | None = None,
-    sampled_spaces: Mapping[str, Mapping[str, ParameterSpec]] | None = None,
-    sampled_units: Mapping[str, Mapping[str, str]] | None = None,
-    search_spaces: Sequence[tuple[str, str, str, Mapping[str, Any]]] | None = None,
-    summaries: Sequence[RunSummary] | None = None,
-) -> dict[str, Path]:
-    """Export all canonical LaTeX tables and return a map of filename to path."""
-    ref_map: dict[str, float] = {}
-    count_map: dict[str, int] = {}
-    fp_map: dict[str, str] = {}
-    if datasets_root is not None:
-        ds_ref, ds_counts, ds_fps = _load_dataset_reference_index(datasets_root)
-        ref_map.update(ds_ref)
-        count_map.update(ds_counts)
-        fp_map.update(ds_fps)
-    if reference_case_seconds_by_problem:
-        ref_map.update(reference_case_seconds_by_problem)
-    if test_case_count_by_problem:
-        count_map.update(test_case_count_by_problem)
+    frame: pd.DataFrame,
+    model_dir: Path = DEFAULT_MODEL_DIR,
+    search_dir: Path = DEFAULT_SEARCH_DIR,
+) -> list[Path]:
+    """Write ordered long views and one model-comparison table per value column.
 
-    all_summaries = (
-        list(summaries)
-        if summaries is not None
-        else discover_completed_runs(
-            runs_root,
-            latest_only=False,
-            reference_case_seconds_by_problem=ref_map or None,
-            test_case_count_by_problem=count_map or None,
-            test_fingerprint_by_problem=fp_map or None,
-        )
+    Search-space variables, and the largest parameter count each search space
+    allows, come from the experiment scripts and are written to
+    ``search_dir``; everything else, including the trained hyperparameters from
+    ``best_config.json``, is written to ``model_dir``.
+    """
+    problem_order = {name: index for index, name in enumerate(PROBLEM_NAMES.values())}
+    frame = frame.iloc[
+        frame["Problem"].map(problem_order).fillna(len(problem_order)).argsort(kind="stable")
+    ]
+    trailing = list(frame.columns[frame.columns.get_loc(INFERENCE_TIME) + 1:])
+    config_variables = [column for column in trailing if column.startswith(BEST_CONFIG_PREFIX)]
+    search_variables = [column for column in trailing if column not in config_variables]
+    one_d = frame.loc[frame["Dimension"] == 1]
+    two_d = frame.loc[frame["Dimension"] == 2]
+    views = (
+        (model_dir / "model_configs.tex", frame, MODEL_COLUMNS),
+        (model_dir / "model_configs_1d.tex", one_d, MODEL_COLUMNS),
+        (model_dir / "model_configs_2d.tex", two_d, MODEL_COLUMNS),
+        (model_dir / "model_configs_data.tex", training_variant(frame, "data"), MODEL_COLUMNS),
+        (model_dir / "model_configs_physics.tex", training_variant(frame, "physics"), MODEL_COLUMNS),
+        (model_dir / "stats.tex", frame, STATS_COLUMNS),
+        (model_dir / "stats_1d.tex", one_d, STATS_COLUMNS),
+        (model_dir / "stats_2d.tex", two_d, STATS_COLUMNS),
+        # Not epochs.tex: that is the comparison table of the trained ``epochs``.
+        (model_dir / "epoch_counts.tex", frame, EPOCH_COLUMNS),
+        (model_dir / "best_config.tex", frame, [*IDENTITY_COLUMNS, *config_variables]),
+        (search_dir / "search_space.tex", frame, [*IDENTITY_COLUMNS, *search_variables]),
     )
-    primary, exploratory = partition_primary_and_exploratory(
-        all_summaries,
-        min_seeds=min_seeds,
-        include_exploratory=include_exploratory,
-        deduplicate_latest=True,
-    )
-    out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-
-    written: dict[str, Path] = {}
-    outputs: dict[str, str] = {
-        "stats.tex": render_stats_table(primary),
-        "epochs.tex": render_epochs_table(primary),
-        "Relative_L2_Error.tex": render_relative_l2_table(primary),
-        "Model_parameters.tex": render_parameters_table(primary),
-        "T_tune_T_train_s.tex": render_training_time_table(primary),
-        "T_inf_s.tex": render_inference_time_table(primary),
-        "breakeven_evaluations.tex": render_breakeven_table(primary),
-        "model_configs.tex": render_model_configs_table(primary),
-    }
-    exploratory_path = out / "model_configs_exploratory.tex"
-    if exploratory:
-        outputs["model_configs_exploratory.tex"] = render_model_configs_table(exploratory)
-    elif exploratory_path.is_file():
-        exploratory_path.unlink()
-    if search_spaces is not None:
-        outputs["search_space.tex"] = render_search_space_table(search_spaces)
-
-    for name, content in outputs.items():
-        dest = out / name
-        dest.write_text(content, encoding="utf-8")
-        written[name] = dest
-
-    if sampled_spaces:
-        sampled_dir = out / "data_generation" / "sampled"
-        sampled_dir.mkdir(parents=True, exist_ok=True)
-        for problem_name, space in sampled_spaces.items():
-            dest = sampled_dir / f"{problem_name}.tex"
-            dest.write_text(
-                render_sampled_parameter_table(
-                    space, units=(sampled_units or {}).get(problem_name)
-                ),
+    paths = []
+    for path, selected, columns in views:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render_table(selected, columns), encoding="utf-8")
+        paths.append(path)
+    for path, text in (
+        (model_dir / "inference_latency_comparison.tex", render_latency_table(frame)),
+        (model_dir / "physics_comparison.tex", render_physics_table(frame)),
+        (model_dir / "rollout_errors.tex", render_rollout_table(frame)),
+        (model_dir / "breakeven_evaluations.tex", render_comparison_table(frame, BREAKEVEN)),
+    ):
+        path.write_text(text, encoding="utf-8")
+        paths.append(path)
+    # One-step errors exist only for rollouts, which the model comparison does not select.
+    excluded = {"problem_id", "model_id", "Problem", "Dimension", "Model", *ERROR_STDS.values(),
+                ONE_STEP_ERROR, SEEDS, REFERENCE_TIME, BREAKEVEN, RESIDUAL}
+    for column in frame.columns:
+        if column in excluded:
+            continue
+        directory = search_dir if column in search_variables or column == MAX_PARAMETERS else model_dir
+        path = directory / comparison_filename(column)
+        path.write_text(render_comparison_table(frame, column), encoding="utf-8")
+        paths.append(path)
+        if column in MINUTE_COLUMNS:
+            minutes = MINUTE_COLUMNS[column]
+            path = directory / comparison_filename(minutes)
+            path.write_text(
+                render_comparison_table(frame.assign(**{minutes: frame[column] / 60}), minutes),
                 encoding="utf-8",
             )
-            written[f"data_generation/sampled/{problem_name}.tex"] = dest
+            paths.append(path)
+    duplicates = sorted({str(path) for path in paths if paths.count(path) > 1})
+    if duplicates:
+        raise ValueError(f"Tables overwritten by another table of the same name: {duplicates}")
+    return paths
 
-    return written
 
-
-def _build_parser() -> argparse.ArgumentParser:
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--runs-root",
-        type=Path,
-        default=Path("artifacts/runs"),
-        help="Root directory of canonical experiment runs.",
-    )
-    parser.add_argument(
-        "--datasets-root",
-        type=Path,
-        default=None,
-        help="Optional root directory of HDF5 dataset splits for T_ref and test-case counts.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("paper/tables"),
-        help="Destination directory for exported LaTeX tables.",
-    )
-    parser.add_argument(
-        "--min-seeds",
-        type=int,
-        default=None,
-        help="Minimum completed seeds required for primary summary tables "
-        "(default: 2; pass --min-seeds 1 or --include-exploratory for single-seed runs).",
-    )
-    parser.add_argument(
-        "--include-exploratory",
-        action="store_true",
-        help="Keep single-seed exploratory runs in primary tables rather than "
-        "routing them to model_configs_exploratory.tex.",
-    )
-    parser.add_argument(
-        "--no-sampled-tables",
-        action="store_true",
-        help="Skip exporting canonical data_generation/sampled/*.tex tables.",
-    )
-    parser.add_argument(
-        "--no-search-space",
-        action="store_true",
-        help="Skip exporting canonical search_space.tex.",
-    )
-    return parser
-
-
-def main(argv: Sequence[str] | None = None) -> dict[str, Path]:
-    args = _build_parser().parse_args(argv)
-    ref_map: dict[str, float] = {}
-    count_map: dict[str, int] = {}
-    fp_map: dict[str, str] = {}
-    if args.datasets_root is not None:
-        ref_map, count_map, fp_map = _load_dataset_reference_index(args.datasets_root)
-
-    all_summaries = discover_completed_runs(
-        args.runs_root,
-        latest_only=False,
-        reference_case_seconds_by_problem=ref_map or None,
-        test_case_count_by_problem=count_map or None,
-        test_fingerprint_by_problem=fp_map or None,
-    )
-    primary, _ = partition_primary_and_exploratory(
-        all_summaries,
-        min_seeds=args.min_seeds,
-        include_exploratory=args.include_exploratory,
-        deduplicate_latest=True,
-    )
-    for note in reconcile_epoch_defaults(primary):
-        print(f"[epoch-note] {note}")
-
-    sampled_spaces = None
-    sampled_units = None
-    if not args.no_sampled_tables:
-        sampled_spaces, sampled_units = load_canonical_sampled_spaces()
-    search_spaces = None if args.no_search_space else load_canonical_search_spaces()
-
-    written = export_tables(
-        args.runs_root,
-        args.output_dir,
-        min_seeds=args.min_seeds,
-        include_exploratory=args.include_exploratory,
-        sampled_spaces=sampled_spaces or None,
-        sampled_units=sampled_units or None,
-        search_spaces=search_spaces or None,
-        summaries=all_summaries,
-    )
-    for rel, path in sorted(written.items()):
-        print(f"Wrote {rel} -> {path}")
-    return written
+    parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS)
+    parser.add_argument("--datasets-dir", type=Path, default=DEFAULT_DATASETS)
+    parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--search-dir", type=Path, default=DEFAULT_SEARCH_DIR)
+    args = parser.parse_args()
+    frame = build_model_dataframe(args.runs_dir, args.datasets_dir)
+    for path in export_tables(frame, args.model_dir, args.search_dir):
+        print(f"Exported {path}")
 
 
 if __name__ == "__main__":

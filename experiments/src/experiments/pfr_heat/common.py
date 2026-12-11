@@ -38,11 +38,8 @@ PHYSICS_CONSTANTS = (
 EXPECTED_PDES = {"reactor": "PlugFlowReactor", "solid": "CylindricalWall"}
 
 TUNE_SAMPLES = 15
-# Canonical epoch defaults: --tune-epochs defaults to 60 and final training
-# defaults to 2 * TUNE_EPOCHS = 120 unless overridden via --epochs (e.g., the
-# historical 70-epoch benchmark runs used an explicit --epochs 70 CLI override).
+# Default for --tune-epochs; final training runs 2 x --tune-epochs unless --epochs is given.
 TUNE_EPOCHS = 60
-FINAL_EPOCHS = 2 * TUNE_EPOCHS
 EVALUATION_BATCH_SIZE = 4
 
 PROBLEM = OperatorProblem(
