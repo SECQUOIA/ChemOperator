@@ -9,7 +9,7 @@ import torch
 from neuralop.models import FNO
 from ray import tune
 from torch import nn
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
     LossTerm,
@@ -31,6 +31,7 @@ from experiments.pipe_flow.physics_data import (
     fit_physics_normalization,
     load_physics_split,
     raw_split,
+    steady_pipe_shared_residuals,
 )
 
 
@@ -141,31 +142,61 @@ def physics_losses(
         prediction[:, 0] * statistics.velocity_std.to(prediction.device)
         + statistics.velocity_mean.to(prediction.device)
     )
-    radial = batch["r"]
-    radius = batch["radius"]
-    viscosity = batch["viscosity"]
-    gradient = batch["pressure_gradient"]
-    spacing = (radial[:, 1] - radial[:, 0])[:, None]
-    first = (velocity[:, 2:] - velocity[:, :-2]) / (2 * spacing)
-    second = (
-        velocity[:, 2:] - 2 * velocity[:, 1:-1] + velocity[:, :-2]
-    ) / spacing.square()
-    residual = (
-        viscosity[:, None] * (radial[:, 1:-1] * second + first)
-        - gradient[:, None] * radial[:, 1:-1]
+    shared = steady_pipe_shared_residuals(
+        velocity,
+        batch["r"],
+        batch["radius"],
+        batch["viscosity"],
+        batch["pressure_gradient"],
     )
-    force_scale = (gradient.abs() * radius).clamp_min(1e-8)
-    pde_loss = (residual / force_scale[:, None]).square().mean()
+    return shared["shared_pde_residual_mse"], shared["shared_bc_residual_mse"]
 
-    speed_scale = (
-        gradient.abs() * radius.square() / (4 * viscosity)
-    ).clamp_min(1e-8)
-    center_gradient = (
-        -3 * velocity[:, 0] + 4 * velocity[:, 1] - velocity[:, 2]
-    ) / (2 * spacing[:, 0])
-    center_loss = (center_gradient * radius / speed_scale).square().mean()
-    wall_loss = (velocity[:, -1] / speed_scale).square().mean()
-    return pde_loss, 0.5 * (center_loss + wall_loss)
+
+def steady_pipe_fno_physics_metrics(
+    trained: OperatorTrainer,
+    held_out: Dataset,
+    ctx: Any,
+    statistics: Normalization,
+) -> dict[str, float]:
+    """Return held-out PDE/BC losses alongside shared-stencil model and reference residuals."""
+    losses = trained.evaluate_losses(held_out, ctx)
+    metrics: dict[str, float] = {
+        key: float(value)
+        for key, value in losses.items()
+        if key in ("pde_loss", "boundary_loss")
+    }
+    model = trained.model.to(ctx.device).eval()
+    batch_size = int(trained.config["batch_size"])
+    model_sums: dict[str, float] = {}
+    ref_sums: dict[str, float] = {}
+    total_cases = 0
+    with torch.no_grad():
+        for batch in DataLoader(held_out, batch_size=batch_size):
+            x_in = batch["x"].to(device=ctx.device, dtype=ctx.dtype)
+            pred_norm = model(x_in)
+            scale = statistics.velocity_std.to(device=ctx.device, dtype=pred_norm.dtype)
+            offset = statistics.velocity_mean.to(device=ctx.device, dtype=pred_norm.dtype)
+            pred_phys = pred_norm[:, 0] * scale + offset
+            ref_phys = batch["y"].to(device=ctx.device, dtype=pred_norm.dtype)[:, 0] * scale + offset
+            n = int(pred_phys.shape[0])
+            model_res = steady_pipe_shared_residuals(
+                pred_phys, batch["r"], batch["radius"], batch["viscosity"], batch["pressure_gradient"]
+            )
+            ref_res = steady_pipe_shared_residuals(
+                ref_phys, batch["r"], batch["radius"], batch["viscosity"], batch["pressure_gradient"]
+            )
+            for key, val in model_res.items():
+                model_sums[key] = model_sums.get(key, 0.0) + float(val.detach().cpu()) * n
+            for key, val in ref_res.items():
+                ref_key = f"reference_{key}"
+                ref_sums[ref_key] = ref_sums.get(ref_key, 0.0) + float(val.detach().cpu()) * n
+            total_cases += n
+    if total_cases > 0:
+        for key, total in model_sums.items():
+            metrics[key] = total / total_cases
+        for key, total in ref_sums.items():
+            metrics[key] = total / total_cases
+    return metrics
 
 
 def make_trainer(
@@ -236,10 +267,9 @@ def main() -> None:
             evaluate=lambda trainer, data, run_context: evaluate_fields(
                 trainer, data, run_context,
                 labels=FIELDS, coordinate_names=("r",), cases=args.plot_cases,
-                extra_metrics=lambda trained, held_out, ctx: {
-                    key: value for key, value in trained.evaluate_losses(held_out, ctx).items()
-                    if key in ("pde_loss", "boundary_loss")
-                },
+                extra_metrics=lambda trained, held_out, ctx: steady_pipe_fno_physics_metrics(
+                    trained, held_out, ctx, statistics
+                ),
             ),
             tune_metric="best_valid_normalized_relative_l2",
         )

@@ -446,6 +446,7 @@ class RolloutTrajectories:
     r: torch.Tensor
     times: torch.Tensor
     reference: torch.Tensor
+    pde_names: tuple[str, ...] = ()
 
 
 def load_rollout_trajectories(data_dir: Path, split: str, n_radial: int,
@@ -465,6 +466,7 @@ def load_rollout_trajectories(data_dir: Path, split: str, n_radial: int,
             reference = torch.cat((sample["input_fields"]["velocity"], sample["output_fields"]["velocity"]))
             groups.setdefault(times.numel(), []).append((
                 position, sample["metadata"]["case_index"], rollout_constants(sample), r, times, reference,
+                str(sample["metadata"].get("physicsnemo_pde", "")),
             ))
     finally:
         raw.close()
@@ -478,6 +480,7 @@ def load_rollout_trajectories(data_dir: Path, split: str, n_radial: int,
             r=torch.stack([item[3] for item in items]),
             times=torch.stack([item[4] for item in items]),
             reference=torch.stack([item[5] for item in items]),
+            pde_names=tuple(item[6] for item in items),
         )
         for items in groups.values()
     )
@@ -568,6 +571,11 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
     recursive scores come from :func:`recursive_rollout` and
     :func:`rollout_scores`, the same code that selects epochs in validation.
     ``inference_seconds`` is the model-call time of the recursive rollouts only.
+    Logs teacher-forced rollout residuals (``teacher_forced_physics_loss``,
+    ``teacher_forced_constraint_loss``) separately from recursive-trajectory
+    shared-stencil residuals (``recursive_shared_*``) and the analytical
+    reference solution's discrete residual on the identical shared stencil
+    (``reference_shared_*``).
     """
     model = trainer.model.to(context.device).eval()
     dtype = getattr(context, "dtype", torch.float32)
@@ -583,6 +591,12 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
         groups = load_rollout_trajectories(data_dir, "test", n_radial, max_cases)
         predictions = [recursive_rollout(model, target, normalizer, group, context.device, dtype, timer=timer)
                        for group in groups]
+    collected_trajectories = (
+        (prediction[row], group.reference[row], group.times[row], group.r[row],
+         group.constants[row], group.pde_names[row])
+        for prediction, group in zip(predictions, groups)
+        for row in range(len(group.positions))
+    )
     scores = {f"one_step_{key}": value for key, value in one_step.compute().items()}
     scores.update(rollout_scores([(prediction, group.reference)
                                   for prediction, group in zip(predictions, groups)], normalizer))
@@ -598,6 +612,123 @@ def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
         arrays["r"].append(group.r[row].numpy())
     diagnostics = trainer.evaluate_losses(data, context)
     scores.update({key: value for key, value in diagnostics.items() if key.endswith("_loss")})
+
+    # Teacher-forced fallback for trainers omitting PDE/boundary losses
+    need_tf_pde = "pde_loss" not in scores
+    need_tf_bc = "boundary_loss" not in scores
+    if need_tf_pde or need_tf_bc:
+        tf_pde_sum = 0.0
+        tf_bc_sum = 0.0
+        tf_count = 0
+        tf_informer: PhysicsInformer | None = None
+        tf_pde_name: str | None = None
+        tf_radial_spacing: float | None = None
+        with torch.no_grad():
+            for batch in DataLoader(data, batch_size=int(trainer.config["batch_size"])):
+                if not (
+                    "physicsnemo_pde" in batch
+                    and "constants" in batch
+                    and "t_now" in batch
+                    and "t_next" in batch
+                    and "current" in batch
+                    and n_radial >= 3
+                ):
+                    break
+                if tf_informer is None:
+                    raw_names = batch["physicsnemo_pde"]
+                    pde_cand = str(raw_names if isinstance(raw_names, str) else raw_names[0])
+                    x0 = batch["x"][0]
+                    dx0 = x0[1:] - x0[:-1]
+                    if pde_cand in PDE_REGISTRY and torch.allclose(
+                        dx0, dx0[0].expand_as(dx0), rtol=1.0e-4, atol=1.0e-6
+                    ):
+                        tf_pde_name = pde_cand
+                        tf_radial_spacing = float(dx0[0])
+                        tf_informer = make_physics_informer(
+                            tf_pde_name, tf_radial_spacing, context.device
+                        )
+                if tf_informer is None or tf_pde_name is None or tf_radial_spacing is None:
+                    break
+                predicted = model(batch["branch"].to(context.device), batch["x"].to(context.device))
+                moved_batch = {
+                    k: v.to(device=context.device, dtype=predicted.dtype)
+                    if isinstance(v, torch.Tensor)
+                    else v
+                    for k, v in batch.items()
+                }
+                tf_pde, tf_bc = rollout_physics_losses(
+                    predicted,
+                    moved_batch,
+                    normalizer,
+                    tf_informer,
+                    pde_name=tf_pde_name,
+                    radial_spacing=tf_radial_spacing,
+                    target=target,
+                )
+                bs = int(predicted.shape[0])
+                tf_pde_sum += float(tf_pde.detach().cpu()) * bs
+                tf_bc_sum += float(tf_bc.detach().cpu()) * bs
+                tf_count += bs
+        if tf_count > 0:
+            if need_tf_pde:
+                scores["teacher_forced_physics_loss"] = tf_pde_sum / tf_count
+            if need_tf_bc:
+                scores["teacher_forced_constraint_loss"] = tf_bc_sum / tf_count
+    if "pde_loss" in scores:
+        scores["teacher_forced_physics_loss"] = float(scores["pde_loss"])
+    if "boundary_loss" in scores:
+        scores["teacher_forced_constraint_loss"] = float(scores["boundary_loss"])
+
+    # Post-timer recursive-trajectory shared-stencil residuals and reference baselines
+    recursive_sums: dict[str, float] = {}
+    reference_sums: dict[str, float] = {}
+    shared_case_count = 0
+    shared_informer: PhysicsInformer | None = None
+    shared_spacing: float | None = None
+    with torch.no_grad():
+        for prediction, reference, times, r, constants, pde_cand in collected_trajectories:
+            if len(times) < 3 or n_radial < 3 or pde_cand not in PDE_REGISTRY:
+                continue
+            x_cpu = r / constants[0]
+            dx = x_cpu[1:] - x_cpu[:-1]
+            if not torch.allclose(dx, dx[0].expand_as(dx), rtol=1.0e-4, atol=1.0e-6):
+                continue
+            if shared_informer is None:
+                shared_spacing = float(dx[0])
+                shared_informer = make_physics_informer(
+                    pde_cand, shared_spacing, context.device
+                )
+            assert shared_spacing is not None
+            rec_res = transient_pipe_shared_residuals(
+                prediction.unsqueeze(0).to(context.device),
+                times.unsqueeze(0).to(context.device),
+                r.unsqueeze(0).to(context.device),
+                constants.unsqueeze(0).to(context.device),
+                shared_informer,
+                radial_spacing=shared_spacing,
+                include_initial=False,
+            )
+            ref_res = transient_pipe_shared_residuals(
+                reference.unsqueeze(0).to(context.device),
+                times.unsqueeze(0).to(context.device),
+                r.unsqueeze(0).to(context.device),
+                constants.unsqueeze(0).to(context.device),
+                shared_informer,
+                radial_spacing=shared_spacing,
+                include_initial=False,
+            )
+            for key, val in rec_res.items():
+                rec_key = f"recursive_{key}"
+                recursive_sums[rec_key] = recursive_sums.get(rec_key, 0.0) + float(val.detach().cpu())
+            for key, val in ref_res.items():
+                ref_key = f"reference_{key}"
+                reference_sums[ref_key] = reference_sums.get(ref_key, 0.0) + float(val.detach().cpu())
+            shared_case_count += 1
+    if shared_case_count > 0:
+        for key, total in recursive_sums.items():
+            scores[key] = total / shared_case_count
+        for key, total in reference_sums.items():
+            scores[key] = total / shared_case_count
     return EvaluationOutcome(
         scores,
         {**{key: np.asarray(value) for key, value in arrays.items()},
@@ -773,50 +904,40 @@ def _validate_batch_pde(batch: Mapping[str, Any], expected: str) -> None:
         )
 
 
-def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
-    prediction_normalized: torch.Tensor,
-    batch: Mapping[str, Any],
-    normalizer: ZScoreNormalizer,
+def transient_pipe_shared_residuals(
+    velocity_physical: torch.Tensor,
+    times: torch.Tensor,
+    radial: torch.Tensor,
+    constants: torch.Tensor,
     informer: PhysicsInformer,
     *,
-    pde_name: str,
     radial_spacing: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the nondimensional ``pde_loss`` and ``boundary_loss`` of whole fields.
+    include_initial: bool = True,
+) -> dict[str, torch.Tensor]:
+    """Compute centered-time, meshless-radial PDE and BC/IC MSEs on complete trajectories.
 
-    ``boundary_loss`` averages the wall no-slip, centreline symmetry and t=0
-    conditions: t=0 is a boundary of the space-time field.
-
-    ``TransientHagenPoiseuille`` uses ``x=r/R`` and
-    ``tau=nu*t/R**2``. PhysicsInformer computes the radial derivatives from
-    meshless centered stencils; the centered time derivative is supplied as
-    ``velocity__t`` because the PDE intentionally declares time as an external
-    derivative.
+    The PDE stencil is shared across field predictions, recursive rollouts and
+    reference trajectories. Field BC includes the learned initial condition;
+    rollouts pass ``include_initial=False`` because their initial state is given,
+    and average only the wall and centerline terms (also for the reference).
     """
-    _validate_batch_pde(batch, pde_name)
-    if prediction_normalized.ndim != 4 or prediction_normalized.shape[1] != 1:
+    if velocity_physical.ndim != 3:
         raise ValueError(
-            "Expected normalized velocity with shape (batch, 1, time, radius); "
-            f"received {tuple(prediction_normalized.shape)}."
+            "Expected physical velocity with shape (batch, time, radius); "
+            f"received {tuple(velocity_physical.shape)}."
         )
-    if prediction_normalized.shape[-2] < 3 or prediction_normalized.shape[-1] < 3:
-        raise ValueError("Physics loss requires at least three points per axis.")
+    if velocity_physical.shape[-2] < 3 or velocity_physical.shape[-1] < 3:
+        raise ValueError("Shared transient residual requires at least three points per axis.")
 
-    velocity = normalizer.denormalize(
-        prediction_normalized[:, 0], "velocity"
-    )
-    constants = batch["physics_constants"].to(
-        device=velocity.device,
-        dtype=velocity.dtype,
-    )
+    constants = constants.to(device=velocity_physical.device, dtype=velocity_physical.dtype)
     radius, length, viscosity, pressure_drop, density = constants.unbind(dim=1)
     steady_max_velocity = pressure_drop * radius.square() / (
         4.0 * viscosity * length
     )
-    dimensionless_velocity = velocity / steady_max_velocity[:, None, None]
+    dimensionless_velocity = velocity_physical / steady_max_velocity[:, None, None]
 
-    time_values = batch["t"].to(device=velocity.device, dtype=velocity.dtype)
-    radial_values = batch["r"].to(device=velocity.device, dtype=velocity.dtype)
+    time_values = times.to(device=velocity_physical.device, dtype=velocity_physical.dtype)
+    radial_values = radial.to(device=velocity_physical.device, dtype=velocity_physical.dtype)
     kinematic_viscosity = viscosity / density
     tau = kinematic_viscosity[:, None] * time_values / radius[:, None].square()
     x = radial_values / radius[:, None]
@@ -824,8 +945,8 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
     radial_differences = x[:, 1:] - x[:, :-1]
     expected_dx = torch.as_tensor(
         radial_spacing,
-        device=velocity.device,
-        dtype=velocity.dtype,
+        device=velocity_physical.device,
+        dtype=velocity_physical.dtype,
     )
     if not torch.allclose(
         radial_differences,
@@ -862,10 +983,57 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
         + 4.0 * dimensionless_velocity[:, :, 1]
         - dimensionless_velocity[:, :, 2]
     ) / (2.0 * expected_dx)
-    boundary_loss = (
-        initial_loss + wall_loss + center_gradient.square().mean()
-    ) / 3.0
-    return pde_loss, boundary_loss
+    center_loss = center_gradient.square().mean()
+    constraint_loss = (
+        (initial_loss + wall_loss + center_loss) / 3.0
+        if include_initial else (wall_loss + center_loss) / 2.0
+    )
+    residuals = {
+        "shared_pde_residual_mse": pde_loss,
+        "shared_wall_residual_mse": wall_loss,
+        "shared_centerline_residual_mse": center_loss,
+        "shared_bc_residual_mse": constraint_loss,
+    }
+    if include_initial:
+        residuals["shared_ic_residual_mse"] = initial_loss
+    return residuals
+
+
+def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
+    prediction_normalized: torch.Tensor,
+    batch: Mapping[str, Any],
+    normalizer: ZScoreNormalizer,
+    informer: PhysicsInformer,
+    *,
+    pde_name: str,
+    radial_spacing: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return nondimensional PDE-residual and condition losses for whole fields.
+
+    ``TransientHagenPoiseuille`` uses ``x=r/R`` and
+    ``tau=nu*t/R**2``. PhysicsInformer computes the radial derivatives from
+    meshless centered stencils; the centered time derivative is supplied as
+    ``velocity__t`` because the PDE intentionally declares time as an external
+    derivative.
+    """
+    _validate_batch_pde(batch, pde_name)
+    if prediction_normalized.ndim != 4 or prediction_normalized.shape[1] != 1:
+        raise ValueError(
+            "Expected normalized velocity with shape (batch, 1, time, radius); "
+            f"received {tuple(prediction_normalized.shape)}."
+        )
+    velocity = normalizer.denormalize(
+        prediction_normalized[:, 0], "velocity"
+    )
+    shared = transient_pipe_shared_residuals(
+        velocity,
+        batch["t"],
+        batch["r"],
+        batch["physics_constants"],
+        informer,
+        radial_spacing=radial_spacing,
+    )
+    return shared["shared_pde_residual_mse"], shared["shared_bc_residual_mse"]
 
 
 def rollout_physics_losses(prediction: torch.Tensor, batch: Mapping[str, Any],
@@ -1028,10 +1196,93 @@ def rollout_physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module
     return trainer
 
 
+def _unwrap_normalizer(data: Any, trainer: Any) -> ZScoreNormalizer | None:
+    cursor = data
+    visited: set[int] = set()
+    while cursor is not None and id(cursor) not in visited:
+        visited.add(id(cursor))
+        norm = getattr(cursor, "normalizer", None)
+        if isinstance(norm, ZScoreNormalizer):
+            return norm
+        cursor = getattr(cursor, "dataset", None)
+    meta = getattr(trainer, "checkpoint_metadata", None) or {}
+    if "normalizer" in meta:
+        return normalizer_from_state_dict(meta["normalizer"])
+    return None
+
+
 def physics_metrics(trainer, data, context):
-    """Report the PDE and boundary losses of a field evaluation."""
+    """Report field PDE/boundary losses plus shared-stencil model and reference residuals."""
     losses = trainer.evaluate_losses(data, context)
-    return {name: losses[name] for name in ("pde_loss", "boundary_loss")}
+    metrics: dict[str, float] = {
+        name: float(losses[name])
+        for name in ("pde_loss", "boundary_loss")
+        if name in losses
+    }
+    normalizer = _unwrap_normalizer(data, trainer)
+    if normalizer is None or len(data) == 0:
+        return metrics
+    model = trainer.model.to(context.device).eval()
+    batch_size = int(trainer.config["batch_size"])
+    model_sums: dict[str, float] = {}
+    ref_sums: dict[str, float] = {}
+    total_cases = 0
+    informer: PhysicsInformer | None = None
+    radial_spacing: float | None = None
+    with torch.no_grad():
+        for batch in DataLoader(data, batch_size=batch_size):
+            if "physics_constants" not in batch or "t" not in batch or "r" not in batch:
+                return metrics
+            if informer is None:
+                raw_pde = batch.get("physicsnemo_pde", TransientHagenPoiseuille.__name__)
+                pde_name = str(raw_pde if isinstance(raw_pde, str) else raw_pde[0])
+                r0 = batch["r"][0]
+                rad0 = batch["physics_constants"][0, 0]
+                x0 = r0 / rad0
+                dx0 = x0[1:] - x0[:-1]
+                if pde_name not in PDE_REGISTRY or r0.numel() < 3 or not torch.allclose(
+                    dx0, dx0[0].expand_as(dx0), rtol=1.0e-4, atol=1.0e-6
+                ):
+                    return metrics
+                radial_spacing = float(dx0[0])
+                informer = make_physics_informer(pde_name, radial_spacing, context.device)
+            assert radial_spacing is not None
+            x_in = batch["x"].to(device=context.device, dtype=context.dtype)
+            pred_norm = model(x_in)
+            pred_phys = normalizer.denormalize(pred_norm[:, 0], "velocity")
+            ref_phys = normalizer.denormalize(
+                batch["y"].to(device=context.device, dtype=pred_norm.dtype)[:, 0],
+                "velocity",
+            )
+            n = int(pred_phys.shape[0])
+            m_res = transient_pipe_shared_residuals(
+                pred_phys,
+                batch["t"].to(context.device),
+                batch["r"].to(context.device),
+                batch["physics_constants"].to(context.device),
+                informer,
+                radial_spacing=radial_spacing,
+            )
+            r_res = transient_pipe_shared_residuals(
+                ref_phys,
+                batch["t"].to(context.device),
+                batch["r"].to(context.device),
+                batch["physics_constants"].to(context.device),
+                informer,
+                radial_spacing=radial_spacing,
+            )
+            for key, val in m_res.items():
+                model_sums[key] = model_sums.get(key, 0.0) + float(val.detach().cpu()) * n
+            for key, val in r_res.items():
+                ref_key = f"reference_{key}"
+                ref_sums[ref_key] = ref_sums.get(ref_key, 0.0) + float(val.detach().cpu()) * n
+            total_cases += n
+    if total_cases > 0:
+        for key, total in model_sums.items():
+            metrics[key] = total / total_cases
+        for key, total in ref_sums.items():
+            metrics[key] = total / total_cases
+    return metrics
 
 
 def rollout_physics_batch(batch, device, dtype):

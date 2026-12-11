@@ -244,6 +244,37 @@ rollouts. Trials are ranked on the next profile's error either way, and
 `best_config.json` records the chosen target. The POD-DeepONet fits a basis
 for each target before tuning.
 
+### Shared physics residual diagnostics
+
+The `pipe_flow`, `pipe_flow_transient`, and `pfr_heat` evaluators report
+held-out PDE and boundary residuals alongside the discrete residuals of the
+analytical or BVP reference solution (`reference_shared_*`). These reference
+values show the discretization floor on the same held-out grid; they need not
+be zero. Residual calculations are excluded from model inference timing.
+
+Steady-pipe FNO and PhysicsNeMo DeepONet predictions use the same centered
+finite-difference PDE stencil and second-order one-sided centerline derivative
+for `shared_*` diagnostics. DeepONet's training `pde_loss` uses automatic
+differentiation instead, so it need not equal `shared_pde_residual_mse`.
+Uniform-grid validation happens in FNO's CPU data adapter and DeepONet's
+evaluation loop, outside the differentiable training loss.
+
+Transient-pipe field predictions and recursive trajectories use centered time
+differences and meshless radial differences for the shared PDE residual.
+Rollout `teacher_forced_physics_loss` and `teacher_forced_constraint_loss`
+evaluate one-step predictions from reference inputs, using a backward time
+difference. The `recursive_shared_*` metrics evaluate predictions fed back
+through the complete trajectory, using centered time differences; the two
+sets differ in both inputs and stencil.
+
+Field `shared_bc_residual_mse` averages initial-condition, wall, and centerline
+terms. Rollout `recursive_shared_bc_residual_mse` averages only wall and
+centerline terms, since the initial state is supplied. The corresponding
+rollout `reference_shared_bc_residual_mse` uses the same two-term average.
+
+Full five-seed benchmark execution and publication figures remain tracked in
+Issue #49.
+
 ### Q2D
 
 New datasets require the external/Docker solver; see the

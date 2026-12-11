@@ -154,3 +154,67 @@ class PhysicsPipeDataset(Dataset):
             "y": (case["target"] - statistics.velocity_mean) / statistics.velocity_std,
             "reference": case["target"],
         }
+
+
+def steady_pipe_shared_residuals(
+    velocity: torch.Tensor,
+    radial: torch.Tensor,
+    radius: torch.Tensor,
+    viscosity: torch.Tensor,
+    pressure_gradient: torch.Tensor,
+) -> dict[str, torch.Tensor]:
+    """Compute dimensionless steady Hagen-Poiseuille PDE and BC MSEs on a shared FD stencil.
+
+    Accepts physical ``velocity`` of shape ``[batch, nr]`` (or ``[batch, nr, 1]`` /
+    ``[batch, 1, nr]``), uniform centerline-to-wall ``radial`` coordinates of shape
+    ``[batch, nr]`` (or ``[batch, nr, 1]``), and per-case ``radius``, ``viscosity``,
+    and ``pressure_gradient`` scalars of shape ``[batch]`` (or ``[batch, 1]``).
+    Callers validate the grid in the CPU dataset adapter (FNO) or evaluation
+    loop (DeepONet), keeping data-dependent checks out of the training loss.
+    Returns scalar tensors for ``shared_pde_residual_mse``,
+    ``shared_centerline_residual_mse``, ``shared_wall_residual_mse``, and
+    ``shared_bc_residual_mse``.
+    """
+    if velocity.ndim == 3 and velocity.shape[1] == 1:
+        vel = velocity[:, 0, :]
+    elif velocity.ndim == 3 and velocity.shape[-1] == 1:
+        vel = velocity[:, :, 0]
+    elif velocity.ndim == 2:
+        vel = velocity
+    else:
+        raise ValueError(
+            "Expected physical velocity with shape [batch, nr], [batch, 1, nr], or [batch, nr, 1]; "
+            f"got {tuple(velocity.shape)}."
+        )
+    if radial.ndim == 3 and radial.shape[-1] == 1:
+        rad = radial[:, :, 0]
+    elif radial.ndim == 2:
+        rad = radial
+    else:
+        raise ValueError(f"Expected radial grid [batch, nr] or [batch, nr, 1]; got {tuple(radial.shape)}.")
+    if vel.shape != rad.shape or vel.shape[-1] < 3:
+        raise ValueError("Shared steady-pipe residual requires matching [batch, nr] with nr >= 3.")
+
+    rad = rad.to(device=vel.device, dtype=vel.dtype)
+    r_pipe = radius.reshape(-1).to(device=vel.device, dtype=vel.dtype)
+    mu = viscosity.reshape(-1).to(device=vel.device, dtype=vel.dtype)
+    dpdz = pressure_gradient.reshape(-1).to(device=vel.device, dtype=vel.dtype)
+
+    spacing = rad[:, 1:2] - rad[:, :1]
+    first = (vel[:, 2:] - vel[:, :-2]) / (2.0 * spacing)
+    second = (vel[:, 2:] - 2.0 * vel[:, 1:-1] + vel[:, :-2]) / spacing.square()
+    residual = mu[:, None] * (rad[:, 1:-1] * second + first) - dpdz[:, None] * rad[:, 1:-1]
+    force_scale = (dpdz.abs() * r_pipe).clamp_min(1.0e-8)
+    pde_mse = (residual / force_scale[:, None]).square().mean()
+
+    speed_scale = (dpdz.abs() * r_pipe.square() / (4.0 * mu)).clamp_min(1.0e-8)
+    center_gradient = (-3.0 * vel[:, 0] + 4.0 * vel[:, 1] - vel[:, 2]) / (2.0 * spacing[:, 0])
+    center_mse = (center_gradient * r_pipe / speed_scale).square().mean()
+    wall_mse = (vel[:, -1] / speed_scale).square().mean()
+    bc_mse = 0.5 * (center_mse + wall_mse)
+    return {
+        "shared_pde_residual_mse": pde_mse,
+        "shared_centerline_residual_mse": center_mse,
+        "shared_wall_residual_mse": wall_mse,
+        "shared_bc_residual_mse": bc_mse,
+    }

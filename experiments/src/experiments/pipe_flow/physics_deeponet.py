@@ -38,6 +38,7 @@ from experiments.pipe_flow.physics_data import (
     fit_physics_normalization,
     load_physics_split,
     raw_split,
+    steady_pipe_shared_residuals,
 )
 
 
@@ -225,20 +226,57 @@ def make_trainer(config, context, statistics):
 def evaluate_run(trainer,data,context,statistics,cases=3):
     scores = StreamingMultiFieldMetrics(("velocity",), channel_axis=-1)
     stored = {k: [] for k in ("reference","prediction","coordinates")}
+    model_res_sums: dict[str, float] = {}
+    ref_res_sums: dict[str, float] = {}
+    total_cases = 0
     model = trainer.model.to(context.device).eval()
     timer = ForwardTimer(context.device)
     with torch.no_grad():
         for batch in DataLoader(data,batch_size=DEFAULT_EVALUATION_BATCH_SIZE):
+            # Only shared FD diagnostics require a uniform grid; training uses autodiff.
+            radial = batch["coordinates"][:, :, 0]
+            differences = radial[:, 1:] - radial[:, :-1]
+            if radial.shape[-1] < 3 or torch.any(differences <= 0.0) or not torch.allclose(
+                differences, differences[:, :1].expand_as(differences), rtol=1.0e-4, atol=1.0e-7
+            ):
+                raise ValueError("Shared steady-pipe residual requires a strictly increasing uniform radial grid.")
             normalized = timer(model,batch["branch"].to(context.device),batch["coordinates"].to(context.device),batch["radius"].to(context.device)).cpu()
             prediction = normalized * statistics.velocity_std + statistics.velocity_mean
             scores.update(prediction,batch["reference"],normalized_prediction=normalized,normalized_target=batch["y"])
+            n = int(prediction.shape[0])
+            model_res = steady_pipe_shared_residuals(
+                prediction,
+                batch["coordinates"],
+                batch["radius"],
+                batch["viscosity"],
+                batch["pressure_gradient"],
+            )
+            ref_res = steady_pipe_shared_residuals(
+                batch["reference"],
+                batch["coordinates"],
+                batch["radius"],
+                batch["viscosity"],
+                batch["pressure_gradient"],
+            )
+            for key, val in model_res.items():
+                model_res_sums[key] = model_res_sums.get(key, 0.0) + float(val) * n
+            for key, val in ref_res.items():
+                ref_key = f"reference_{key}"
+                ref_res_sums[ref_key] = ref_res_sums.get(ref_key, 0.0) + float(val) * n
+            total_cases += n
             take = max(0,min(cases-len(stored["reference"]),len(prediction)))
             for i in range(take):
                 stored["prediction"].append(prediction[i].numpy())
                 stored["reference"].append(batch["reference"][i].numpy())
                 stored["coordinates"].append(batch["coordinates"][i].numpy())
     diagnostics = trainer.evaluate_losses(data, context)
-    return EvaluationOutcome({**scores.compute(), "pde_loss": diagnostics["pde_loss"]},
+    metrics = {**scores.compute(), "pde_loss": diagnostics["pde_loss"]}
+    if total_cases > 0:
+        for key, total in model_res_sums.items():
+            metrics[key] = total / total_cases
+        for key, total in ref_res_sums.items():
+            metrics[key] = total / total_cases
+    return EvaluationOutcome(metrics,
         {**{k: np.asarray(v) for k,v in stored.items()},"case_ids": np.arange(len(stored["reference"])),"labels": np.asarray(["velocity"])},timer.seconds)
 
 

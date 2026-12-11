@@ -44,6 +44,7 @@ from experiments.pfr_heat.fno import (
     InformerCache,
     PHYSICS_TERMS,
     PHYSICS_WEIGHT_KEYS,
+    evaluate_pfr_heat_reference_residuals,
     physical_predictions,
     physics_losses,
     supervised_loss,
@@ -369,6 +370,19 @@ def evaluate_run(trainer, data, context, pfr, wall, cases=2):
     diagnostics = trainer.evaluate_losses(data, context)
     metrics.update(
         {key: value for key, value in diagnostics.items() if key.endswith("_loss")}
+    )
+    if all(key in metrics for key in ("species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss")):
+        metrics["shared_pde_residual_mse"] = (
+            float(metrics["species_pde_loss"])
+            + float(metrics["gas_energy_pde_loss"])
+            + float(metrics["wall_energy_pde_loss"])
+        ) / 3.0
+    if "boundary_loss" in metrics:
+        metrics["shared_bc_residual_mse"] = float(metrics["boundary_loss"])
+    metrics.update(
+        evaluate_pfr_heat_reference_residuals(
+            data, pfr, wall, context.device, batch_size=int(trainer.config["batch_size"])
+        )
     )
     return EvaluationOutcome(
         metrics,
