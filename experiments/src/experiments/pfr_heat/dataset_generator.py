@@ -5,10 +5,10 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
-import time
 from typing import Any
 
 import numpy as np

@@ -17,11 +17,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from sympy import Function, Symbol, exp, latex, sympify
-
 
 ROOT = Path(__file__).resolve().parents[1]
 # Each problem's ``dataset_generator.py`` sits in the ``experiments`` package.

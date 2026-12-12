@@ -1,12 +1,17 @@
 """Plot saved canonical operator runs without loading models or datasets."""
-from pathlib import Path
 import argparse
+from pathlib import Path
+
 from chem_operator.experiments import load_run, read_reconstructions
-from experiments.paths import example_paths
 from chem_operator.plotting import (
-    add_plot_run_arguments, member_plot_dirs, select_plot_runs, plot_selected_runs,
-    print_plot_paths, use_publication_style,
+    add_plot_run_arguments,
+    member_plot_dirs,
+    plot_selected_runs,
+    print_plot_paths,
+    select_plot_runs,
+    use_publication_style,
 )
+from experiments.paths import example_paths
 
 PATHS = example_paths(__file__)
 PROBLEM_ID = "pfr_heat"
@@ -43,7 +48,7 @@ def _load_pfr_heat(run_path, extra_keys=()):
     return data, label_to_index
 
 
-def plot_wall_field_profiles(run_path, output_dir, *, cases=2):
+def plot_wall_field_profiles(run_path, output_dir, cases=2):
     """Plot a 2x2 reference/prediction figure of wall and gas-side fields.
 
     The top row is the wall temperature over (z/L, r/R_i). The bottom row has
@@ -54,10 +59,10 @@ def plot_wall_field_profiles(run_path, output_dir, *, cases=2):
     wall temperature and the red half a linear scale for the gas temperature.
     """
     import matplotlib.pyplot as plt
+    import numpy as np
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
     from matplotlib.ticker import MaxNLocator
-    import numpy as np
 
     data, label_to_index = _load_pfr_heat(
         run_path, extra_keys=("r", "wall_reference", "wall_prediction")
@@ -160,7 +165,7 @@ def plot_wall_field_profiles(run_path, output_dir, *, cases=2):
     return tuple(saved)
 
 
-def plot_pfr_profiles(run_path, output_dir, *, cases=2):
+def plot_pfr_profiles(run_path, output_dir, cases=2):
     """Plot the PFR flow rates and gas temperature in a two-panel figure."""
     import matplotlib.pyplot as plt
 

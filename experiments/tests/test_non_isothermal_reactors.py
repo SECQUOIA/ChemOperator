@@ -3,8 +3,6 @@ from __future__ import annotations
 import cantera as ct
 import numpy as np
 import pytest
-
-from chem_operator.datasets import CaseParameters
 from experiments.cstr.dataset_generator import (
     CSTRSim,
     NonIsothermalCSTRSim,
@@ -13,6 +11,8 @@ from experiments.pfr.dataset_generator import (
     PFRChainOfReactorsSim,
     PFRNonIsothermalChainOfReactorsSim,
 )
+
+from chem_operator.datasets import CaseParameters
 from chem_operator.sampling import Constant
 
 

@@ -1,14 +1,15 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
-from pathlib import Path
+
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
+
 import torch
 from torch.utils.data import Dataset
+
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import problem_paths
-from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import (
     OperatorProblem,
     StreamingMultiFieldMetrics,
@@ -17,6 +18,9 @@ from chem_operator.experiments import (
     split_max_cases,
 )
 from chem_operator.models import relative_l2_loss
+from chem_operator.normalization import ZScoreNormalizer
+from experiments.paths import problem_paths
+
 PROBLEM_ID = "pfr_heat"
 CHECKPOINT = "coupled_fno.pt"
 
@@ -55,7 +59,7 @@ PROBLEM = OperatorProblem(
 )
 
 def raw_dataset(
-    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None,
+    data_dir: Path, split: str, preload: bool = False, max_cases: int | None = None,
 ) -> ChemOperatorDataset:
     return ChemOperatorDataset(
         data_dir / f"{PROBLEM_ID}_{split}.h5",
@@ -254,7 +258,7 @@ def fit_training_normalizers(
         raw.close()
 
 
-def open_split(data_dir, split, pfr_normalizer, wall_normalizer, shape, *,
+def open_split(data_dir, split, pfr_normalizer, wall_normalizer, shape,
                max_cases=None, cache=False):
     """Open one split's first ``max_cases`` cases as a coupled dataset (a context manager)."""
     return reader_split(
@@ -276,7 +280,6 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
 def coupled_normalized_relative_l2(
     prediction: Mapping[str, torch.Tensor],
     target: Mapping[str, torch.Tensor],
-    *,
     eps: float = 1.0e-8,
 ) -> torch.Tensor:
     """Domain-balanced mean per-case normalized relative L2 across PFR and wall.
@@ -293,7 +296,7 @@ def coupled_normalized_relative_l2(
 class CoupledPFRHeatMetrics:
     """Streaming float64 physical and normalized metrics for coupled PFR-heat runs."""
 
-    def __init__(self, *, eps: float = 1.0e-8) -> None:
+    def __init__(self, eps: float = 1.0e-8) -> None:
         self._eps = float(eps)
         self._pooled = StreamingRegressionMetrics()
         self._pfr = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=self._eps)

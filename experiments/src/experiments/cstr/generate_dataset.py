@@ -1,8 +1,9 @@
 import cantera as ct
-from experiments.paths import example_paths
-from experiments.cstr.dataset_generator import CSTRSim, NonIsothermalCSTRSim
+
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.sampling import Constant, Uniform
+from experiments.cstr.dataset_generator import CSTRSim, NonIsothermalCSTRSim
+from experiments.paths import example_paths
 
 cstr_simulator = CSTRSim(
     parameter_space={

@@ -1,37 +1,44 @@
 """Tune, train, and evaluate a NeuralOperator FNO on Q2D data, with optional mesh-sweep benchmarks."""
 
 from __future__ import annotations
+
 import argparse
-from pathlib import Path
-from collections.abc import Mapping, Sequence
 import json
 import math
 import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
-from neuralop.models import FNO
+
 import numpy as np
 import pandas as pd
-from ray import tune
 import torch
-from chem_operator.experiments import ArtifactStore, fingerprint_path, parse_operator_args
+from neuralop.models import FNO
+from ray import tune
+
+from chem_operator.experiments import (
+    ArtifactStore,
+    fingerprint_path,
+    parse_operator_args,
+)
 from chem_operator.models import FNOAdapter
 from chem_operator.normalization import ZScoreNormalizer
 from experiments.q2d.common import (
-    PROBLEM,
-    PROBLEM_ID,
-    LATENCY_WARMUPS,
-    LATENCY_REPEATS,
     AMORTIZED_EVALUATION_COUNTS,
-    REPRESENTATIVE_RESOLUTION_COUNT,
     INPUT_CHANNELS,
+    LATENCY_REPEATS,
+    LATENCY_WARMUPS,
     OUTPUT_CHANNELS,
     OUTPUT_LABELS,
+    PROBLEM,
+    PROBLEM_ID,
+    REPRESENTATIVE_RESOLUTION_COUNT,
     MeshFile,
     case_controls,
-    raw_dataset,
-    make_adapter,
     discover_mesh_files,
     find_superresolution_pair,
+    make_adapter,
+    raw_dataset,
     relative_l2_per_case,
     run_model,
 )
@@ -87,7 +94,6 @@ def complete_fno_evaluation(
     physical_input: torch.Tensor,
     dataset: FNOAdapter,
     output_shape: tuple[int, int],
-    *,
     device: torch.device,
 ) -> torch.Tensor:
     """Run preprocessing, inference, and postprocessing once."""
@@ -101,7 +107,6 @@ def inference_latency(
     physical_input: torch.Tensor,
     dataset: FNOAdapter,
     output_shape: tuple[int, int],
-    *,
     device: torch.device,
 ) -> float:
     """Return median end-to-end single-case FNO evaluation time."""
@@ -137,7 +142,6 @@ def benchmark_meshes(  # pylint: disable=too-many-locals
     normalizer: ZScoreNormalizer,
     geometry: tuple[float, float],
     mesh_files: Sequence[MeshFile],
-    *,
     device: torch.device,
 ) -> pd.DataFrame:
     """Evaluate all runs in every discovered resolution-sweep file."""
@@ -404,7 +408,7 @@ def offline_timings(context) -> dict[str, Any]:
     return timings
 
 
-def save_benchmarks(trainer, result, *, data_dir, normalizer, geometry, shape):
+def save_benchmarks(trainer, result, data_dir, normalizer, geometry, shape):
     output = result.context.paths.run_dir
     mesh_files = discover_mesh_files(data_dir)
     frame = benchmark_meshes(trainer.model,normalizer,geometry,mesh_files,device=result.context.device)

@@ -2,22 +2,22 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, nullcontext
 import math
-import sys
+from contextlib import ExitStack
 from types import SimpleNamespace
 
 import pytest
 import torch
+from experiments.pipe_flow_transient import common
+from experiments.pipe_flow_transient import field_physics_fno as PHYSICS_FNO
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
 from torch.utils.data import DataLoader, Subset
 
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.models import fit_fno_zscore_normalizer
-from experiments.pipe_flow_transient.dataset_generator import (
-    TransientHagenPoiseuillePipeFlowSim,
-)
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import field_physics_fno as PHYSICS_FNO
 
 
 @pytest.fixture(scope="module", name="nemo_data_dir")
@@ -44,12 +44,12 @@ def fixture_nemo_data_dir(tmp_path_factory) -> object:
 @pytest.fixture(name="nemo_normalizer")
 def fixture_nemo_normalizer(nemo_data_dir):
     """Fit channel statistics on the generated training split."""
-    dataset = PHYSICS_FNO.raw_dataset(nemo_data_dir, "train")
+    dataset = common.raw_dataset(nemo_data_dir, "train")
     try:
         return fit_fno_zscore_normalizer(
             dataset,
-            PHYSICS_FNO.INPUT_CHANNELS,
-            PHYSICS_FNO.OUTPUT_CHANNELS,
+            common.INPUT_CHANNELS,
+            common.OUTPUT_CHANNELS,
         )
     finally:
         dataset.close()
@@ -75,13 +75,13 @@ def small_config() -> dict[str, float | int]:
 def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
     """Data mode fixes both physics weights and bypasses training residuals."""
     data_space = PHYSICS_FNO.search_space("data")
-    assert {key: data_space[key] for key in PHYSICS_FNO.PHYSICS_WEIGHT_KEYS} == {
+    assert {key: data_space[key] for key in common.PHYSICS_WEIGHT_KEYS} == {
         "pde_weight": 0.0,
         "boundary_weight": 0.0,
     }
     assert all(
         PHYSICS_FNO.search_space("physics")[key] != 0.0
-        for key in PHYSICS_FNO.PHYSICS_WEIGHT_KEYS
+        for key in common.PHYSICS_WEIGHT_KEYS
     )
 
     monkeypatch.setattr(PHYSICS_FNO, "make_physics_informer", lambda *args, **kwargs: object())
@@ -108,7 +108,7 @@ def test_variant_search_spaces_and_data_config(monkeypatch) -> None:
         radial_spacing=0.1,
         variant="data",
     )
-    assert all(trainer.config[key] == 0.0 for key in PHYSICS_FNO.PHYSICS_WEIGHT_KEYS)
+    assert all(trainer.config[key] == 0.0 for key in common.PHYSICS_WEIGHT_KEYS)
 
     class TrainingModel:
         training = True
@@ -251,12 +251,12 @@ def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-l
 
 def test_normalizer_can_fit_a_subset(nemo_data_dir) -> None:
     """The normalizer path accepts bounded lazy training subsets."""
-    raw = PHYSICS_FNO.raw_dataset(nemo_data_dir, "train")
+    raw = common.raw_dataset(nemo_data_dir, "train")
     try:
         normalizer = fit_fno_zscore_normalizer(
             Subset(raw, range(2)),
-            PHYSICS_FNO.INPUT_CHANNELS,
-            PHYSICS_FNO.OUTPUT_CHANNELS,
+            common.INPUT_CHANNELS,
+            common.OUTPUT_CHANNELS,
         )
         assert set(normalizer.means) == {
             *PHYSICS_FNO.MODEL_CONSTANT_NAMES,

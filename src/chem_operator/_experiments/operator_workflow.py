@@ -6,8 +6,8 @@ identity, trial readers, CLI overrides, and portable evaluation arrays.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
 import math
+from collections.abc import Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -16,21 +16,26 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 
-from .device import ForwardTimer
-from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE
-from .runner import ExperimentRunner, ExperimentSpec
-from .seeds import resolve_train_config, train_final
-from .types import EvaluationOutcome
-from .tuning import Tuner, RayRuntimeConfig, build_tuning_config
-from .workflow import (
-    WorkflowStages, add_run_arguments, add_workflow_arguments, final_epochs, parse_workflow_args,
-    run_context_from_namespace, tuning_resources,
-)
-from .metrics import StreamingMultiFieldMetrics
-from .problem import OperatorExperiment, OperatorProblem
-from .data_loading import resolve_data_cache
 from chem_operator._datasets.operator import case_count
 
+from .data_loading import resolve_data_cache
+from .device import ForwardTimer
+from .evaluation import DEFAULT_EVALUATION_BATCH_SIZE
+from .metrics import StreamingMultiFieldMetrics
+from .problem import OperatorExperiment, OperatorProblem
+from .runner import ExperimentRunner, ExperimentSpec
+from .seeds import resolve_train_config, train_final
+from .tuning import RayRuntimeConfig, Tuner, build_tuning_config
+from .types import EvaluationOutcome
+from .workflow import (
+    WorkflowStages,
+    add_run_arguments,
+    add_workflow_arguments,
+    final_epochs,
+    parse_workflow_args,
+    run_context_from_namespace,
+    tuning_resources,
+)
 
 VARIANTS = ("data", "physics")
 

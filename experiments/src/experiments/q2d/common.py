@@ -1,42 +1,49 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
-from pathlib import Path
+
 import argparse
+import math
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
-import math
-import re
+from pathlib import Path
 from typing import Any
+
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
 import torch
+from ray import tune
+from scipy.interpolate import RegularGridInterpolator
 from torch.utils.data import Dataset
+
 from chem_operator.datasets import ChemOperatorDataset
-from experiments.paths import problem_paths
-from chem_operator.models import (
-    FNOAdapter, FNOChannel, PODTransform, fit_fno_zscore_normalizer, relative_l2_loss,
-)
-from chem_operator.normalization import ZScoreNormalizer
 from chem_operator.experiments import (
     DeepONetTrainer,
     EvaluationOutcome,
-    OperatorTrainer,
     LossTerm,
     OperatorExperiment,
     OperatorProblem,
+    OperatorTrainer,
     RunContext,
     TimingRecorder,
     deeponet_training_config,
     evaluate_fields,
     reader_split,
     run_operator,
-    unwrap_dataset,
     split_max_cases,
+    unwrap_dataset,
 )
-from ray import tune
+from chem_operator.models import (
+    FNOAdapter,
+    FNOChannel,
+    PODTransform,
+    fit_fno_zscore_normalizer,
+    relative_l2_loss,
+)
+from chem_operator.normalization import ZScoreNormalizer
+from experiments.paths import problem_paths
 
 PROBLEM_ID = "q2d_cmr"
 
@@ -137,7 +144,7 @@ class MeshFile:
 
 
 def raw_dataset(
-    path: Path, *, preload: bool = False, max_cases: int | None = None,
+    path: Path, preload: bool = False, max_cases: int | None = None,
 ) -> ChemOperatorDataset:
     """Open one complete steady Q2D field per HDF5 case (the first ``max_cases`` cases)."""
     field_names = FNOAdapter.required_field_names(
@@ -223,7 +230,6 @@ def make_adapter(
     normalizer: ZScoreNormalizer,
     geometry: tuple[float, float],
     shape: tuple[int, int] | None = None,
-    *,
     preload: bool = False,
 ) -> tuple[ChemOperatorDataset, FNOAdapter]:
     """Open a raw dataset and its normalized Q2D adapter on the training domain."""
@@ -255,7 +261,6 @@ def checkpoint_metadata(
     normalizer: ZScoreNormalizer,
     geometry: tuple[float, float],
     shape: tuple[int, int],
-    *,
     coordinates: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> dict[str, Any]:
     """Describe the data contract every Q2D checkpoint carries."""
@@ -471,7 +476,7 @@ def make_trainer(
 
 def run_model(
     args: Any, model_id: str, model_factory: ModelFactory, search_space: Mapping[str, Any],
-    *, after_run: Callable[..., None] | None = None,
+    after_run: Callable[..., None] | None = None,
 ) -> None:
     """Run Q2D tuning, final training, and test evaluation.
 
@@ -588,7 +593,6 @@ def deeponet_split(
     normalizer: ZScoreNormalizer,
     geometry: tuple[float, float],
     coordinates: tuple[torch.Tensor, torch.Tensor],
-    *,
     max_cases: int | None = None,
     cache: bool = False,
 ):
@@ -671,7 +675,6 @@ def evaluate_q2d_deeponet(
     trainer: DeepONetTrainer,
     data: Q2DDeepONetAdapter,
     context: RunContext,
-    *,
     cases: int,
 ) -> EvaluationOutcome:
     """Score physical fields with the shared evaluator and Q2D plot layout.
@@ -697,7 +700,6 @@ def run_deeponet(
     normalizer: ZScoreNormalizer,
     geometry: tuple[float, float],
     coordinates: tuple[torch.Tensor, torch.Tensor],
-    *,
     pod: PODTransform | None = None,
     prep_timings: Mapping[str, float] | None = None,
 ) -> RunContext:

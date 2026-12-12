@@ -7,9 +7,13 @@ from typing import Any
 
 import torch
 
+from chem_operator.experiments import (
+    TimingRecorder,
+    parse_operator_args,
+    split_max_cases,
+)
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer
-from chem_operator.experiments import TimingRecorder, parse_operator_args, split_max_cases
 from experiments.q2d.common import (
     PROBLEM,
     deeponet_data,

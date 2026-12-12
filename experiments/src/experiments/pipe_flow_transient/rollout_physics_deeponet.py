@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 from ray import tune
@@ -17,23 +18,22 @@ from chem_operator.experiments import (
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     FIELD_NAMES,
-    PHYSICS_WEIGHT_KEYS,
     PROBLEM,
     ROLLOUT_PROTOCOL,
     ROLLOUT_TUNE_METRIC,
     RolloutDeepONet,
     dataset_pde_name,
-    evaluate_rollout_run as evaluate_run,
-    fit_rollout_normalizer as fit_normalizer,
     make_physics_informer,
-    open_rollout_split,
     physics_search_space,
-    rollout_physics_losses as physics_losses,
     rollout_physics_trainer,
-    rollout_raw_dataset as raw_dataset,
     rollout_split_factory,
     validation_trajectories,
 )
+from experiments.pipe_flow_transient.common import evaluate_rollout_run as evaluate_run
+from experiments.pipe_flow_transient.common import (
+    fit_rollout_normalizer as fit_normalizer,
+)
+from experiments.pipe_flow_transient.common import rollout_raw_dataset as raw_dataset
 
 CONSTANT_NAMES = BRANCH_CONSTANT_NAMES
 MODEL_IDS = {
@@ -61,7 +61,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
     return physics_search_space(space, variant)
 
 
-def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
+def make_trainer(config, context, normalizer, n_radial: int, pde_name: str,
                  radial_spacing: float, variant: str = "physics", validation=None):
     return rollout_physics_trainer(
         lambda cfg: model_from_config(cfg, n_radial, context.device), config, normalizer,

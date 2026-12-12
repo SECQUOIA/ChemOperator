@@ -16,11 +16,11 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from chem_operator.experiments import (
-    ForwardTimer,
-    OperatorTrainer,
     EvaluationOutcome,
+    ForwardTimer,
     LossTerm,
     OperatorExperiment,
+    OperatorTrainer,
     TimingRecorder,
     parse_operator_args,
     run_operator,
@@ -31,9 +31,9 @@ from experiments.pfr_heat.common import (
     EXPECTED_PDES,
     PFR_INPUTS,
     PFR_OUTPUTS,
+    PROBLEM,
     WALL_CONDITIONS,
     WALL_GAS,
-    PROBLEM,
     WALL_OUTPUTS,
     CoupledPFRHeatMetrics,
     coupled_normalized_relative_l2,
@@ -41,9 +41,9 @@ from experiments.pfr_heat.common import (
     split_factory,
 )
 from experiments.pfr_heat.fno import (
-    InformerCache,
     PHYSICS_TERMS,
     PHYSICS_WEIGHT_KEYS,
+    InformerCache,
     evaluate_pfr_heat_reference_residuals,
     physical_predictions,
     physics_losses,
@@ -205,7 +205,7 @@ MODEL_ID = MODEL_IDS["physics"]
 
 # pylint: disable-next=too-many-arguments
 def make_trainer(
-    config, context, pfr, wall, shape, *, variant="physics",
+    config, context, pfr, wall, shape, variant="physics",
     build_model=None, metadata=None,
 ):
     """Build the end-to-end data- and physics-informed trainer.
@@ -235,7 +235,7 @@ def make_trainer(
         targets = {"pfr": batch["pfr_y"], "wall": batch["wall_y"]}
         return inputs, targets, batch
 
-    def forward(model, inputs, batch, *, compute_physics=True):
+    def forward(model, inputs, batch, compute_physics=True):
         prediction = model(*inputs)
         if compute_physics and (physics_active or not model.training):
             batch["physics_losses"] = physics_losses(

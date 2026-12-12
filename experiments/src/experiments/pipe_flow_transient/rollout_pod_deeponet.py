@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import torch
 
+from chem_operator.experiments import (
+    TimingRecorder,
+    parse_operator_args,
+    split_max_cases,
+)
 from chem_operator.models import DeepXDEPODDeepONet, PODTransform
 from chem_operator.normalization import normalizer_from_state_dict
-from chem_operator.experiments import TimingRecorder, parse_operator_args, split_max_cases
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     PROBLEM,
@@ -40,7 +45,7 @@ class PODRolloutDeepXDE(RolloutDeepXDEGrid):
 
 
 class PODRolloutDeepXDETrainer(RolloutTrainerBase):
-    def __init__(self, config, normalizer, n_radial: int, pod: PODTransform, *, validation=None):
+    def __init__(self, config, normalizer, n_radial: int, pod: PODTransform, validation=None):
         self.pod = pod
         super().__init__(
             config, normalizer, n_radial, model_id=MODEL_ID,

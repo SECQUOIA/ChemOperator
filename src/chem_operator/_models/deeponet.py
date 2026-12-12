@@ -12,8 +12,8 @@ import torch
 from torch.utils.data import DataLoader
 
 from .deepxde import DeepONetAdapter
-from .pod import PODTransform
 from .deepxde_backend import import_deepxde
+from .pod import PODTransform
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,7 @@ class CoordinateScaler:
     span: np.ndarray
 
     @classmethod
-    def fit(cls, coordinates: np.ndarray) -> "CoordinateScaler":
+    def fit(cls, coordinates: np.ndarray) -> CoordinateScaler:
         minimum = np.min(coordinates, axis=0)
         maximum = np.max(coordinates, axis=0)
         span = np.maximum(maximum - minimum, 1e-12)
@@ -74,7 +74,7 @@ class DeepONetTrainingConfig:
     def from_dict(
         cls,
         values: Mapping[str, Any],
-    ) -> "DeepONetTrainingConfig":
+    ) -> DeepONetTrainingConfig:
         """Restore a configuration previously produced by :meth:`to_dict`."""
 
         return cls(**dict(values))
@@ -336,39 +336,38 @@ def _loader_loss(
     context = torch.enable_grad() if training else torch.no_grad()
     parameter = next(model.parameters())
     model_dtype = parameter.dtype
-    with context:
-        with torch.device("cpu"):
-            for batch in loader:
-                branch = batch["branch"].to(
-                    device,
-                    dtype=model_dtype,
-                    non_blocking=pin_memory,
-                )
-                trunk = batch["trunk"].to(
-                    device,
-                    dtype=model_dtype,
-                    non_blocking=pin_memory,
-                )
-                target = batch["target"].to(
-                    device,
-                    dtype=model_dtype,
-                    non_blocking=pin_memory,
-                )
-                if optimizer is not None:
-                    optimizer.zero_grad(set_to_none=True)
-                prediction = model((branch, trunk))
-                target = _loss_target(prediction, target)
-                if loss_name == "relative_l2":
-                    loss = relative_l2_loss(prediction, target)
-                    batch_count = target.shape[0]
-                elif loss_name == "mse":
-                    loss = torch.nn.functional.mse_loss(prediction, target)
-                    batch_count = target.numel()
-                else:
-                    raise ValueError(f"Unsupported loss {loss_name!r}.")
-                if optimizer is not None:
-                    loss.backward()
-                    optimizer.step()
-                accumulated_loss += float(loss.detach()) * batch_count
-                count += batch_count
+    with context, torch.device("cpu"):
+        for batch in loader:
+            branch = batch["branch"].to(
+                device,
+                dtype=model_dtype,
+                non_blocking=pin_memory,
+            )
+            trunk = batch["trunk"].to(
+                device,
+                dtype=model_dtype,
+                non_blocking=pin_memory,
+            )
+            target = batch["target"].to(
+                device,
+                dtype=model_dtype,
+                non_blocking=pin_memory,
+            )
+            if optimizer is not None:
+                optimizer.zero_grad(set_to_none=True)
+            prediction = model((branch, trunk))
+            target = _loss_target(prediction, target)
+            if loss_name == "relative_l2":
+                loss = relative_l2_loss(prediction, target)
+                batch_count = target.shape[0]
+            elif loss_name == "mse":
+                loss = torch.nn.functional.mse_loss(prediction, target)
+                batch_count = target.numel()
+            else:
+                raise ValueError(f"Unsupported loss {loss_name!r}.")
+            if optimizer is not None:
+                loss.backward()
+                optimizer.step()
+            accumulated_loss += float(loss.detach()) * batch_count
+            count += batch_count
     return accumulated_loss / max(count, 1)

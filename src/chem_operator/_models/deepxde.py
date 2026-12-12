@@ -10,6 +10,7 @@ import torch
 from torch.utils.data import Dataset
 
 from chem_operator.dataset_processing import DataProcessor
+
 from .arrays import OperatorArrays, ReferenceSample, _Trajectory
 from .deepxde_backend import import_deepxde
 from .deepxde_geometry import ArrayTransform, DeepXDEFormat
@@ -594,7 +595,7 @@ class DeepONetAdapter(Dataset):
 
     def to_deepxde_data(
         self,
-        validation: "DeepONetAdapter",
+        validation: DeepONetAdapter,
         *,
         train_targets: np.ndarray | None = None,
         validation_targets: np.ndarray | None = None,

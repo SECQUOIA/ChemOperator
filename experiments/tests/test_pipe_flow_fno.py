@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+from experiments.pipe_flow import fno
+from experiments.pipe_flow.common import FIELDS, UNITS
+from experiments.pipe_flow.physics_data import PipeData, fit_physics_normalization
 
 from chem_operator.experiments import (
     ExperimentRunner,
@@ -12,9 +15,6 @@ from chem_operator.experiments import (
     evaluate_fields,
     load_run,
 )
-from experiments.pipe_flow import fno
-from experiments.pipe_flow.common import FIELDS, UNITS
-from experiments.pipe_flow.physics_data import PipeData, fit_physics_normalization
 
 
 def cases(count: int, *, start: int = 0, points: int = 16) -> PipeData:

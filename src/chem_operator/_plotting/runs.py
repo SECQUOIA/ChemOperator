@@ -12,12 +12,20 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from chem_operator._experiments.comparison import (
-    RunArtifacts, final_validation_value, load_run, manifest_train_fraction, read_reconstructions,
-    validate_complete_run, validate_model_comparison,
+    RunArtifacts,
+    final_validation_value,
+    load_run,
+    manifest_train_fraction,
+    read_reconstructions,
+    validate_complete_run,
+    validate_model_comparison,
 )
 from chem_operator._plotting.plots import (
     _format_unit_label,
-    plot_experiment_histories, plot_operator_runs, plot_tuning_comparison, plot_tuning_progress,
+    plot_experiment_histories,
+    plot_operator_runs,
+    plot_tuning_comparison,
+    plot_tuning_progress,
     select_channels,
     set_log_xscale,
 )

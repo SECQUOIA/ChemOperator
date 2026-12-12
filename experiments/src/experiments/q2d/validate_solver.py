@@ -7,20 +7,19 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-# pylint: disable=too-many-locals
-
-# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
-from experiments.paths import example_paths
 import matplotlib.pyplot as plt
 import numpy as np
 
 from chem_operator.datasets import SimulationRecord
+
+# pylint: disable=too-many-locals
+# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
+from experiments.paths import example_paths
 from experiments.q2d.dataset_generator import (
     CMRSim,
     compare_record_to_legacy_csv,
     default_docker_solver_command,
 )
-
 
 PATHS = example_paths(__file__)
 DEFAULT_RUN_DIR = PATHS.example / "runs"
@@ -204,7 +203,7 @@ def run_radial_grid_examples(
             "record": record,
             "figures": figure_paths,
             "z_end": float(record.coordinates["z"][-1]),
-            "r_points": int(len(record.coordinates["r"])),
+            "r_points": len(record.coordinates["r"]),
             "ch4_out_center": ch4_out,
             "h2_out_center": h2_out,
             "case_dir": record.metadata.get("case_dir"),

@@ -1,21 +1,33 @@
 """Tune and train a NeuralOperator FNO for transient pipe-flow velocity fields."""
 
 from __future__ import annotations
-from typing import Any, Mapping
+
+from collections.abc import Mapping
+from typing import Any
+
+import torch
 from neuralop.losses import LpLoss
 from neuralop.models import FNO
 from ray import tune
-import torch
-from chem_operator.experiments import OperatorTrainer, LossTerm, split_max_cases
-from chem_operator.experiments import OperatorExperiment, TimingRecorder, run_operator, evaluate_fields, parse_operator_args
+
+from chem_operator.experiments import (
+    LossTerm,
+    OperatorExperiment,
+    OperatorTrainer,
+    TimingRecorder,
+    evaluate_fields,
+    parse_operator_args,
+    run_operator,
+    split_max_cases,
+)
 from experiments.pipe_flow_transient.common import (
-    PROBLEM,
-    FIELD_NAMES,
     CONSTANT_NAMES,
-    raw_dataset,
+    FIELD_NAMES,
+    PROBLEM,
     field_split_factory,
     fit_normalizer,
 )
+
 
 def model_from_config(
     config: Mapping[str, Any],

@@ -8,12 +8,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from experiments.q2d import common, fno, plot, tfno, uno
+from experiments.q2d.dataset_generator import CMRSim
 
 from chem_operator.datasets import SimulationDatasetGenerator, SimulationRecord
 from chem_operator.experiments import load_run
-from experiments.q2d.dataset_generator import CMRSim
-from experiments.q2d import common, fno, plot, tfno, uno
-
 
 CONFIGS = (
     (fno, {"modes_z": 3, "modes_r": 2, "hidden_channels": 4, "n_layers": 1}),

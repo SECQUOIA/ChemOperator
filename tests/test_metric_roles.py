@@ -10,6 +10,7 @@ import torch
 from ray import tune
 from torch.utils.data import Dataset
 
+from chem_operator._experiments import Tuner, TuningConfig
 from chem_operator.experiments import (
     DeepONetTrainer,
     LossTerm,
@@ -19,7 +20,6 @@ from chem_operator.experiments import (
     Trainer,
     ValidationHook,
 )
-from chem_operator._experiments import Tuner, TuningConfig
 from chem_operator.models import DeepONetTrainingConfig
 
 

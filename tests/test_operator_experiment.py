@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
-from pathlib import Path
 import sys
+from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 from torch.utils.data import Dataset
 
+from chem_operator._experiments import operator_workflow
+from chem_operator._experiments.tuning import TuningOutcome
 from chem_operator.experiments import (
     ArtifactStore,
     EvaluationOutcome,
@@ -22,8 +24,6 @@ from chem_operator.experiments import (
     reader_split,
     run_operator,
 )
-from chem_operator._experiments import operator_workflow
-from chem_operator._experiments.tuning import TuningOutcome
 
 
 class TinyFields(Dataset):

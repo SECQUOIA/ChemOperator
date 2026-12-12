@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import subprocess
 import sys
-
-import pytest
+from pathlib import Path
 
 import experiments.paths as experiment_paths
-from experiments.paths import PROJECT_ROOT_ENV, ExamplePaths, example_paths, problem_paths, project_root
+import pytest
+from experiments.paths import (
+    PROJECT_ROOT_ENV,
+    ExamplePaths,
+    example_paths,
+    problem_paths,
+    project_root,
+)
 
 # The workspace root, found from this file's place in the repo (experiments/tests/).
 REPO = Path(__file__).resolve().parents[2]

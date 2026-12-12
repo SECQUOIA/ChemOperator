@@ -1,21 +1,30 @@
 """Plot Q2D run artifacts and optional tolerance-sweep comparisons."""
 from __future__ import annotations
-from pathlib import Path
+
 import argparse
 import json
 import math
-from typing import Any, Mapping, Sequence
-# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
-from experiments.paths import example_paths
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from matplotlib.ticker import LogLocator, LogFormatterMathtext, NullFormatter
 from matplotlib.colors import LogNorm
+from matplotlib.ticker import LogFormatterMathtext, LogLocator, NullFormatter
+
 from chem_operator.plotting import (
-    add_plot_run_arguments, plot_operator_fields, plot_selected_runs,
-    print_plot_paths, select_plot_runs, use_publication_style
+    add_plot_run_arguments,
+    plot_operator_fields,
+    plot_selected_runs,
+    print_plot_paths,
+    select_plot_runs,
+    use_publication_style,
 )
+
+# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
+from experiments.paths import example_paths
 
 PATHS = example_paths(__file__, dataset="q2d_cmr")
 PROBLEM_ID = "q2d_cmr"
@@ -25,7 +34,6 @@ def plot_tolerance_superresolution(
     path: Path,
     run_path: Path,
     data_dir: Path,
-    *,
     target_shape: tuple[int, int] = (14, 20),
 ) -> None:
     """Compare coarse interpolation and FNO against the 1e-6 fine solution.
@@ -39,9 +47,16 @@ def plot_tolerance_superresolution(
     from chem_operator.experiments import OperatorTrainer, RunContext
     from chem_operator.normalization import normalizer_from_state_dict
     from experiments.q2d.common import (
-        OUTPUT_CHANNELS, interpolate_fields, make_adapter, relative_l2_per_case,
+        OUTPUT_CHANNELS,
+        interpolate_fields,
+        make_adapter,
+        relative_l2_per_case,
     )
-    from experiments.q2d.fno import complete_fno_evaluation, inference_latency, model_from_config
+    from experiments.q2d.fno import (
+        complete_fno_evaluation,
+        inference_latency,
+        model_from_config,
+    )
 
     device = torch.device("cpu")
     context = RunContext(paths=run_path, seed=0, dtype=torch.float32, device=device)
@@ -424,7 +439,6 @@ def _resolution_plot_summary(
 def _set_resolution_ticks(
     axis: plt.Axes,
     summary: pd.DataFrame,
-    *,
     maximum_ticks: int = 14,
 ) -> None:
     """Label an ordered categorical axial-by-radial resolution axis."""

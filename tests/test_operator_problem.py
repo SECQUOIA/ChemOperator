@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import h5py
 import pytest
 
+from chem_operator._experiments.operator_workflow import (
+    case_provenance,
+    train_case_count,
+)
 from chem_operator.experiments import (
     OperatorProblem,
     fingerprint_path,
@@ -17,7 +21,6 @@ from chem_operator.experiments import (
     parse_operator_args,
     split_max_cases,
 )
-from chem_operator._experiments.operator_workflow import case_provenance, train_case_count
 
 
 def problem(tmp_path: Path, **overrides) -> OperatorProblem:

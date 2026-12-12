@@ -7,11 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from torch import nn
-from torch.utils.data import DataLoader
-
-from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient import (
     rollout_physics_deeponet,
     rollout_physics_fno,
@@ -26,7 +21,14 @@ from experiments.pipe_flow_transient.common import (
     open_rollout_split,
     rollout_target,
 )
-from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
+from torch import nn
+from torch.utils.data import DataLoader
+
+from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.sampling import Constant, Uniform
 
 PDE = "TransientHagenPoiseuille"
 SPACING = 1 / 7

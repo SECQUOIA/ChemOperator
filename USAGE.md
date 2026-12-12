@@ -41,11 +41,18 @@ use the run path printed by training. Set `EXPERIMENTS_PROJECT_ROOT` to an
 existing directory to relocate the project data and artifacts, or use the
 path options below. Ray temporary files live under the project root's `.ray/`.
 
+The experiment tuning layer defaults `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` when
+starting a local Ray cluster, so workers reuse the installed environment under
+`uv run`. Set it to `1` before launching if a distributed deployment needs Ray's
+automatic uv environment replication.
+
 ## Model options
 
 Tuning and final training are both enabled by default; at least one must remain
 enabled. Models share these options. Model-specific search spaces and budget
-defaults live in their modules and `common.py`.
+defaults live in their modules and `common.py`. Review these settings before
+launching; tuning can be long-running and uses a GPU when PyTorch reports one
+available.
 
 | Option | Meaning / default |
 | --- | --- |
@@ -219,6 +226,8 @@ leave labels without unit brackets.
   histories require it and are an optional standalone diagnostic:
   `uv run python experiments/src/experiments/cstr/plot.py --co-histories`.
   Override its input and output with `--dataset` and `--co-output`.
+  Validation comparisons plot `normalized_relative_l2` for FNO and DeepONet:
+  the mean per-case error on normalized outputs.
 - **PFR:** the generator writes Lagrangian, chain, and non-isothermal chain
   datasets; the listed models train on the chain dataset.
 - **Packed bed:** FNO uses fixed physical positions up to `0.05 m`; DeepONets
@@ -227,7 +236,9 @@ leave labels without unit brackets.
 - **Transient pipe flow:** field models predict a time/radius field; rollout
   models predict the next radial profile and report both one-step and recursive
   errors. Pipe length is an input; checkpoints trained without it require
-  retraining for the restored input dimensions.
+  retraining for the restored input dimensions. `field_fno` and `rollout_fno`
+  use NeuralOperator; `rollout_deeponet` and `rollout_pod_deeponet` use DeepXDE.
+  The `field_physics_*` and `rollout_physics_*` models use PhysicsNeMo.
 - **PFR heat:** reactor FNO, DeepONet, or POD-DeepONet predictions feed the wall
   FNO. The POD basis is fitted on training reactor fields only.
 
@@ -279,8 +290,10 @@ Issue #49.
 
 New datasets require the external/Docker solver; see the
 [solver setup](README.md#quasi-2d-packed-bed-solver). The generator defaults to
-all three suites. `--n-cases` affects the base suite only (including within
-`all`); resolution and tolerance suites have their own configured counts.
+all three suites. `--n-cases` affects the base suite only (default: 100, including
+within `all`); resolution and tolerance suites have their own configured counts.
+The resolution sweep uses the six meshes formed by axial sizes 14, 16, 18 and
+radial sizes 6, 8.
 
 ```bash
 uv run python experiments/src/experiments/q2d/generate_dataset.py --suite base --n-cases 100
@@ -294,15 +307,13 @@ mesh timing, cost, break-even, and superresolution artifacts after training.
 TFNO, UNO, and DeepONets save training/evaluation artifacts without that stage.
 The plotter's `--tolerance-comparison` also supports FNO runs only.
 
+TFNO is the tensorized FNO variant; UNO is a U-shaped neural operator.
 Q2D DeepONets predict methane, hydrogen, and surface carbon from `T0` and
 `SCCM`; selected cases must share geometry and coordinates. POD requires at
 least two training cases and retains 99.9% of normalized output variance.
 
-```bash
-# Bundled-reference validation, or Docker-backed radial-grid validation.
-uv run python experiments/src/experiments/q2d/validate_solver.py
-uv run python experiments/src/experiments/q2d/validate_solver.py --radial-grid --lumen-points 3
-```
+For bundled-reference and Docker-backed validation commands, see
+[solver setup and validation](README.md#quasi-2d-packed-bed-solver).
 
 For a preprocessing diagnostic on configured reactor datasets, run
 `uv run python experiments/src/experiments/diagnostics/processing.py`. It takes
@@ -310,6 +321,11 @@ no options, checks a processed batch and reconstruction round trip, and writes
 `experiments/src/experiments/diagnostics/processing.png`.
 
 ## Run provenance
+
+Each model writes a versioned canonical run containing its manifest, best
+configuration, history, metrics, checkpoint, tuning trials, and bounded
+reconstructions. DeepONet trainers do not import plotting code; use the
+corresponding `plot.py` afterward as described under [Plotting](#plotting).
 
 Every canonical run writes a validated `manifest.json` recording the Git commit,
 worktree state, dependency lock hash, and hardware. Hardware includes the CPU

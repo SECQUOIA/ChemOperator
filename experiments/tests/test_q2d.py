@@ -5,18 +5,14 @@ from __future__ import annotations
 import json
 
 import numpy as np
-import pytest
-
 from experiments.q2d.dataset_generator import (
-    CMRSim,
     DEFAULT_TUTORIAL_CASES,
+    CMRSim,
     compare_record_to_legacy_csv,
-    default_docker_solver_command,
     parse_q2d_grid_csv,
     read_input_dat,
     write_input_dat,
 )
-from experiments.q2d import generate_dataset as GENERATE_DATASET
 
 
 def test_input_dat_round_trip_preserves_overrides(tmp_path) -> None:
@@ -81,7 +77,6 @@ def test_grid_csv_parser_builds_coordinate_and_species_axes(tmp_path) -> None:
 def test_q2d_tolerance_interpolation_uses_physical_coordinates() -> None:
     """A linear field remains exact on a different cell-centre mesh."""
     import torch
-
     from experiments.q2d.common import interpolate_fields, relative_l2_per_case
 
     z = np.array([0.5, 1.5, 2.5])

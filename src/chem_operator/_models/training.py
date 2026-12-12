@@ -9,14 +9,22 @@ from typing import Any
 import torch
 from torch.utils.data import Subset
 
-from .deeponet import (CheckpointCallback, CoordinateScaler,
-                       DeepONetTrainingConfig, DeepONetTrainingHistory,
-                       MetricReporter, TensorTransform, _loader_loss, _network,
-                       _PODOnlyDeepONet, deeponet_parameter_counts,
-                       make_deeponet_dataloader)
+from .deeponet import (
+    CheckpointCallback,
+    CoordinateScaler,
+    DeepONetTrainingConfig,
+    DeepONetTrainingHistory,
+    MetricReporter,
+    TensorTransform,
+    _loader_loss,
+    _network,
+    _PODOnlyDeepONet,
+    deeponet_parameter_counts,
+    make_deeponet_dataloader,
+)
 from .deepxde import DeepONetAdapter
-from .pod import PODTransform
 from .deepxde_backend import import_deepxde
+from .pod import PODTransform
 
 
 def _dataset_format(data: Any) -> str | None:

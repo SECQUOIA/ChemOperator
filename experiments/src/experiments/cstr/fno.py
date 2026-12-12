@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
+import torch
 from neuralop.models import FNO
 from ray import tune
-import torch
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
@@ -26,7 +27,6 @@ from chem_operator.experiments import (
 )
 from chem_operator.models import relative_l2_loss
 from chem_operator.normalization import ZScoreNormalizer
-
 from experiments.cstr.common import (
     LOG_TIME_POINTS,
     PIN_MEMORY,
@@ -34,7 +34,6 @@ from experiments.cstr.common import (
     prepare_normalizer,
     raw_dataset,
 )
-
 
 MODEL_ID = "fno"
 
@@ -164,7 +163,6 @@ def evaluate(
     trainer: OperatorTrainer,
     data: CSTRFNOAdapter,
     context: Any,
-    *,
     reconstruction_cases: int = 2,
 ) -> EvaluationOutcome:
     """Score the full test set and retain bounded DeepONet-layout plot arrays."""

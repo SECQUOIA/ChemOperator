@@ -9,26 +9,29 @@ physics-informed losses as the rollout DeepONet.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 from physicsnemo.models.fno import FNO
 from ray import tune
 from torch import nn
 
-from chem_operator.experiments import OperatorExperiment, TimingRecorder, parse_operator_args, run_operator, split_max_cases
+from chem_operator.experiments import (
+    OperatorExperiment,
+    TimingRecorder,
+    parse_operator_args,
+    run_operator,
+    split_max_cases,
+)
 from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     FIELD_NAMES,
-    PHYSICS_WEIGHT_KEYS,
     PROBLEM,
     ROLLOUT_FNO_CHANNELS,
     ROLLOUT_PROTOCOL,
     ROLLOUT_TUNE_METRIC,
-    evaluate_rollout_run as evaluate_run,
-    fit_rollout_normalizer as fit_normalizer,
     make_physics_informer,
-    open_rollout_split,
     physics_search_space,
     rollout_fno_channels,
     rollout_grid,
@@ -36,6 +39,10 @@ from experiments.pipe_flow_transient.common import (
     rollout_search_space,
     rollout_split_factory,
     validation_trajectories,
+)
+from experiments.pipe_flow_transient.common import evaluate_rollout_run as evaluate_run
+from experiments.pipe_flow_transient.common import (
+    fit_rollout_normalizer as fit_normalizer,
 )
 
 MODEL_IDS = {
@@ -88,7 +95,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
     return physics_search_space(space, variant)
 
 
-def make_trainer(config, context, normalizer, n_radial: int, *, pde_name: str,
+def make_trainer(config, context, normalizer, n_radial: int, pde_name: str,
                  radial_spacing: float, variant: str = "physics", validation=None):
     return rollout_physics_trainer(
         lambda cfg: model_from_config(cfg, n_radial, context.device), config, normalizer,

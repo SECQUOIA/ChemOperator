@@ -6,11 +6,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from torch import nn
-
-from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.experiments import RunContext
-from chem_operator.sampling import Constant, Uniform
 from experiments.pipe_flow_transient.common import (
     ROLLOUT_ERROR_CAP,
     ROLLOUT_SELECTION_METRIC,
@@ -25,7 +20,14 @@ from experiments.pipe_flow_transient.common import (
     rollout_branch,
     rollout_validation,
 )
-from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
+from torch import nn
+
+from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.experiments import RunContext
+from chem_operator.sampling import Constant, Uniform
 
 N_RADIAL = 8
 

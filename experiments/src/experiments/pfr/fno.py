@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
+import torch
 from neuralop.models import FNO
 from ray import tune
-import torch
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
@@ -25,7 +26,6 @@ from chem_operator.experiments import (
     split_max_cases,
 )
 from chem_operator.normalization import ZScoreNormalizer
-
 from experiments.pfr.common import (
     CONSTANTS,
     PIN_MEMORY,
@@ -33,7 +33,6 @@ from experiments.pfr.common import (
     prepare_normalizer,
     raw_dataset,
 )
-
 
 MODEL_ID = "fno"
 # Points per case after striding: n_steps // COORDINATE_STRIDE + 1 = 200 // 2 + 1.
@@ -198,7 +197,6 @@ def evaluate(
     trainer: OperatorTrainer,
     data: PFRFNOAdapter,
     context: Any,
-    *,
     reconstruction_cases: int = 2,
 ) -> EvaluationOutcome:
     """Score the full test set and save bounded DeepONet-layout plot arrays."""

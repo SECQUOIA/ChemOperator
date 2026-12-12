@@ -1,10 +1,8 @@
-from pathlib import Path
 import math
-import os
 import time
 import warnings
-from copy import deepcopy
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 import cantera as ct
@@ -15,13 +13,9 @@ try:
 except ImportError:  # pragma: no cover - optional 'sundials' extra
     dae = None
 
-from chem_operator.utils import get_mechanism_file
-from chem_operator.datasets import (
-    CaseParameters,
-    CaseSimulator,
-    SimulationRecord
-)
+from chem_operator.datasets import CaseParameters, CaseSimulator, SimulationRecord
 from chem_operator.sampling import ParameterSpec
+from chem_operator.utils import get_mechanism_file
 
 DEFAULT_MECHANISM_FILE_NAME = "ammonia-Ru-Ba-YSZ-CSM-2019.yaml"
 DEFAULT_SURFACE_PHASE_NAME = "Ru_surface"

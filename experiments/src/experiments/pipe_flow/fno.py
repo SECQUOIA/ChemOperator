@@ -34,7 +34,6 @@ from experiments.pipe_flow.physics_data import (
     steady_pipe_shared_residuals,
 )
 
-
 MODEL_IDS = {"data": "fno_data", "physics": "fno_physics"}
 
 

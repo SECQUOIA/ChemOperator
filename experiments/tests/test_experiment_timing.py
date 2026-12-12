@@ -19,8 +19,8 @@ from experiments.pfr_heat import deeponet_fno as pfr_heat_deeponet_fno
 from experiments.pfr_heat import fno as pfr_heat_fno
 from experiments.pfr_heat.common import EVALUATION_BATCH_SIZE, PFR_OUTPUTS, WALL_OUTPUTS
 from experiments.pfr_heat.dataset_generator import PFRHeatSim
-from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
 from experiments.pipe_flow import physics_deeponet as steady_deeponet
+from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
 from experiments.pipe_flow_transient import common as transient
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,

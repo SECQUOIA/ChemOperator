@@ -1,7 +1,7 @@
-from experiments.paths import example_paths
-from experiments.packed_bed_1d.dataset_generator import PackedBed1DSim
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.sampling import Constant, Uniform
+from experiments.packed_bed_1d.dataset_generator import PackedBed1DSim
+from experiments.paths import example_paths
 
 # This is run when imported so this can be accessed for simulations during testing
 packed_bed_simulator = PackedBed1DSim(

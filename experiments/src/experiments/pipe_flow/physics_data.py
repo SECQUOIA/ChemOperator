@@ -17,7 +17,6 @@ from torch.utils.data import Dataset
 from chem_operator.datasets import ChemOperatorDataset
 from experiments.pipe_flow.common import CONSTANTS, PROBLEM_ID
 
-
 BRANCH_NAMES = CONSTANTS
 ALL_CONSTANTS = BRANCH_NAMES + ("density", "pressure_gradient")
 CASE_TENSORS = ("branch", "coordinates", "radius", "viscosity", "pressure_gradient", "target")
@@ -43,7 +42,7 @@ class PipeData:
     target: torch.Tensor
     target_normalized: torch.Tensor | None = None
 
-    def normalized(self, statistics: Normalization) -> "PipeData":
+    def normalized(self, statistics: Normalization) -> PipeData:
         return replace(
             self,
             branch=(self.branch - statistics.branch_mean)
@@ -60,7 +59,7 @@ class PipeData:
 
 
 def raw_split(
-    data_dir: Path, split: str, *, max_cases: int | None = None, preload: bool = False,
+    data_dir: Path, split: str, max_cases: int | None = None, preload: bool = False,
 ) -> ChemOperatorDataset:
     """Open one split's velocity profiles and constants, one sample per case."""
     torch.set_default_device("cpu")

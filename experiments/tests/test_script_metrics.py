@@ -4,7 +4,6 @@ import math
 
 import pytest
 import torch
-
 from experiments.cstr.fno import relative_l2
 from experiments.q2d.common import relative_l2_per_case
 

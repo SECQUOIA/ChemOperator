@@ -61,6 +61,7 @@ uv run pyreverse -o png -p ChemOperator src/chem_operator
 
 - Keep `main()` easy to scan. Keep problem-wide settings in the problem’s `common.py` and model-specific settings in the model script.
 - Prefer named functions for callbacks in user-facing scripts. Use names that describe the action, such as `open_split` or `make_trainer`, and keep signatures simple.
+- Use keyword-only separator `*` in function arguments only where needed in experiments.
 
 ## Commands in documentation
 

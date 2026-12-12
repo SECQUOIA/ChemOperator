@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import h5py
 import numpy as np
@@ -12,8 +13,8 @@ import pytest
 
 from chem_operator.datasets import (
     CaseParameters,
-    ChemOperatorDataset,
     CaseSimulator,
+    ChemOperatorDataset,
     SimulationDatasetGenerator,
     SimulationRecord,
 )

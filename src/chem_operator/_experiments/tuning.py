@@ -183,7 +183,7 @@ class Tuner:
         *,
         config: TuningConfig | None = None,
         dataset_factory: DatasetPairFactory | None = None,
-    ) -> "Tuner":
+    ) -> Tuner:
         """Adapt an existing trial function while its trainer is being migrated."""
         return cls(
             None,
@@ -621,11 +621,11 @@ def _trial_progress(result: Any) -> list[dict[str, Any]]:
 
 __all__ = [
     "DatasetPairFactory",
-    "build_tuning_config",
     "RayRuntimeConfig",
     "TrialObjective",
     "TrialReporter",
     "Tuner",
     "TuningConfig",
     "TuningOutcome",
+    "build_tuning_config",
 ]

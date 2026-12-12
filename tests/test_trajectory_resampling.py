@@ -7,13 +7,13 @@ import pytest
 import torch
 from torch.utils.data import Dataset
 
+from chem_operator._models.deeponet import make_deeponet_dataloader
 from chem_operator.datasets import (
     DataProcessor,
     FieldPacker,
     TrajectoryResamplingDataset,
 )
 from chem_operator.models import CoordinateScaler, DeepONetAdapter
-from chem_operator._models.deeponet import make_deeponet_dataloader
 
 
 def _sample(times: list[float], *, scale: float = 1.0) -> dict:

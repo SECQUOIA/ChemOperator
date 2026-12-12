@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+import torch
 from neuralop.models import TFNO
 from ray import tune
-import torch
 
 from chem_operator.experiments import parse_operator_args
 from experiments.q2d.common import INPUT_CHANNELS, OUTPUT_CHANNELS, PROBLEM, run_model

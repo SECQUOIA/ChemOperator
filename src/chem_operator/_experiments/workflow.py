@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import torch
 
@@ -49,7 +49,7 @@ class WorkflowStages:
             raise ValueError("--tune-seed cannot be negative.")
 
     @classmethod
-    def from_namespace(cls, namespace: argparse.Namespace) -> "WorkflowStages":
+    def from_namespace(cls, namespace: argparse.Namespace) -> WorkflowStages:
         seeds = getattr(namespace, "seeds", None)
         tune_seed = getattr(namespace, "tune_seed", None)
         return cls(
@@ -290,7 +290,7 @@ def run_context_from_namespace(
     Namespaces from :func:`parse_operator_args` also record the resolved final
     epochs and their source, and the tuning resources, in the provenance.
     """
-    run_id = namespace.run_id or datetime.now(timezone.utc).strftime(
+    run_id = namespace.run_id or datetime.now(UTC).strftime(
         "%Y%m%dT%H%M%SZ"
     )
     tune_seed = getattr(namespace, "tune_seed", None)

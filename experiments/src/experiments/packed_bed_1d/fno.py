@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
+import torch
 from neuralop.models import FNO
 from ray import tune
-import torch
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.datasets import TrajectoryResamplingDataset
@@ -26,7 +27,6 @@ from chem_operator.experiments import (
     split_max_cases,
 )
 from chem_operator.normalization import ZScoreNormalizer
-
 from experiments.packed_bed_1d.common import (
     CONSTANTS,
     FIELDS,
@@ -36,7 +36,6 @@ from experiments.packed_bed_1d.common import (
     prepare_normalizer,
     raw_dataset,
 )
-
 
 MODEL_ID = "fno"
 GRID_POINTS = RESAMPLE_POINTS
@@ -200,7 +199,6 @@ def evaluate(
     trainer: OperatorTrainer,
     data: PackedBedFNOAdapter,
     context: Any,
-    *,
     reconstruction_cases: int = 2,
 ) -> EvaluationOutcome:
     """Score the full test set and save bounded plot arrays."""

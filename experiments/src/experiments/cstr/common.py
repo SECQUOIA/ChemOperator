@@ -19,7 +19,6 @@ from chem_operator.datasets import (
     TargetTransformConfig,
     TrajectoryResamplingDataset,
 )
-from experiments.paths import problem_paths
 from chem_operator.experiments import (
     OperatorProblem,
     fingerprint_path,
@@ -31,7 +30,7 @@ from chem_operator.models import (
     fit_zscore_normalizer,
 )
 from chem_operator.normalization import ZScoreNormalizer
-
+from experiments.paths import problem_paths
 
 PROBLEM_ID = "cstr_non_isothermal"
 FIELDS = ("T", "P", "X")
@@ -61,7 +60,7 @@ def log_time_grid() -> np.ndarray:
 
 
 def raw_dataset(
-    data_dir: Path, split: str, *, max_cases: int | None = None
+    data_dir: Path, split: str, max_cases: int | None = None
 ) -> TrajectoryResamplingDataset:
     """Read the first ``max_cases`` cases of one split, resampled onto the log-time grid.
 

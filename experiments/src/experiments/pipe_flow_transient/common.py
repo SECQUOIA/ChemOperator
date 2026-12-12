@@ -1,39 +1,52 @@
 """Shared problem specification and data preparation."""
 
 from __future__ import annotations
+
 import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
+
 import numpy as np
+import torch
 from physicsnemo.sym.eq.pde import PDE
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
-import torch
 from ray import tune
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
-from chem_operator.models import DeepONetTrainingConfig, relative_l2_loss
+
 from chem_operator.datasets import ChemOperatorDataset, TargetTransformConfig
-from experiments.paths import problem_paths
-from chem_operator.models import FNOAdapter, FNOChannel, fit_fno_zscore_normalizer, fit_zscore_normalizer
-from chem_operator.models import PhysicsNeMoDeepONet, PhysicsNeMoPODDeepONet, PODTransform, fit_incremental_pod_dataset
-from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
-from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
 from chem_operator.experiments import (
+    EvaluationOutcome,
     ForwardTimer,
+    LossTerm,
     OperatorExperiment,
     OperatorProblem,
     OperatorTrainer,
-    EvaluationOutcome,
-    LossTerm,
     StreamingMultiFieldMetrics,
     StreamingRegressionMetrics,
     ValidationHook,
     reader_split,
     run_operator,
-    split_max_cases
+    split_max_cases,
 )
+from chem_operator.models import (
+    DeepONetTrainingConfig,
+    FNOAdapter,
+    FNOChannel,
+    PhysicsNeMoDeepONet,
+    PhysicsNeMoPODDeepONet,
+    PODTransform,
+    fit_fno_zscore_normalizer,
+    fit_incremental_pod_dataset,
+    fit_zscore_normalizer,
+    relative_l2_loss,
+)
+from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
+from experiments.paths import problem_paths
+from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuille
 
 FIELD_NAMES = ("velocity",)
 MODEL_CONSTANT_NAMES = (
@@ -135,7 +148,7 @@ class PhysicsFNOAdapter(FNOAdapter):
 
 
 def raw_dataset(
-    data_dir: Path, split: str, *, preload: bool = False, max_cases: int | None = None,
+    data_dir: Path, split: str, preload: bool = False, max_cases: int | None = None,
 ) -> ChemOperatorDataset:
     """Open one complete transient trajectory per case (the first ``max_cases`` cases)."""
     return ChemOperatorDataset(
@@ -199,7 +212,6 @@ def open_field_split(
     data_dir: Path,
     split: str,
     normalizer: ZScoreNormalizer,
-    *,
     max_cases: int | None = None,
     cache: bool = False,
 ):
@@ -261,7 +273,7 @@ def training_pde_name(data_dir: Path) -> str:
         dataset.close()
 
 def rollout_raw_dataset(
-    data_dir: Path, split: str, *, full_trajectory: bool = False, preload: bool = False,
+    data_dir: Path, split: str, full_trajectory: bool = False, preload: bool = False,
     max_cases: int | None = None,
 ) -> ChemOperatorDataset:
     """Read adjacent profile pairs or full trajectories for rollout scoring.
@@ -414,7 +426,7 @@ def fit_rollout_normalizer(data_dir: Path, max_cases: int | None = None) -> ZSco
 
 
 def open_rollout_split(data_dir: Path, split: str, normalizer: ZScoreNormalizer, n_radial: int,
-                       *, max_cases: int | None = None, cache: bool = False):
+                       max_cases: int | None = None, cache: bool = False):
     """Open the one-step pairs of a split's first ``max_cases`` trajectories (a context manager)."""
     return reader_split(
         lambda: rollout_raw_dataset(data_dir, split, preload=cache, max_cases=max_cases),
@@ -493,7 +505,7 @@ def validation_trajectories(args, n_radial: int) -> tuple[RolloutTrajectories, .
 
 def recursive_rollout(model: nn.Module, target: RolloutTarget, normalizer: ZScoreNormalizer,
                       trajectories: RolloutTrajectories, device: torch.device,
-                      dtype: torch.dtype, *, timer: ForwardTimer | None = None) -> torch.Tensor:
+                      dtype: torch.dtype, timer: ForwardTimer | None = None) -> torch.Tensor:
     """Roll every trajectory out from its first profile; return physical velocity on the CPU.
 
     All trajectories advance together, one forward call per time step, and
@@ -562,7 +574,7 @@ def rollout_validation(trajectories: Sequence[RolloutTrajectories], normalizer: 
 
 
 def evaluate_rollout_run(trainer, data, context, normalizer: ZScoreNormalizer,
-                         data_dir: Path, n_radial: int, *, cases: int = 2,
+                         data_dir: Path, n_radial: int, cases: int = 2,
                          max_cases: int | None = None) -> EvaluationOutcome:
     """Score teacher-forced windows and recursive trajectories in physical units.
 
@@ -786,7 +798,7 @@ class RolloutTrainerBase(OperatorTrainer):
     """
 
     def __init__(self, config: Mapping[str, Any], normalizer: ZScoreNormalizer,
-                 n_radial: int, *, model_id: str,
+                 n_radial: int, model_id: str,
                  model_builder: Callable[[Mapping[str, Any], int], nn.Module],
                  pod_metadata: Mapping[str, Any] | None = None,
                  validation: Sequence[RolloutTrajectories] | None = None):
@@ -854,7 +866,7 @@ def prepare_rollout_run(args):
 
 
 def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
-                           model_id: str, trainer_factory, search_space, *,
+                           model_id: str, trainer_factory, search_space,
                            prep_timings: Mapping[str, float] | None = None) -> None:
     """Run the common tuning, training, and rollout evaluation workflow."""
     run_operator(args, PROBLEM, OperatorExperiment(
@@ -910,7 +922,6 @@ def transient_pipe_shared_residuals(
     radial: torch.Tensor,
     constants: torch.Tensor,
     informer: PhysicsInformer,
-    *,
     radial_spacing: float,
     include_initial: bool = True,
 ) -> dict[str, torch.Tensor]:
@@ -1004,7 +1015,6 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
     batch: Mapping[str, Any],
     normalizer: ZScoreNormalizer,
     informer: PhysicsInformer,
-    *,
     pde_name: str,
     radial_spacing: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1037,7 +1047,7 @@ def field_physics_losses(  # pylint: disable=too-many-arguments,too-many-locals
 
 
 def rollout_physics_losses(prediction: torch.Tensor, batch: Mapping[str, Any],
-                           normalizer, informer: PhysicsInformer, *, pde_name: str,
+                           normalizer, informer: PhysicsInformer, pde_name: str,
                            radial_spacing: float,
                            target: RolloutTarget | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the backward-time momentum ``pde_loss`` and the next profile's ``boundary_loss``.
@@ -1092,7 +1102,7 @@ def physics_search_space(space: dict[str, Any], variant: str) -> dict[str, Any]:
 
 
 def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
-                    config: Mapping[str, Any], normalizer, *, losses, informer: PhysicsInformer,
+                    config: Mapping[str, Any], normalizer, losses, informer: PhysicsInformer,
                     pde_name: str, radial_spacing: float, variant: str,
                     checkpoint_metadata: Mapping[str, Any], batch_adapter=None,
                     metric_adapter=None, checkpoint_metric: str = "relative_l2",
@@ -1116,7 +1126,7 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
         raise ValueError(f"Unknown variant {variant!r}.")
     active = any(float(config.get(key, 0.0)) > 0.0 for key in PHYSICS_WEIGHT_KEYS)
 
-    def forward(model, inputs, batch, *, compute_physics=True):
+    def forward(model, inputs, batch, compute_physics=True):
         prediction = model(*inputs) if isinstance(inputs, tuple) else model(inputs)
         if compute_physics and (active or not model.training):
             batch["pde_loss"], batch["boundary_loss"] = losses(
@@ -1152,7 +1162,7 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
 
 
 def rollout_physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
-                            config: Mapping[str, Any], normalizer: ZScoreNormalizer, *,
+                            config: Mapping[str, Any], normalizer: ZScoreNormalizer,
                             informer: PhysicsInformer, pde_name: str, radial_spacing: float,
                             variant: str, checkpoint_metadata: Mapping[str, Any],
                             validation: Sequence[RolloutTrajectories] | None = None) -> OperatorTrainer:
@@ -1460,7 +1470,7 @@ class _EncodedRolloutTargets(Dataset):
 
 
 def fit_rollout_pod(data_dir: Path, normalizer, n_radial: int,
-                    max_cases: int | None = None, *, preload: bool = False,
+                    max_cases: int | None = None, preload: bool = False,
                     target: str = "state") -> PODTransform:
     """Fit the POD basis on every one-step pair of the first ``max_cases`` training trajectories.
 

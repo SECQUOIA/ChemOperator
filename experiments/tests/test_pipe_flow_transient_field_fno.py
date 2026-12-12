@@ -2,29 +2,24 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 import math
-from dataclasses import replace
+from contextlib import ExitStack
 
-import numpy as np
 import pytest
 import torch
-from matplotlib.axes import Axes
+from experiments.pipe_flow_transient import field_fno as FNO_SCRIPT
+from experiments.pipe_flow_transient.common import open_field_split, raw_dataset
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
 from neuralop.models import FNO
 
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.models import FNOAdapter, fit_zscore_normalizer
-from experiments.pipe_flow_transient.dataset_generator import (
-    TransientHagenPoiseuillePipeFlowSim,
-)
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import field_fno as FNO_SCRIPT
-from experiments.pipe_flow_transient.common import open_field_split
-
 
 CONSTANT_NAMES = FNO_SCRIPT.CONSTANT_NAMES
 FIELD_NAMES = FNO_SCRIPT.FIELD_NAMES
-raw_dataset = FNO_SCRIPT.raw_dataset
 
 
 @pytest.fixture(scope="module", name="fno_data_dir")
@@ -147,7 +142,9 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
     # The first rollout window has the same zero profile and time features;
     # its branch must still distinguish the forcing from each pipe length.
     from experiments.pipe_flow_transient.common import (
-        BRANCH_CONSTANT_NAMES, fit_rollout_normalizer, open_rollout_split,
+        BRANCH_CONSTANT_NAMES,
+        fit_rollout_normalizer,
+        open_rollout_split,
     )
 
     normalizer = fit_rollout_normalizer(tmp_path)
@@ -170,9 +167,15 @@ def test_field_and_rollout_inputs_distinguish_pipe_lengths(fno_normalizer, tmp_p
 def test_fno_training_and_plots_smoke(fno_data_dir, fno_normalizer, tmp_path):
     """A canonical CPU run reloads its checkpoint and plots without its data."""
     from argparse import Namespace
-    from chem_operator.experiments import ExperimentRunner, RunContext, load_run, operator_spec
-    from chem_operator.plotting import plot_operator_runs
+
+    from chem_operator.experiments import (
+        ExperimentRunner,
+        RunContext,
+        load_run,
+        operator_spec,
+    )
     from chem_operator.normalization import normalizer_from_state_dict
+    from chem_operator.plotting import plot_operator_runs
     splits = ExitStack()
     train = splits.enter_context(open_field_split(fno_data_dir, "train", fno_normalizer, max_cases=4))
     valid = splits.enter_context(open_field_split(fno_data_dir, "valid", fno_normalizer, max_cases=1))

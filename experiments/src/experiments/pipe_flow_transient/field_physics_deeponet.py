@@ -8,21 +8,27 @@ initial, wall and centreline losses as ``field_physics_fno``.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 from ray import tune
 
-from chem_operator.experiments import OperatorExperiment, TimingRecorder, evaluate_fields, parse_operator_args, run_operator, split_max_cases
+from chem_operator.experiments import (
+    OperatorExperiment,
+    TimingRecorder,
+    evaluate_fields,
+    parse_operator_args,
+    run_operator,
+    split_max_cases,
+)
 from experiments.pipe_flow_transient.common import (
     FIELD_NAMES,
     MODEL_CONSTANT_NAMES,
-    PHYSICS_WEIGHT_KEYS,
     PROBLEM,
     FieldDeepONet,
     adapter_radial_spacing,
     dataset_pde_name,
-    field_physics_losses as physics_losses,
     field_split_factory,
     fit_normalizer,
     make_physics_informer,
@@ -30,6 +36,9 @@ from experiments.pipe_flow_transient.common import (
     physics_metrics,
     physics_search_space,
     physics_trainer,
+)
+from experiments.pipe_flow_transient.common import (
+    field_physics_losses as physics_losses,
 )
 
 MODEL_IDS = {
@@ -57,7 +66,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
     return physics_search_space(space, variant)
 
 
-def make_trainer(config, context, normalizer, shape: tuple[int, int], *, pde_name: str,
+def make_trainer(config, context, normalizer, shape: tuple[int, int], pde_name: str,
                  radial_spacing: float, variant: str = "physics"):
     return physics_trainer(
         lambda cfg: model_from_config(cfg, shape, context.device), config, normalizer,

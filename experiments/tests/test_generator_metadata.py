@@ -11,9 +11,6 @@ from pathlib import Path
 import cantera as ct
 import h5py
 import numpy as np
-
-from chem_operator.datasets import SimulationDatasetGenerator
-from chem_operator.utils import get_mechanism_file
 from experiments.cstr.dataset_generator import CSTRSim, NonIsothermalCSTRSim
 from experiments.pfr.dataset_generator import (
     PFRChainOfReactorsSim,
@@ -26,6 +23,9 @@ from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
 from experiments.q2d.dataset_generator import CMRSim, parse_q2d_grid_csv
+
+from chem_operator.datasets import SimulationDatasetGenerator
+from chem_operator.utils import get_mechanism_file
 
 
 def _assert_units_cover_record(record, expected_units: dict[str, str] | None = None) -> None:

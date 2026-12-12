@@ -9,22 +9,23 @@ coordinate channel.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import torch
 from neuralop.models import FNO
 from ray import tune
 from torch import nn
 
-from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.experiments import TimingRecorder, parse_operator_args
+from chem_operator.normalization import normalizer_from_state_dict
 from experiments.pipe_flow_transient.common import (
     PROBLEM,
     ROLLOUT_FNO_CHANNELS,
     RolloutTrainerBase,
-    rollout_fno_channels,
     prepare_rollout_run,
+    rollout_fno_channels,
     rollout_search_space,
     run_rollout_experiment,
     validation_trajectories,
@@ -54,7 +55,7 @@ class RolloutFNO(nn.Module):
 
 
 class RolloutFNOTrainer(RolloutTrainerBase):
-    def __init__(self, config, normalizer, n_radial: int, *, validation=None):
+    def __init__(self, config, normalizer, n_radial: int, validation=None):
         super().__init__(
             config, normalizer, n_radial, model_id=MODEL_ID,
             model_builder=RolloutFNO, validation=validation,

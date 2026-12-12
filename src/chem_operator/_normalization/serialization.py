@@ -3,9 +3,14 @@
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from .base import (NORMALIZER_STATE_SCHEMA, NORMALIZER_STATE_VERSION,
-                   IdentityNormalizer, Normalizer, field_order,
-                   statistics_from_state)
+from .base import (
+    NORMALIZER_STATE_SCHEMA,
+    NORMALIZER_STATE_VERSION,
+    IdentityNormalizer,
+    Normalizer,
+    field_order,
+    statistics_from_state,
+)
 from .minmax import MinMaxNormalizer
 from .rms import RMSNormalizer
 from .zscore import ZScoreNormalizer

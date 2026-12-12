@@ -1,7 +1,7 @@
 """Temporary HDF5 splits for cross-model orchestration and case-selection tests."""
 
-from functools import lru_cache
 import importlib
+from functools import lru_cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -56,7 +56,10 @@ def _records(problem, start):
             simulator = HagenPoiseuillePipeFlowSim()
             grid = {"n_radial_points": 16}
         else:
-            from test_pipe_flow_transient import TransientHagenPoiseuillePipeFlowSim, _params
+            from test_pipe_flow_transient import (
+                TransientHagenPoiseuillePipeFlowSim,
+                _params,
+            )
 
             simulator = TransientHagenPoiseuillePipeFlowSim()
             grid = {"n_time_points": 8, "n_radial_points": 64}

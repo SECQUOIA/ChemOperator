@@ -5,9 +5,6 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
-from experiments.paths import example_paths
-
 import cantera as ct
 import matplotlib.pyplot as plt
 import numpy as np
@@ -17,6 +14,8 @@ from sklearn.preprocessing import StandardScaler
 
 import chem_operator  # noqa: F401  # Registers the bundled Cantera data directory.
 
+# Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
+from experiments.paths import example_paths
 
 PATHS = example_paths(__file__)
 OUTPUT_DIR = PATHS.plots / "cstr_non_isothermal" / "diagnostics" / "pod_exploration"
@@ -92,7 +91,6 @@ def pod(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def plot_top_species_correlation(
     states: ct.SolutionArray,
     output_path: Path,
-    *,
     n: int = 15,
     annotate: bool = True,
     dpi: int = 150,
@@ -129,7 +127,6 @@ def plot_pca_pod_variance(
     pca: PCA,
     pod_eigenvalues: np.ndarray,
     output_path: Path,
-    *,
     n_components: int = 10,
     dpi: int = 150,
 ) -> None:
@@ -185,7 +182,7 @@ def plot_pca_pod_variance(
 
 
 def plot_time_histories(
-    states: ct.SolutionArray, output_dir: Path, *, dpi: int = 150
+    states: ct.SolutionArray, output_dir: Path, dpi: int = 150
 ) -> None:
     """Save the CO mole fraction, temperature, and density histories."""
     histories = (

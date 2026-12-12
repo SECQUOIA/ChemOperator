@@ -2,23 +2,25 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 import math
+from contextlib import ExitStack
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
+from experiments.pipe_flow_transient import common
+from experiments.pipe_flow_transient import rollout_physics_deeponet as script
+from experiments.pipe_flow_transient.dataset_generator import (
+    TransientHagenPoiseuillePipeFlowSim,
+)
 from torch.utils.data import DataLoader
 
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.experiments import RunContext
 from chem_operator.normalization import normalizer_from_state_dict
 from chem_operator.plotting import plot_operator_fields
-from experiments.pipe_flow_transient.dataset_generator import TransientHagenPoiseuillePipeFlowSim
 from chem_operator.sampling import Constant, Uniform
-from experiments.pipe_flow_transient import common, rollout_physics_deeponet as script
 
 
 @pytest.fixture(scope="module")
@@ -50,7 +52,7 @@ def config():
 
 def test_rollout_windows_and_physics(data_dir):
     normalizer = script.fit_normalizer(data_dir)
-    with script.open_rollout_split(data_dir, "train", normalizer, 8) as data:
+    with common.open_rollout_split(data_dir, "train", normalizer, 8) as data:
         raw = data.dataset
         assert raw.task == "rollout"
         sample = data[0]
@@ -64,7 +66,7 @@ def test_rollout_windows_and_physics(data_dir):
         batch = next(iter(DataLoader(data, batch_size=2)))
         prediction = batch["y"].clone().requires_grad_(True)
         informer = script.make_physics_informer("TransientHagenPoiseuille", 1 / 7, torch.device("cpu"))
-        pde, boundary = script.physics_losses(
+        pde, boundary = common.rollout_physics_losses(
             prediction, batch, normalizer, informer,
             pde_name="TransientHagenPoiseuille", radial_spacing=1 / 7,
         )
@@ -82,7 +84,7 @@ def test_data_mode_skips_training_physics(data_dir, monkeypatch):
     trainer = script.make_trainer(config(), context, normalizer, 8,
                                   pde_name="TransientHagenPoiseuille",
                                   radial_spacing=1 / 7, variant="data")
-    assert all(trainer.config[key] == 0.0 for key in script.PHYSICS_WEIGHT_KEYS)
+    assert all(trainer.config[key] == 0.0 for key in common.PHYSICS_WEIGHT_KEYS)
     model = script.model_from_config(config(), 8, torch.device("cpu"))
     model.train()
     prediction = trainer.forward_adapter(model, (torch.zeros(1, 15), torch.linspace(0, 1, 8).unsqueeze(0)), {})
@@ -110,8 +112,8 @@ def test_training_checkpoint_and_recursive_evaluation(target, data_dir, tmp_path
     settings = {**config(), "target": target}
     normalizer = script.fit_normalizer(data_dir)
     splits = ExitStack()
-    train = splits.enter_context(script.open_rollout_split(data_dir, "train", normalizer, 8))
-    valid = splits.enter_context(script.open_rollout_split(data_dir, "valid", normalizer, 8))
+    train = splits.enter_context(common.open_rollout_split(data_dir, "train", normalizer, 8))
+    valid = splits.enter_context(common.open_rollout_split(data_dir, "valid", normalizer, 8))
     context = RunContext.create(tmp_path, problem="pipe_flow_transient", model="rollout_physics_deeponet_physics", run_id="smoke", seed=42)
     try:
         trainer = script.make_trainer(settings, context, normalizer, 8,
