@@ -216,7 +216,7 @@ def make_trainer(config, context, statistics):
         return value * statistics.velocity_std.to(value.device) + statistics.velocity_mean.to(value.device)
     return OperatorTrainer(lambda cfg: model_from_config(cfg,context.device),config,
         batch_adapter=adapt,forward_adapter=forward,validation_requires_grad=True,
-        loss_terms=[LossTerm("normalized_mse_loss",lambda p,t,b: torch.nn.functional.mse_loss(p,t)),
+        loss_terms=[LossTerm("normalized_relative_l2_loss",relative_l2_loss_term),
                     LossTerm("normalized_relative_l2",relative_l2_loss_term,weight=0.0),
                     LossTerm("pde_loss",lambda p,t,b: b["pde_loss"],float(config.get("pde_weight",0)),physics=True)],
         metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="normalized_relative_l2",

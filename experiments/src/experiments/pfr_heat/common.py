@@ -285,8 +285,9 @@ def coupled_normalized_relative_l2(
     """Domain-balanced mean per-case normalized relative L2 across PFR and wall.
 
     Weights the 1D reactor domain (``F_A, F_B, F_C, T_gas``) and 2D cylindrical
-    wall domain (``T_solid``) equally (matching ``supervised_loss``) so that the
-    radial grid count ``n_r`` does not dominate the combined scalar.
+    wall domain (``T_solid``) equally so that the radial grid count ``n_r`` does
+    not dominate the combined scalar. It is both the training loss and the
+    checkpoint metric.
     """
     pfr_err = relative_l2_loss(prediction["pfr"], target["pfr"], eps=eps)
     wall_err = relative_l2_loss(prediction["wall"], target["wall"], eps=eps)

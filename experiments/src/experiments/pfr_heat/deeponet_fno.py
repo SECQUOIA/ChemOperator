@@ -47,7 +47,6 @@ from experiments.pfr_heat.fno import (
     evaluate_pfr_heat_reference_residuals,
     physical_predictions,
     physics_losses,
-    supervised_loss,
 )
 
 
@@ -256,8 +255,10 @@ def make_trainer(
 
     terms = [
         LossTerm(
-            "domain_balanced_mse_loss",
-            lambda prediction, _target, batch: supervised_loss(prediction, batch),
+            "normalized_relative_l2_loss",
+            lambda prediction, target, _batch: coupled_normalized_relative_l2(
+                prediction, target
+            ),
         ),
         LossTerm(
             "normalized_relative_l2",
