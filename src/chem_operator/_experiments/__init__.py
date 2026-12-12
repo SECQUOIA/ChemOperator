@@ -86,6 +86,7 @@ from .trainers import (
     default_fno_batch_adapter,
     default_metric_adapter,
     mse_loss_term,
+    relative_l2_loss_term,
 )
 from .tuning import (
     RayRuntimeConfig,
@@ -180,6 +181,7 @@ __all__ = [
     "read_tuning_progress",
     "reader_split",
     "recent_tuned_run",
+    "relative_l2_loss_term",
     "resolve_data_cache",
     "resolve_device",
     "resolve_dtype",

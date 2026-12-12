@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from typing import Any
 
 import torch
-from neuralop.losses import LpLoss
 from neuralop.models import FNO
 from ray import tune
 
@@ -17,6 +16,7 @@ from chem_operator.experiments import (
     TimingRecorder,
     evaluate_fields,
     parse_operator_args,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
 )
@@ -57,11 +57,10 @@ def search_space():
 MODEL_ID = "field_fno"
 
 def make_trainer(config, context, normalizer):
-    loss = LpLoss(d=2, p=2, reduction="mean")
     return OperatorTrainer(lambda cfg: model_from_config(cfg, context.device), config,
         loss_terms=[
-            LossTerm("normalized_relative_l2_loss", lambda p,t,b: loss(p,t)),
-            LossTerm("normalized_relative_l2", lambda p,t,b: loss(p,t), weight=0.0),
+            LossTerm("normalized_relative_l2_loss", relative_l2_loss_term),
+            LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0),
         ],
         checkpoint_metric="normalized_relative_l2",
         metric_adapter=lambda p,t,b: (normalizer.denormalize(p, "velocity"), normalizer.denormalize(t, "velocity")),

@@ -29,6 +29,7 @@ from chem_operator.experiments import (
     StreamingRegressionMetrics,
     ValidationHook,
     reader_split,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
 )
@@ -42,7 +43,6 @@ from chem_operator.models import (
     fit_fno_zscore_normalizer,
     fit_incremental_pod_dataset,
     fit_zscore_normalizer,
-    relative_l2_loss,
 )
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.paths import problem_paths
@@ -1141,8 +1141,7 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
     options = {} if batch_adapter is None else {"batch_adapter": batch_adapter}
     terms = [LossTerm(data_term, lambda p, t, b: F.mse_loss(p, t))]
     if checkpoint_metric == "normalized_relative_l2":
-        terms.append(LossTerm("normalized_relative_l2",
-                              lambda p, t, b: relative_l2_loss(p, t, eps=1.0e-8), weight=0.0))
+        terms.append(LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0))
     terms += [
         LossTerm("pde_loss", lambda p, t, b: b["pde_loss"], float(config["pde_weight"]), physics=True),
         LossTerm("boundary_loss", lambda p, t, b: b["boundary_loss"], float(config["boundary_weight"]), physics=True),

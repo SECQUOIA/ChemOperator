@@ -31,6 +31,7 @@ from chem_operator.experiments import (
     deeponet_training_config,
     evaluate_fields,
     reader_split,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
     unwrap_dataset,
@@ -55,7 +56,6 @@ EVALUATION_BATCH_SIZE = 2
 
 LATENCY_WARMUPS = 5
 LATENCY_REPEATS = 20
-RELATIVE_L2_EPS = 1.0e-8
 AMORTIZED_EVALUATION_COUNTS = (1, 10, 100, 1000)
 REPRESENTATIVE_RESOLUTION_COUNT = 4
 
@@ -286,10 +286,9 @@ def relative_l2_per_case(
 
     Both arguments are channel-first ``(cases, channels, *spatial)`` tensors.
     """
-    overall = relative_l2_loss(prediction, reference, reduction="none", eps=RELATIVE_L2_EPS)
+    overall = relative_l2_loss(prediction, reference, reduction="none")
     per_field = relative_l2_loss(
-        prediction.flatten(0, 1), reference.flatten(0, 1),
-        reduction="none", eps=RELATIVE_L2_EPS,
+        prediction.flatten(0, 1), reference.flatten(0, 1), reduction="none",
     ).reshape(reference.shape[:2])
     return overall, per_field
 
@@ -454,16 +453,8 @@ def make_trainer(
         lambda cfg: model_factory(cfg, context.device),
         config,
         loss_terms=[
-            LossTerm("normalized_relative_l2_loss", lambda prediction, target, batch: relative_l2_loss(
-                prediction, target, eps=RELATIVE_L2_EPS,
-            )),
-            LossTerm(
-                "normalized_relative_l2",
-                lambda prediction, target, batch: relative_l2_loss(
-                    prediction, target, eps=RELATIVE_L2_EPS,
-                ),
-                weight=0.0,
-            ),
+            LossTerm("normalized_relative_l2_loss", relative_l2_loss_term),
+            LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0),
         ],
         checkpoint_metric="normalized_relative_l2",
         metric_adapter=lambda prediction, target, batch: (
