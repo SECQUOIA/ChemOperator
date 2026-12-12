@@ -203,7 +203,7 @@ def run_radial_grid_examples(
             "record": record,
             "figures": figure_paths,
             "z_end": float(record.coordinates["z"][-1]),
-            "r_points": int(len(record.coordinates["r"])),
+            "r_points": len(record.coordinates["r"]),
             "ch4_out_center": ch4_out,
             "h2_out_center": h2_out,
             "case_dir": record.metadata.get("case_dir"),
