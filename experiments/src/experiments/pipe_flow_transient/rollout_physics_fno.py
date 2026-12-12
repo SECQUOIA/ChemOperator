@@ -29,7 +29,6 @@ from experiments.pipe_flow_transient.common import (
     FIELD_NAMES,
     PROBLEM,
     ROLLOUT_FNO_CHANNELS,
-    ROLLOUT_PHYSICS_WEIGHT_RANGE,
     ROLLOUT_PROTOCOL,
     ROLLOUT_TUNE_METRIC,
     make_physics_informer,
@@ -93,7 +92,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "decoder_layer_size": tune.choice([16, 32]),
         "target": tune.choice(["state", "delta"]),
     })
-    return physics_search_space(space, variant, ROLLOUT_PHYSICS_WEIGHT_RANGE)
+    return physics_search_space(space, variant)
 
 
 def make_trainer(config, context, normalizer, n_radial: int, pde_name: str,

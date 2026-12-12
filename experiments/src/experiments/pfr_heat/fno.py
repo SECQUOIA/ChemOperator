@@ -228,7 +228,7 @@ def search_space(variant="physics"):
         space.update({key: 0.0 for key in PHYSICS_WEIGHT_KEYS})
     elif variant == "physics":
         space.update({
-            key: tune.loguniform(1.0e-4, 1.0e1)
+            key: tune.loguniform(1.0e-4, 1.0e-1)
             for key in PHYSICS_WEIGHT_KEYS
         })
     else:
