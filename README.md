@@ -479,11 +479,9 @@ constructed.
 ## Included experiments
 
 The `experiments` package contains research simulators and model entry points.
-Run them from the repository root, for example
-`uv run python experiments/src/experiments/pipe_flow/deeponet.py --help`.
-Model scripts share the budget and resource options documented in
-[Model Usage](USAGE.md).
-Direct and POD-DeepONets have separate entry points and write canonical run directories.
+See [Model usage](USAGE.md) for the model catalog, generation/training commands,
+physics variants, run artifacts, and plotting options. Run those commands from
+the repository root.
 
 New model entry points use `OperatorProblem`, `OperatorExperiment`,
 `parse_operator_args`, and `run_operator` from `chem_operator.experiments`.
@@ -501,54 +499,6 @@ choice. The public facade exposes these building blocks; orchestration helpers
 such as `Tuner`, `build_tuning_config`, and `resolve_data_cache` are internal to
 `chem_operator._experiments`.
 
-| Script | Workflow |
-| --- | --- |
-| `experiments.{cstr,packed_bed_1d,pfr,pipe_flow}.deeponet` | Tune and train one direct DeepONet |
-| `experiments.{cstr,packed_bed_1d,pfr,pipe_flow}.pod_deeponet` | Tune and train one POD-DeepONet |
-| `experiments.{cstr,packed_bed_1d,pfr,pipe_flow}.plot` | Compare explicit canonical direct and POD run directories |
-| [`experiments.pipe_flow.physics_deeponet`](experiments/src/experiments/pipe_flow/physics_deeponet.py) | PhysicsNeMo DeepONet data/physics-loss study |
-| [`experiments.pipe_flow_transient.field_fno`](experiments/src/experiments/pipe_flow_transient/field_fno.py) | Neuraloperator FNO tuning, training, evaluation, checkpointing, and plots |
-| [`experiments.pipe_flow_transient.field_physics_fno`](experiments/src/experiments/pipe_flow_transient/field_physics_fno.py) | PhysicsNeMo transient pipe-flow FNO workflow |
-| [`experiments.pipe_flow_transient.field_physics_deeponet`](experiments/src/experiments/pipe_flow_transient/field_physics_deeponet.py) | PhysicsNeMo DeepONet for whole transient pipe-flow velocity fields |
-| [`experiments.pipe_flow_transient.field_physics_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/field_physics_pod_deeponet.py) | PhysicsNeMo POD-DeepONet for whole transient pipe-flow velocity fields |
-| [`experiments.pfr_heat.fno`](experiments/src/experiments/pfr_heat/fno.py) | Coupled PhysicsNeMo reactor/wall FNO workflow |
-| [`experiments.pfr_heat.deeponet_fno`](experiments/src/experiments/pfr_heat/deeponet_fno.py) | Coupled PhysicsNeMo-MLP reactor DeepONet and wall FNO workflow |
-| [`experiments.pfr_heat.pod_deeponet_fno`](experiments/src/experiments/pfr_heat/pod_deeponet_fno.py) | Coupled reactor POD-DeepONet (training-only joint basis) and wall FNO workflow |
-| [`experiments.pipe_flow_transient.rollout_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_deeponet.py) | DeepXDE DeepONet for one-step velocity prediction and recursive rollout |
-| [`experiments.pipe_flow_transient.rollout_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_pod_deeponet.py) | DeepXDE POD-DeepONet for one-step velocity prediction and recursive rollout |
-| [`experiments.pipe_flow_transient.rollout_fno`](experiments/src/experiments/pipe_flow_transient/rollout_fno.py) | Neuraloperator 1D FNO for one-step velocity prediction and recursive rollout |
-| [`experiments.pipe_flow_transient.rollout_physics_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_physics_deeponet.py) | PhysicsNeMo DeepONet for one-step velocity prediction and recursive rollout |
-| [`experiments.pipe_flow_transient.rollout_physics_pod_deeponet`](experiments/src/experiments/pipe_flow_transient/rollout_physics_pod_deeponet.py) | PhysicsNeMo POD-DeepONet for one-step velocity prediction and recursive rollout |
-| [`experiments.pipe_flow_transient.rollout_physics_fno`](experiments/src/experiments/pipe_flow_transient/rollout_physics_fno.py) | PhysicsNeMo 1D FNO for one-step velocity prediction and recursive rollout |
-| [`experiments.q2d.generate_dataset`](experiments/src/experiments/q2d/generate_dataset.py) | Quasi-2D CMR base datasets, mesh-resolution sweeps, and tolerance sweeps |
-| [`experiments.q2d.validate_solver`](experiments/src/experiments/q2d/validate_solver.py) | Bundled-reference and Docker-backed Q2D validation plots |
-| [`experiments.q2d.fno`](experiments/src/experiments/q2d/fno.py) | Quasi-2D FNO training, superresolution, and break-even analysis |
-| [`experiments.q2d.tfno`](experiments/src/experiments/q2d/tfno.py) | Quasi-2D tensorized FNO tuning, training, and evaluation |
-| [`experiments.q2d.uno`](experiments/src/experiments/q2d/uno.py) | Quasi-2D U-shaped neural operator tuning, training, and evaluation |
-| [`experiments.q2d.deeponet`](experiments/src/experiments/q2d/deeponet.py) | Fixed-mesh Q2D Cartesian DeepONet tuning, training, and evaluation |
-| [`experiments.q2d.pod_deeponet`](experiments/src/experiments/q2d/pod_deeponet.py) | Fixed-mesh Q2D POD-DeepONet with a training-only joint field basis |
-| [`experiments.diagnostics.processing`](experiments/src/experiments/diagnostics/processing.py) | Visual smoke test for preprocessing and inverse reconstruction |
-
-The physics-informed model entry points accept
-`--variant {data,physics,both}` (default `both`). The `physics` variant combines
-supervised data loss with PDE and constraint losses; it is not physics-only training. The
-`both` option runs independent data-only and physics-informed searches, writing
-artifacts under model IDs suffixed with `_data` and `_physics`, respectively.
-
-The DeepONet trainers do not import plotting code. Each model writes a
-versioned canonical run containing its manifest, best configuration, history,
-metrics, checkpoint, tuning trials, and bounded reconstructions. Run the
-corresponding `plot.py` with the two run paths afterward to generate loss and
-reconstruction figures.
-
-The CSTR plotter reads saved run artifacts by default. Add `--co-histories`
-to plot raw training-set CO histories, with optional `--dataset` and
-`--co-output` paths; this diagnostic can also run without `--run`. Publication
-plots use Matplotlib's built-in text rendering unless `--use-tex` is selected
-(which requires an external LaTeX installation). CSTR validation comparisons
-plot `normalized_relative_l2` for both FNO and DeepONet: the mean per-case error
-on normalized outputs.
-
 `chem_operator.models.relative_l2_loss` averages per-case norm ratios by
 default; `reduction="none"` returns the individual ratios, and `eps` controls
 the denominator floor. The `relative_l2` metric returned by
@@ -559,20 +509,6 @@ different statistics and should be compared using the same reduction.
 POD checkpoints use `PODTransform.state_dict()` and
 `PODTransform.from_state_dict()`. The tensor-based state retains the existing
 checkpoint fields and supports `torch.load(..., weights_only=True)`.
-
-Review each script's data paths, run-mode flags, trajectory limits, and compute
-settings before launching it. The tuning scripts can be long-running and use a
-GPU when PyTorch reports one as available. Examples are grouped by physical
-case, with configuration beside their runners. Training runners write below
-`artifacts/runs/<problem>/<model>/<run-id>` by default, and plotters write below
-`artifacts/plots/<problem>/<model>/<run-id>` so the two trees mirror each other.
-Project-level Ray state is written below `.ray/`.
-
-The experiment tuning layer defaults `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` when
-starting a local Ray cluster, so local workers reuse the installed environment under
-`uv run` instead of copying the project and reinstalling dependencies into
-Ray's temporary directory. Set this variable to `1` before launching if you
-need Ray's automatic uv environment replication for a distributed deployment.
 
 ## Quasi-2D packed-bed solver
 
@@ -606,19 +542,12 @@ simulator = CMRSim(
 )
 ```
 
-Generate the canonical Q2D train/validation/test splits, matched resolution
-sweeps, and paired tolerance sweeps with the FNO simulator configuration:
+See [Q2D usage](USAGE.md#q2d) for dataset generation, resolution and tolerance
+sweeps, model training, and benchmark options. All generation suites require
+the Docker image.
 
-```bash
-uv run python experiments/src/experiments/q2d/generate_dataset.py
-```
-
-Use `--suite base`, `--suite resolution`, or `--suite tolerance` to generate
-only that suite. `--n-cases` controls the canonical case count (default: 80).
-The resolution sweep uses the six meshes formed by axial sizes 14, 16, 18
-and radial sizes 6, 8. All generation suites require the Docker image. Bundled
-tutorial outputs can be checked without Docker; pass `--radial-grid` to run
-the Docker-backed validation cases instead:
+Bundled tutorial outputs can be checked without Docker; pass `--radial-grid`
+to run the Docker-backed validation cases instead:
 
 ```bash
 uv run python experiments/src/experiments/q2d/validate_solver.py
