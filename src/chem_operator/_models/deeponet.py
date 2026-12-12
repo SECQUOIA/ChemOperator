@@ -22,7 +22,7 @@ class CoordinateScaler:
     span: np.ndarray
 
     @classmethod
-    def fit(cls, coordinates: np.ndarray) -> "CoordinateScaler":
+    def fit(cls, coordinates: np.ndarray) -> CoordinateScaler:
         minimum = np.min(coordinates, axis=0)
         maximum = np.max(coordinates, axis=0)
         span = np.maximum(maximum - minimum, 1e-12)
@@ -74,7 +74,7 @@ class DeepONetTrainingConfig:
     def from_dict(
         cls,
         values: Mapping[str, Any],
-    ) -> "DeepONetTrainingConfig":
+    ) -> DeepONetTrainingConfig:
         """Restore a configuration previously produced by :meth:`to_dict`."""
 
         return cls(**dict(values))

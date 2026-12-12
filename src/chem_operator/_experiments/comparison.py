@@ -82,7 +82,7 @@ class RunArtifacts:
     manifest: Mapping[str, Any]
     history: Sequence[MetricEvent]
     metrics: Sequence[Mapping[str, Any]]
-    members: tuple["RunArtifacts", ...] = field(default=())
+    members: tuple[RunArtifacts, ...] = field(default=())
 
     @property
     def label(self) -> str:
@@ -97,16 +97,16 @@ class RunArtifacts:
         )
 
     @property
-    def seed_members(self) -> tuple["RunArtifacts", ...]:
+    def seed_members(self) -> tuple[RunArtifacts, ...]:
         """Every seed run contributing to this run (itself for flat runs)."""
         return self.members or (self,)
 
     @property
-    def representative(self) -> "RunArtifacts":
+    def representative(self) -> RunArtifacts:
         return self.seed_members[0]
 
     @property
-    def best_member(self) -> "RunArtifacts":
+    def best_member(self) -> RunArtifacts:
         """The seed member with the lowest final validation loss.
 
         See :func:`best_validation_member`; plots that show one seed's

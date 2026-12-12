@@ -53,7 +53,7 @@ def to_numpy(x):
         return x.detach().cpu().numpy()
     return np.asarray(x)
 
-def add_filtered_handles(ax: "Axes") -> None:
+def add_filtered_handles(ax: Axes) -> None:
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles))
     ax.legend(by_label.values(), by_label.keys())

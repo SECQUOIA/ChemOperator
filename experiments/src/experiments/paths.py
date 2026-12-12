@@ -44,7 +44,7 @@ class ExamplePaths:
         dataset: StrPath | None = None,
         *,
         root: StrPath,
-    ) -> "ExamplePaths":
+    ) -> ExamplePaths:
         """Build paths for *script_file* below the caller-supplied project *root*.
 
         A relative *dataset* is resolved below ``root / "datasets"``.

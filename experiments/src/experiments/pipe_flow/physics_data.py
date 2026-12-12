@@ -42,7 +42,7 @@ class PipeData:
     target: torch.Tensor
     target_normalized: torch.Tensor | None = None
 
-    def normalized(self, statistics: Normalization) -> "PipeData":
+    def normalized(self, statistics: Normalization) -> PipeData:
         return replace(
             self,
             branch=(self.branch - statistics.branch_mean)

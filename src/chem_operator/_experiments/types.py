@@ -42,7 +42,7 @@ class RunPaths:
     def seeds_dir(self) -> Path:
         return self.run_dir / SEEDS_DIRNAME
 
-    def seed_child(self, seed: int) -> "RunPaths":
+    def seed_child(self, seed: int) -> RunPaths:
         if self.is_seed_child:
             raise ValueError("Seed children cannot be nested.")
         if int(seed) < 0:
@@ -56,7 +56,7 @@ class RunPaths:
         problem: str,
         model: str,
         run_id: str,
-    ) -> "RunPaths":
+    ) -> RunPaths:
         for name, value in (
             ("problem", problem),
             ("model", model),
@@ -137,7 +137,7 @@ class RunContext:
         device: str | torch.device = "cpu",
         provenance: Mapping[str, Any] | None = None,
         num_workers: int = 0,
-    ) -> "RunContext":
+    ) -> RunContext:
         return cls(
             paths=RunPaths.create(runs_root, problem, model, run_id),
             seed=seed,
@@ -147,7 +147,7 @@ class RunContext:
             num_workers=num_workers,
         )
 
-    def trial(self, trial_id: str) -> "RunContext":
+    def trial(self, trial_id: str) -> RunContext:
         """Return an isolated context for one tuning worker."""
         if not trial_id or Path(trial_id).name != trial_id:
             raise ValueError("trial_id must be one non-empty path component.")
@@ -160,7 +160,7 @@ class RunContext:
             num_workers=self.num_workers,
         )
 
-    def seed_child(self, seed: int) -> "RunContext":
+    def seed_child(self, seed: int) -> RunContext:
         """Return the context for one seed of a multi-seed run."""
         return RunContext(
             paths=self.paths.seed_child(seed),
@@ -180,7 +180,7 @@ class RunContext:
 class TrainingOutcome:
     """Serializable facts produced by a trainer's final fit."""
 
-    history: Sequence["MetricEvent"]
+    history: Sequence[MetricEvent]
     best_epoch: int
     timings: Mapping[str, float]
     checkpoint: Path

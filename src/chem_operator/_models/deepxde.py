@@ -595,7 +595,7 @@ class DeepONetAdapter(Dataset):
 
     def to_deepxde_data(
         self,
-        validation: "DeepONetAdapter",
+        validation: DeepONetAdapter,
         *,
         train_targets: np.ndarray | None = None,
         validation_targets: np.ndarray | None = None,

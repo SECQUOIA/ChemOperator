@@ -49,7 +49,7 @@ class WorkflowStages:
             raise ValueError("--tune-seed cannot be negative.")
 
     @classmethod
-    def from_namespace(cls, namespace: argparse.Namespace) -> "WorkflowStages":
+    def from_namespace(cls, namespace: argparse.Namespace) -> WorkflowStages:
         seeds = getattr(namespace, "seeds", None)
         tune_seed = getattr(namespace, "tune_seed", None)
         return cls(

@@ -183,7 +183,7 @@ class Tuner:
         *,
         config: TuningConfig | None = None,
         dataset_factory: DatasetPairFactory | None = None,
-    ) -> "Tuner":
+    ) -> Tuner:
         """Adapt an existing trial function while its trainer is being migrated."""
         return cls(
             None,
