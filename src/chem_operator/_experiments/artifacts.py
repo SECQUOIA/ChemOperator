@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any
 
@@ -220,7 +220,7 @@ def build_manifest(  # pylint: disable=too-many-arguments
         "timings": all_timings,
         "status": status,
         "failure": None,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "provenance": dict(context.provenance),
         "python_version": platform.python_version(),
         "torch_version": torch.__version__,
@@ -441,7 +441,7 @@ class ArtifactStore:
     def mark_completed(self, *, timings: Mapping[str, float] | None = None) -> None:
         self.update_manifest(
             status="completed",
-            completed_at=datetime.now(timezone.utc).isoformat(),
+            completed_at=datetime.now(UTC).isoformat(),
             timings={} if timings is None else timings,
         )
         self.validate_complete()
@@ -450,7 +450,7 @@ class ArtifactStore:
         self.update_manifest(
             status="failed",
             failure={"type": type(error).__name__, "message": str(error)},
-            completed_at=datetime.now(timezone.utc).isoformat(),
+            completed_at=datetime.now(UTC).isoformat(),
         )
 
     def validate_complete(self) -> None:
