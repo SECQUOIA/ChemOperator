@@ -105,14 +105,14 @@ class ChemOperatorDataset(
 
     _NUMERIC_KINDS = frozenset("biuf")
 
-    VALID_TASKS = {
+    VALID_TASKS = frozenset({
         "next_step",
         "rollout",
         "operator_pointwise",
         "operator_cartesian",
         "steady_map",
         "field_map",
-    }
+    })
     def __init__(
         self,
         path: str | Path,
