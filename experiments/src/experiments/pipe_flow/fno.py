@@ -122,7 +122,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
     if variant == "data":
         space.update(pde_weight=0.0, boundary_weight=0.0)
     elif variant == "physics":
-        space.update(pde_weight=tune.loguniform(1e-4, 1e-1), boundary_weight=tune.loguniform(1e-4, 1e-1))
+        space.update(pde_weight=tune.loguniform(1e-4, 1e1), boundary_weight=tune.loguniform(1e-4, 1e1))
     else:
         raise ValueError(f"Unknown variant {variant!r}.")
     return space

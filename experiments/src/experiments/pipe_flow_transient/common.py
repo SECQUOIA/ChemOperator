@@ -888,6 +888,10 @@ def run_rollout_experiment(args, normalizer: ZScoreNormalizer, n_radial: int,
 # PhysicsNeMo data/physics variants shared by the ``*_physics_*`` scripts.
 
 PHYSICS_WEIGHT_KEYS = ("pde_weight", "boundary_weight")
+# Log-uniform ranges of the tuned physics weights. The field scripts train on
+# relative L2, which needs larger weights than the rollouts' one-step MSE.
+FIELD_PHYSICS_WEIGHT_RANGE = (1.0e-4, 1.0e1)
+ROLLOUT_PHYSICS_WEIGHT_RANGE = (1.0e-4, 1.0e-1)
 
 
 def make_physics_informer(pde_name: str, radial_spacing: float,
@@ -1090,13 +1094,14 @@ def rollout_physics_losses(prediction: torch.Tensor, batch: Mapping[str, Any],
     return residual.square().mean(), (wall_loss + center_gradient.square().mean()) / 2.0
 
 
-def physics_search_space(space: dict[str, Any], variant: str) -> dict[str, Any]:
-    """Add the physics loss weights: fixed at 0 for ``data``, tuned for ``physics``."""
+def physics_search_space(space: dict[str, Any], variant: str,
+                         weight_range: tuple[float, float] = FIELD_PHYSICS_WEIGHT_RANGE) -> dict[str, Any]:
+    """Add the physics loss weights: fixed at 0 for ``data``, log-uniform in ``weight_range`` for ``physics``."""
     # Self-contained: paper/export_model_tables.py compiles this helper on its own.
     if variant == "data":
         space.update({key: 0.0 for key in PHYSICS_WEIGHT_KEYS})
     elif variant == "physics":
-        space.update({key: tune.loguniform(1e-4, 1e-1) for key in PHYSICS_WEIGHT_KEYS})
+        space.update({key: tune.loguniform(*weight_range) for key in PHYSICS_WEIGHT_KEYS})
     else:
         raise ValueError(f"Unknown variant {variant!r}.")
     return space

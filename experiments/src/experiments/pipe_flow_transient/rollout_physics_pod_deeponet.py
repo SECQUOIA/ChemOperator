@@ -28,6 +28,7 @@ from experiments.pipe_flow_transient.common import (
     BRANCH_CONSTANT_NAMES,
     FIELD_NAMES,
     PROBLEM,
+    ROLLOUT_PHYSICS_WEIGHT_RANGE,
     ROLLOUT_PROTOCOL,
     ROLLOUT_TARGETS,
     ROLLOUT_TUNE_METRIC,
@@ -67,7 +68,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "batch_size": tune.choice([4, 8, 16]),
         "target": tune.choice(["state", "delta"]),
     }
-    return physics_search_space(space, variant)
+    return physics_search_space(space, variant, ROLLOUT_PHYSICS_WEIGHT_RANGE)
 
 
 def select_pod(pods: PODTransform | Mapping[str, PODTransform], config: Mapping[str, Any]) -> PODTransform:

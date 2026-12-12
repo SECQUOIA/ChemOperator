@@ -45,7 +45,7 @@ from experiments.pipe_flow.physics_data import (
 )
 
 MODEL_IDS = {"data": "physics_deeponet_data", "physics": "physics_deeponet_physics"}
-PHYSICS_WEIGHT_RANGE = (1.0e-4, 1.0e-1)
+PHYSICS_WEIGHT_RANGE = (1.0e-4, 1.0e1)
 
 
 class DeepONet(nn.Module):
