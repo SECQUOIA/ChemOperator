@@ -2,10 +2,10 @@
 
 import math
 
-import pytest
 import torch
-from experiments.cstr.fno import relative_l2
 from experiments.q2d.common import relative_l2_per_case
+
+from chem_operator.experiments import relative_l2_loss_term
 
 
 def test_script_metrics_preserve_case_and_field_axes():
@@ -21,7 +21,4 @@ def test_script_metrics_preserve_case_and_field_axes():
         [1., math.sqrt(6) / 100], [0.1, math.sqrt(6) / 100],
     ], dtype=torch.float64))
     torch.testing.assert_close(cases, torch.tensor([1., 0.1], dtype=torch.float64))
-    torch.testing.assert_close(relative_l2(prediction, target, {}), cases.mean())
-    # The CSTR adapter must retain its 1e-8 safeguard, not the dtype default.
-    zeros = torch.zeros(1, 1, dtype=torch.float64)
-    assert relative_l2(zeros + 1e-8, zeros, {}).item() == pytest.approx(1.)
+    torch.testing.assert_close(relative_l2_loss_term(prediction, target, {}), cases.mean())

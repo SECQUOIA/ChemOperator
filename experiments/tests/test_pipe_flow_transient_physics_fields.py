@@ -88,7 +88,7 @@ def test_training_evaluation_and_checkpoint(kind, data_dir, tmp_path):
         spacing = script.adapter_radial_spacing(train)
         trainer = trainer_for(kind, config, context, normalizer, spacing, pod=pod)
         outcome = trainer.fit(train, valid, context)
-        assert {event.metric for event in outcome.history} >= {"normalized_mse_loss", "pde_loss", "boundary_loss"}
+        assert {event.metric for event in outcome.history} >= {"normalized_relative_l2_loss", "pde_loss", "boundary_loss"}
         evaluation = script.evaluate_fields(trainer, valid, context, labels=("velocity",),
                                             coordinate_names=("t", "r"),
                                             extra_metrics=script.physics_metrics)

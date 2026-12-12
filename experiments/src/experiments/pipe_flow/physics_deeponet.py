@@ -24,10 +24,10 @@ from chem_operator.experiments import (
     TimingRecorder,
     parse_operator_args,
     reader_split,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
 )
-from chem_operator.models import relative_l2_loss
 from experiments.pipe_flow.common import PROBLEM
 from experiments.pipe_flow.dataset_generator import (
     HagenPoiseuille,
@@ -216,8 +216,8 @@ def make_trainer(config, context, statistics):
         return value * statistics.velocity_std.to(value.device) + statistics.velocity_mean.to(value.device)
     return OperatorTrainer(lambda cfg: model_from_config(cfg,context.device),config,
         batch_adapter=adapt,forward_adapter=forward,validation_requires_grad=True,
-        loss_terms=[LossTerm("normalized_mse_loss",lambda p,t,b: torch.nn.functional.mse_loss(p,t)),
-                    LossTerm("normalized_relative_l2",lambda p,t,b: relative_l2_loss(p,t,eps=1.0e-8),weight=0.0),
+        loss_terms=[LossTerm("normalized_relative_l2_loss",relative_l2_loss_term),
+                    LossTerm("normalized_relative_l2",relative_l2_loss_term,weight=0.0),
                     LossTerm("pde_loss",lambda p,t,b: b["pde_loss"],float(config.get("pde_weight",0)),physics=True)],
         metric_adapter=lambda p,t,b: (physical(p),physical(t)), checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={"normalizer": {name: getattr(statistics,name).cpu() for name in

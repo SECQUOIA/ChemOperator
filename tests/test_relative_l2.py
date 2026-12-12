@@ -6,18 +6,19 @@ import pytest
 import torch
 
 from chem_operator.experiments import StreamingRegressionMetrics
-from chem_operator.models import relative_l2_loss
+from chem_operator.models import RELATIVE_L2_EPS, relative_l2_loss
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-@pytest.mark.parametrize("eps", [None, 1e-8, 1e-12])
+@pytest.mark.parametrize("eps", [None, 1e-12])
 def test_relative_l2_denominator_reduction_and_gradient(dtype, eps):
-    floor = torch.finfo(dtype).eps if eps is None else eps
+    floor = RELATIVE_L2_EPS if eps is None else eps
+    options = {} if eps is None else {"eps": eps}
     target = torch.tensor([[0., 0.], [floor / 2, 0.], [3., 4.]], dtype=dtype)
     prediction = (target + torch.tensor([3., 4.], dtype=dtype)).requires_grad_()
-    errors = relative_l2_loss(prediction, target, reduction="none", eps=eps)
+    errors = relative_l2_loss(prediction, target, reduction="none", **options)
     torch.testing.assert_close(errors, torch.tensor([5 / floor, 5 / floor, 1.], dtype=dtype))
-    mean = relative_l2_loss(prediction, target, eps=eps)
+    mean = relative_l2_loss(prediction, target, **options)
     torch.testing.assert_close(mean, errors.mean())
     mean.backward()
     expected_gradient = torch.tensor([

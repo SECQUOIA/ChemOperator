@@ -12,6 +12,8 @@ from typing import ClassVar
 import numpy as np
 import torch
 
+from chem_operator._models.deeponet import RELATIVE_L2_EPS
+
 
 @dataclass(frozen=True, slots=True)
 class MetricEvent:
@@ -142,7 +144,7 @@ class StreamingMultiFieldMetrics:
         labels: tuple[str, ...] | list[str],
         *,
         channel_axis: int = 1,
-        eps: float = 1.0e-8,
+        eps: float = RELATIVE_L2_EPS,
     ) -> None:
         self.labels = tuple(str(label) for label in labels)
         if not self.labels:

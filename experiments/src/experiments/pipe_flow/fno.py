@@ -8,7 +8,6 @@ from typing import Any
 import torch
 from neuralop.models import FNO
 from ray import tune
-from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
@@ -19,10 +18,10 @@ from chem_operator.experiments import (
     evaluate_fields,
     parse_operator_args,
     reader_split,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
 )
-from chem_operator.models import relative_l2_loss
 from experiments.pipe_flow.common import FIELDS, PROBLEM
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
@@ -219,12 +218,8 @@ def make_trainer(
         lambda values: model_from_config(values, context.device),
         config,
         loss_terms=(
-            LossTerm("normalized_mse_loss", lambda prediction, target, _: nn.functional.mse_loss(prediction, target)),
-            LossTerm(
-                "normalized_relative_l2",
-                lambda prediction, target, _: relative_l2_loss(prediction, target, eps=1.0e-8),
-                weight=0.0,
-            ),
+            LossTerm("normalized_relative_l2_loss", relative_l2_loss_term),
+            LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0),
             LossTerm("pde_loss", pde, pde_weight, physics=True),
             LossTerm("boundary_loss", boundary, boundary_weight, physics=True),
         ),

@@ -288,20 +288,24 @@ def _with_output_channel(
     return prediction
 
 
+# Floor for relative L2 denominators, shared by every loss and metric.
+RELATIVE_L2_EPS = 1.0e-8
+
+
 def relative_l2_loss(
     prediction: torch.Tensor,
     target: torch.Tensor,
     *,
     reduction: Literal["mean", "none"] = "mean",
-    eps: float | None = None,
+    eps: float = RELATIVE_L2_EPS,
 ) -> torch.Tensor:
     """Per-case ``||prediction-target||₂ / ||target||₂``, averaged by default.
 
     Each entry along the first axis is a case; remaining axes form its norm.
     ``reduction="none"`` retains those individual errors. For channel-wise
     errors, combine batch and channel axes before calling this function.
-    The denominator is clamped to ``eps`` (the target dtype's epsilon by
-    default). This differs from a pooled norm over the whole dataset.
+    The denominator is clamped to ``eps``. This differs from a pooled norm
+    over the whole dataset.
     """
 
     if reduction not in {"mean", "none"}:
@@ -313,9 +317,7 @@ def relative_l2_loss(
     error = (prediction - target).reshape(target.shape[0], -1)
     reference = target.reshape(target.shape[0], -1)
     denominator = torch.linalg.vector_norm(reference, dim=1)
-    denominator = denominator.clamp_min(
-        torch.finfo(target.dtype).eps if eps is None else eps
-    )
+    denominator = denominator.clamp_min(eps)
     errors = torch.linalg.vector_norm(error, dim=1) / denominator
     return errors.mean() if reduction == "mean" else errors
 

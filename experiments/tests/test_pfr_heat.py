@@ -543,7 +543,7 @@ def test_coupled_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         assert outcome.reconstructions["pfr_prediction"].shape == (1, 4, 9)
         assert outcome.reconstructions["wall_prediction"].shape == (1, 1, 9, 7)
         assert {
-            "domain_balanced_mse_loss",
+            "normalized_relative_l2_loss",
             "species_pde_loss",
             "gas_energy_pde_loss",
             "wall_energy_pde_loss",
@@ -694,7 +694,7 @@ def test_coupled_pod_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         assert outcome.reconstructions["pfr_prediction"].shape == (1, 4, 9)
         assert outcome.reconstructions["wall_prediction"].shape == (1, 1, 9, 7)
         assert {
-            "domain_balanced_mse_loss", "species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss",
+            "normalized_relative_l2_loss", "species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss",
         }.issubset(outcome.metrics)
         with torch.no_grad():
             inputs = (
