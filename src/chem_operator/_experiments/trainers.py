@@ -23,6 +23,7 @@ from chem_operator._models.deeponet import (
     _with_output_channel,
     deeponet_parameter_counts,
     make_deeponet_dataloader,
+    relative_l2_loss,
 )
 from chem_operator._models.pod import PODTransform
 from chem_operator._models.training import train_deeponet_lazy
@@ -118,10 +119,9 @@ class DeepONetTrainer:
     running minimum), plus ``valid_normalized_relative_l2`` and
     ``best_valid_normalized_relative_l2`` (its value at the kept epoch): the
     mean per-case relative L2 on the normalized targets, which
-    :func:`evaluate_deeponet` reports as ``normalized_relative_l2`` (the norm
-    clamp here is the dtype epsilon instead of 1e-8, which matters only for
-    near-zero targets). History records it as ``normalized_relative_l2``, the
-    name every operator uses, so DeepONets tune and plot like the others.
+    :func:`evaluate_deeponet` reports as ``normalized_relative_l2``. History
+    records it as ``normalized_relative_l2``, the name every operator uses, so
+    DeepONets tune and plot like the others.
     """
 
     CHECKPOINT_VERSION = 1
@@ -457,6 +457,16 @@ def mse_loss_term(
 ) -> torch.Tensor:
     del batch
     return torch.nn.functional.mse_loss(prediction, target)
+
+
+def relative_l2_loss_term(
+    prediction: torch.Tensor,
+    target: torch.Tensor,
+    batch: Mapping[str, Any],
+) -> torch.Tensor:
+    """Mean per-case relative L2 (:func:`relative_l2_loss`) as a :class:`LossTerm` function."""
+    del batch
+    return relative_l2_loss(prediction, target)
 
 
 def default_fno_batch_adapter(

@@ -23,6 +23,7 @@ from chem_operator.experiments import (
     TimingRecorder,
     parse_operator_args,
     reader_split,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
 )
@@ -164,14 +165,6 @@ def search_space() -> dict[str, Any]:
     }
 
 
-def relative_l2(
-    prediction: torch.Tensor, target: torch.Tensor, _: Mapping[str, Any]
-) -> torch.Tensor:
-    error = torch.linalg.vector_norm((prediction - target).flatten(1), dim=1)
-    reference = torch.linalg.vector_norm(target.flatten(1), dim=1)
-    return (error / reference.clamp_min(1e-8)).mean()
-
-
 def make_trainer(
     config: Mapping[str, Any], context: Any, normalizer: ZScoreNormalizer
 ) -> OperatorTrainer:
@@ -180,8 +173,8 @@ def make_trainer(
         lambda values: model_from_config(values, context.device, output_channels),
         config,
         loss_terms=(
-            LossTerm("normalized_relative_l2_loss", relative_l2),
-            LossTerm("normalized_relative_l2", relative_l2, weight=0.0),
+            LossTerm("normalized_relative_l2_loss", relative_l2_loss_term),
+            LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0),
         ),
         checkpoint_metric="normalized_relative_l2",
         pin_memory=PIN_MEMORY,

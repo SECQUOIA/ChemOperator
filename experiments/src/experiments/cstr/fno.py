@@ -22,10 +22,10 @@ from chem_operator.experiments import (
     TimingRecorder,
     parse_operator_args,
     reader_split,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
 )
-from chem_operator.models import relative_l2_loss
 from chem_operator.normalization import ZScoreNormalizer
 from experiments.cstr.common import (
     LOG_TIME_POINTS,
@@ -129,12 +129,6 @@ def search_space() -> dict[str, Any]:
     }
 
 
-def relative_l2(
-    prediction: torch.Tensor, target: torch.Tensor, _: Mapping[str, Any]
-) -> torch.Tensor:
-    return relative_l2_loss(prediction, target, eps=1e-8)
-
-
 def make_trainer(
     config: Mapping[str, Any],
     context: Any,
@@ -145,8 +139,8 @@ def make_trainer(
         lambda values: model_from_config(values, context.device, n_species),
         config,
         loss_terms=(
-            LossTerm("normalized_relative_l2_loss", relative_l2),
-            LossTerm("normalized_relative_l2", relative_l2, weight=0.0),
+            LossTerm("normalized_relative_l2_loss", relative_l2_loss_term),
+            LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0),
         ),
         checkpoint_metric="normalized_relative_l2",
         pin_memory=PIN_MEMORY,

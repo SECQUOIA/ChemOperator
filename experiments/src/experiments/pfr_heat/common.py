@@ -17,7 +17,7 @@ from chem_operator.experiments import (
     reader_split,
     split_max_cases,
 )
-from chem_operator.models import relative_l2_loss
+from chem_operator.models import RELATIVE_L2_EPS, relative_l2_loss
 from chem_operator.normalization import ZScoreNormalizer
 from experiments.paths import problem_paths
 
@@ -280,13 +280,14 @@ def split_factory(args, pfr_normalizer, wall_normalizer, shape):
 def coupled_normalized_relative_l2(
     prediction: Mapping[str, torch.Tensor],
     target: Mapping[str, torch.Tensor],
-    eps: float = 1.0e-8,
+    eps: float = RELATIVE_L2_EPS,
 ) -> torch.Tensor:
     """Domain-balanced mean per-case normalized relative L2 across PFR and wall.
 
     Weights the 1D reactor domain (``F_A, F_B, F_C, T_gas``) and 2D cylindrical
-    wall domain (``T_solid``) equally (matching ``supervised_loss``) so that the
-    radial grid count ``n_r`` does not dominate the combined scalar.
+    wall domain (``T_solid``) equally so that the radial grid count ``n_r`` does
+    not dominate the combined scalar. It is both the training loss and the
+    checkpoint metric.
     """
     pfr_err = relative_l2_loss(prediction["pfr"], target["pfr"], eps=eps)
     wall_err = relative_l2_loss(prediction["wall"], target["wall"], eps=eps)
@@ -296,7 +297,7 @@ def coupled_normalized_relative_l2(
 class CoupledPFRHeatMetrics:
     """Streaming float64 physical and normalized metrics for coupled PFR-heat runs."""
 
-    def __init__(self, eps: float = 1.0e-8) -> None:
+    def __init__(self, eps: float = RELATIVE_L2_EPS) -> None:
         self._eps = float(eps)
         self._pooled = StreamingRegressionMetrics()
         self._pfr = StreamingMultiFieldMetrics(PFR_OUTPUTS, channel_axis=1, eps=self._eps)

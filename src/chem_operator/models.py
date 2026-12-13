@@ -13,6 +13,7 @@ from chem_operator._models.arrays import (
                                             ReferenceSample,
 )
 from chem_operator._models.deeponet import (
+                                            RELATIVE_L2_EPS,
                                             CheckpointCallback,
                                             CoordinateScaler,
                                             DeepONetTrainingConfig,
@@ -44,6 +45,7 @@ from chem_operator._models.training import (
 )
 
 __all__ = [
+                                            "RELATIVE_L2_EPS",
                                             "AutoencoderAdapter",
                                             "CheckpointCallback",
                                             "CoordinateScaler",

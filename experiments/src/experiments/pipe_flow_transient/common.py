@@ -28,7 +28,9 @@ from chem_operator.experiments import (
     StreamingMultiFieldMetrics,
     StreamingRegressionMetrics,
     ValidationHook,
+    mse_loss_term,
     reader_split,
+    relative_l2_loss_term,
     run_operator,
     split_max_cases,
 )
@@ -42,7 +44,6 @@ from chem_operator.models import (
     fit_fno_zscore_normalizer,
     fit_incremental_pod_dataset,
     fit_zscore_normalizer,
-    relative_l2_loss,
 )
 from chem_operator.normalization import ZScoreNormalizer, normalizer_from_state_dict
 from experiments.paths import problem_paths
@@ -1106,11 +1107,12 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
                     pde_name: str, radial_spacing: float, variant: str,
                     checkpoint_metadata: Mapping[str, Any], batch_adapter=None,
                     metric_adapter=None, checkpoint_metric: str = "relative_l2",
-                    data_term: str = "normalized_mse_loss",
+                    data_term: LossTerm | None = None,
                     validation_hook: ValidationHook | None = None) -> OperatorTrainer:
     """Build the data/physics trainer shared by the PhysicsNeMo scripts.
 
-    ``data_term`` names the MSE between the model output and its target.
+    ``data_term`` is the supervised loss between the model output and its
+    target; the default is the per-case relative L2, ``normalized_relative_l2_loss``.
     ``losses(prediction, batch, normalizer, informer, pde_name=, radial_spacing=)``
     returns ``pde_loss`` and ``boundary_loss``. The ``data`` variant zeroes both
     weights and skips the residuals while training; validation still reports them.
@@ -1139,10 +1141,9 @@ def physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module],
         return prediction
 
     options = {} if batch_adapter is None else {"batch_adapter": batch_adapter}
-    terms = [LossTerm(data_term, lambda p, t, b: F.mse_loss(p, t))]
+    terms = [data_term or LossTerm("normalized_relative_l2_loss", relative_l2_loss_term)]
     if checkpoint_metric == "normalized_relative_l2":
-        terms.append(LossTerm("normalized_relative_l2",
-                              lambda p, t, b: relative_l2_loss(p, t, eps=1.0e-8), weight=0.0))
+        terms.append(LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0))
     terms += [
         LossTerm("pde_loss", lambda p, t, b: b["pde_loss"], float(config["pde_weight"]), physics=True),
         LossTerm("boundary_loss", lambda p, t, b: b["boundary_loss"], float(config["boundary_weight"]), physics=True),
@@ -1199,7 +1200,7 @@ def rollout_physics_trainer(build_model: Callable[[Mapping[str, Any]], nn.Module
         build_model, config, normalizer, losses=losses, informer=informer,
         pde_name=pde_name, radial_spacing=radial_spacing, variant=variant,
         checkpoint_metadata=checkpoint_metadata, batch_adapter=batch_adapter,
-        metric_adapter=metric_adapter, data_term="one_step_mse_loss",
+        metric_adapter=metric_adapter, data_term=LossTerm("one_step_mse_loss", mse_loss_term),
         checkpoint_metric="relative_l2" if validation is None else ROLLOUT_SELECTION_METRIC,
         validation_hook=None if validation is None else rollout_validation(validation, normalizer, target),
     )

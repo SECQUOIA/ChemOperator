@@ -232,7 +232,7 @@ def test_training_evaluation_and_checkpoint_smoke(  # pylint: disable=too-many-l
         spacing = PHYSICS_FNO.adapter_radial_spacing(train_data)
         trainer = PHYSICS_FNO.make_trainer(config, context, nemo_normalizer, pde_name=pde_name, radial_spacing=spacing)
         training = trainer.fit(train_data, valid_data, context)
-        assert {e.metric for e in training.history} >= {"normalized_mse_loss", "pde_loss", "boundary_loss", "relative_l2"}
+        assert {e.metric for e in training.history} >= {"normalized_relative_l2_loss", "pde_loss", "boundary_loss", "relative_l2"}
         outcome = PHYSICS_FNO.evaluate_fields(trainer,valid_data,context,labels=("velocity",),coordinate_names=("t","r"),
                                           extra_metrics=PHYSICS_FNO.physics_metrics)
         assert all(math.isfinite(v) for v in outcome.metrics.values())

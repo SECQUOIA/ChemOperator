@@ -8,7 +8,6 @@ from physicsnemo.models.fno import FNO
 from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 from ray import tune
 from torch import nn
-from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from chem_operator.experiments import (
@@ -206,13 +205,6 @@ def physics_losses(prediction, batch, pfr_normalizer, wall_normalizer, cache):
     }
 
 
-def supervised_loss(prediction, batch):
-    return 0.5 * (
-        F.mse_loss(prediction["pfr"], batch["pfr_y"])
-        + F.mse_loss(prediction["wall"], batch["wall_y"])
-    )
-
-
 # Physics terms are "<stem>_loss", weighted by the tuned "<stem>_weight".
 PHYSICS_TERMS = ("species_pde", "gas_energy_pde", "wall_energy_pde", "boundary")
 PHYSICS_WEIGHT_KEYS = ("species_pde_weight", "gas_energy_pde_weight", "wall_energy_pde_weight", "boundary_weight")
@@ -273,7 +265,7 @@ def make_trainer(config, context, pfr, wall, shape, variant="physics"):
         pp, tt = physical_predictions(p, pfr, wall), physical_predictions(t, pfr, wall)
         return tuple(torch.cat([v.flatten(1) for v in values], dim=1) for values in (pp,tt))
     terms = [
-        LossTerm("domain_balanced_mse_loss", lambda p, t, b: supervised_loss(p, b)),
+        LossTerm("normalized_relative_l2_loss", lambda p, t, _b: coupled_normalized_relative_l2(p, t)),
         LossTerm(
             "normalized_relative_l2",
             lambda p, t, _b: coupled_normalized_relative_l2(p, t),
