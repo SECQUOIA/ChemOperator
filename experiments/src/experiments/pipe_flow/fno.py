@@ -202,12 +202,17 @@ def make_trainer(
 ) -> OperatorTrainer:
     pde_weight = float(config.get("pde_weight", 0.0))
     boundary_weight = float(config.get("boundary_weight", 0.0))
+    physics_active = pde_weight > 0 or boundary_weight > 0
 
-    def pde(prediction: torch.Tensor, _target: torch.Tensor, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        return physics_losses(prediction, batch, statistics)[0]
-
-    def boundary(prediction: torch.Tensor, _target: torch.Tensor, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        return physics_losses(prediction, batch, statistics)[1]
+    def forward(model: FNO, inputs: torch.Tensor, batch: dict[str, torch.Tensor],
+                compute_physics: bool = True) -> torch.Tensor:
+        """Compute both residuals in one call; training skips them when both weights are 0."""
+        prediction = model(inputs)
+        if compute_physics and (physics_active or not model.training):
+            batch["pde_loss"], batch["boundary_loss"] = physics_losses(prediction, batch, statistics)
+        else:
+            batch["pde_loss"] = batch["boundary_loss"] = prediction.new_zeros(())
+        return prediction
 
     def physical_metrics(prediction: torch.Tensor, target: torch.Tensor, _batch: Any):
         scale = statistics.velocity_std.to(prediction.device)
@@ -220,9 +225,11 @@ def make_trainer(
         loss_terms=(
             LossTerm("normalized_relative_l2_loss", relative_l2_loss_term),
             LossTerm("normalized_relative_l2", relative_l2_loss_term, weight=0.0),
-            LossTerm("pde_loss", pde, pde_weight, physics=True),
-            LossTerm("boundary_loss", boundary, boundary_weight, physics=True),
+            LossTerm("pde_loss", lambda _p, _t, batch: batch["pde_loss"], pde_weight, physics=True),
+            LossTerm("boundary_loss", lambda _p, _t, batch: batch["boundary_loss"], boundary_weight,
+                     physics=True),
         ),
+        forward_adapter=forward,
         metric_adapter=physical_metrics,
         checkpoint_metric="normalized_relative_l2",
         checkpoint_metadata={

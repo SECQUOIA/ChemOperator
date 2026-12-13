@@ -110,6 +110,26 @@ def test_tuning_validation_skips_pde_terms(tmp_path) -> None:
     assert {"pde_loss", "boundary_loss"} <= set(trainer.evaluate_losses(data, context))
 
 
+def test_data_variant_skips_training_residuals_but_reports_them(tmp_path) -> None:
+    training = cases(4)
+    statistics = fit_physics_normalization(training)
+    data = fno.PipeFNODataset(training, statistics)
+    context = RunContext.create(
+        tmp_path / "runs", problem="pipe_flow", model="fno_data", run_id="data", seed=42
+    )
+    config = {
+        "modes": 4, "hidden_channels": 4, "n_layers": 2, "learning_rate": 1e-3,
+        "weight_decay": 1e-6, "batch_size": 2, "epochs": 1, "pde_weight": 0.0, "boundary_weight": 0.0,
+    }
+    trainer = fno.make_trainer(config, context, statistics)
+    outcome = trainer.fit(data, data, context)
+    values = {(e.split, e.metric): e.value for e in outcome.history}
+    for name in ("pde_loss", "boundary_loss"):
+        assert values[("train", name)] == 0.0
+        assert values[("val", name)] > 0.0
+        assert trainer.evaluate_losses(data, context)[name] > 0.0
+
+
 def test_canonical_run_and_plot_arrays(tmp_path) -> None:
     training = cases(4)
     statistics = fit_physics_normalization(training)
