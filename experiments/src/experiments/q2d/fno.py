@@ -387,7 +387,7 @@ def search_space():
         "hidden_channels": tune.choice([16, 32]), 
         "n_layers": tune.choice([3, 4, 5]), 
         "learning_rate": tune.loguniform(1e-4, 5e-3), 
-        "weight_decay": tune.loguniform(1e-08, 0.0001), 
+        "weight_decay": tune.loguniform(1e-8, 1e-4), 
         "batch_size": tune.choice([4, 8, 16]), 
         "domain_padding": tune.choice([0.0, 0.05, 0.1, 0.15])
     }

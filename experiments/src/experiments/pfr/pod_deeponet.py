@@ -41,7 +41,7 @@ def search_space(pod_components: int) -> dict[str, Any]:
         "trunk_hidden_layers": 0,
         "activation": tune.choice(["gelu", "tanh"]),
         "learning_rate": tune.loguniform(1e-4, 5e-3),
-        "weight_decay": tune.loguniform(1e-6, 1e-4),
+        "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([8, 16, 32]),
     }
 

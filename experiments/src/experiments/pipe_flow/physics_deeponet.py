@@ -118,7 +118,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "latent_width": tune.choice([16, 32]),
         "activation": tune.choice(["gelu", "tanh"]),
         "learning_rate": tune.loguniform(1.0e-4, 3.0e-3),
-        "weight_decay": tune.loguniform(1.0e-8, 1.0e-4),
+        "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([64, 128, 256]),
     }
     if variant == "data":

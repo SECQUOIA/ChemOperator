@@ -38,7 +38,7 @@ def search_space() -> dict[str, Any]:
         "n_layers": tune.choice([6, 7, 8, 9]),
         "rank": tune.choice([0.05, 0.1, 0.2]),
         "learning_rate": tune.loguniform(0.0001, 0.004),
-        "weight_decay": tune.loguniform(1e-08, 0.0001),
+        "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": 2,
         "domain_padding": tune.choice([0.0, 0.05, 0.1, 0.15]),
     }
