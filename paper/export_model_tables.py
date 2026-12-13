@@ -113,6 +113,8 @@ MODEL_NAMES = {
     "field_physics_pod_deeponet_physics": "POD-DeepONet (physics)",
     "physics_deeponet_data": "DeepONet (data)",
     "physics_deeponet_physics": "DeepONet (physics)",
+    "physics_pod_deeponet_data": "POD-DeepONet (data)",
+    "physics_pod_deeponet_physics": "POD-DeepONet (physics)",
 }
 ROW_MODEL_NAMES = {
     ("pfr_heat", "fno_data"): "FNO--FNO (data)",
@@ -145,6 +147,8 @@ MODEL_LIBRARIES = {
     "field_physics_pod_deeponet_physics": "Physics NeMo",
     "physics_deeponet_data": "Physics NeMo",
     "physics_deeponet_physics": "Physics NeMo",
+    "physics_pod_deeponet_data": "Physics NeMo",
+    "physics_pod_deeponet_physics": "Physics NeMo",
 }
 # Model IDs reused across problems with different libraries: the steady-pipe
 # FNOs share pfr_heat's IDs but are built with neuralop, not PhysicsNeMo.
@@ -207,12 +211,12 @@ ROW_TASKS = {
             "pipe_flow",
             "operator_cartesian",
             (
-                "deeponet",
-                "pod_deeponet",
-                "fno_data",
-                "fno_physics",
                 "physics_deeponet_data",
                 "physics_deeponet_physics",
+                "physics_pod_deeponet_data",
+                "physics_pod_deeponet_physics",
+                "fno_data",
+                "fno_physics",
             ),
         ),
     )
@@ -272,12 +276,12 @@ SEARCH_SPACE_SPECS: tuple[SearchSpaceSpec, ...] = (
     ("packed_bed_1d", "deeponet", "packed_bed_1d/deeponet.py", ()),
     ("packed_bed_1d", "pod_deeponet", "packed_bed_1d/pod_deeponet.py", (0,)),
     ("packed_bed_1d", "fno", "packed_bed_1d/fno.py", ()),
-    ("pipe_flow", "deeponet", "pipe_flow/deeponet.py", ()),
-    ("pipe_flow", "pod_deeponet", "pipe_flow/pod_deeponet.py", (0,)),
-    ("pipe_flow", "fno_data", "pipe_flow/fno.py", ("data",)),
-    ("pipe_flow", "fno_physics", "pipe_flow/fno.py", ("physics",)),
     ("pipe_flow", "physics_deeponet_data", "pipe_flow/physics_deeponet.py", ("data",)),
     ("pipe_flow", "physics_deeponet_physics", "pipe_flow/physics_deeponet.py", ("physics",)),
+    ("pipe_flow", "physics_pod_deeponet_data", "pipe_flow/physics_pod_deeponet.py", ("data",)),
+    ("pipe_flow", "physics_pod_deeponet_physics", "pipe_flow/physics_pod_deeponet.py", ("physics",)),
+    ("pipe_flow", "fno_data", "pipe_flow/fno.py", ("data",)),
+    ("pipe_flow", "fno_physics", "pipe_flow/fno.py", ("physics",)),
 )
 
 
@@ -452,7 +456,7 @@ def _checkpoint_pod(payload: dict):
 MODEL_BUILDERS = {
     **{
         (problem, model): _deepxde_model
-        for problem in ("cstr_non_isothermal", "pfr_chain", "packed_bed_1d", "pipe_flow", "q2d_cmr")
+        for problem in ("cstr_non_isothermal", "pfr_chain", "packed_bed_1d", "q2d_cmr")
         for model in ("deeponet", "pod_deeponet")
     },
     ("cstr_non_isothermal", "fno"): lambda c, p, d: _script("cstr.fno").model_from_config(
@@ -466,6 +470,11 @@ MODEL_BUILDERS = {
     **{
         ("pipe_flow", f"physics_deeponet_{variant}"): lambda c, p, d: _script(
             "pipe_flow.physics_deeponet").model_from_config(c, d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pipe_flow", f"physics_pod_deeponet_{variant}"): lambda c, p, d: _script(
+            "pipe_flow.physics_pod_deeponet").model_from_config(c, _checkpoint_pod(p), d)
         for variant in ("data", "physics")
     },
     ("q2d_cmr", "fno"): lambda c, p, d: _script("q2d.fno").model_from_config(c, d),
@@ -709,6 +718,11 @@ NUMERIC_COLUMNS = {*ERROR_COLUMNS, *ERROR_STDS.values(), EPOCH_TIME, BREAKEVEN, 
 RIGHT_ALIGNED_COLUMNS = {*NUMERIC_COLUMNS, *PARAMETER_COLUMNS, *EPOCH_COUNT_COLUMNS}
 COMPARISON_MODELS = ["DeepONet", "POD-DeepONet", "FNO"]
 COMPARISON_MODEL_SELECTIONS = {
+    "pipe_flow": {
+        "physics_deeponet_data": "DeepONet",
+        "physics_pod_deeponet_data": "POD-DeepONet",
+        "fno_data": "FNO",
+    },
     "pipe_flow_transient": {
         "field_physics_deeponet_data": "DeepONet",
         "field_physics_pod_deeponet_data": "POD-DeepONet",
@@ -727,6 +741,7 @@ PFR_HEAT_RESIDUALS = ("species_pde_loss", "gas_energy_pde_loss", "wall_energy_pd
 PHYSICS_COMPARISONS = (
     ("pipe_flow", "fno", "FNO", ("pde_loss", "boundary_loss")),
     ("pipe_flow", "physics_deeponet", "DeepONet", ("pde_loss",)),
+    ("pipe_flow", "physics_pod_deeponet", "POD-DeepONet", ("pde_loss", "boundary_loss")),
     ("pipe_flow_transient", "field_physics_fno", "FNO", ("pde_loss", "boundary_loss")),
     ("pipe_flow_transient", "field_physics_deeponet", "DeepONet", ("pde_loss", "boundary_loss")),
     ("pipe_flow_transient", "field_physics_pod_deeponet", "POD-DeepONet", ("pde_loss", "boundary_loss")),
