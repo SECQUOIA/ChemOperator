@@ -5,10 +5,10 @@
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 
 # tune and train all
-set -- --tune --train --seeds 1 2 3 4 5
+set -- --tune --train --seeds 1 2 3 4 5 "$@"
 
 # train all
-# --no-tune --train --seeds 1 2 3 4 5 --train-config recent
+# set -- --no-tune --train --seeds 1 2 3 4 5 --train-config recent "$@"
 
 # python "$SCRIPT_DIR/cstr/deeponet.py" --data-cache off "$@"
 # python "$SCRIPT_DIR/cstr/pod_deeponet.py" --data-cache off "$@"
