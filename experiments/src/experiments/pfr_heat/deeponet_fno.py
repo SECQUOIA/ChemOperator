@@ -180,7 +180,7 @@ def search_space(variant="physics") -> dict[str, Any]:
         "wall_decoder_layers": tune.choice([1, 2]),
         "wall_decoder_layer_size": tune.choice([16, 32]),
         "learning_rate": tune.loguniform(1e-4, 5e-3),
-        "weight_decay": tune.loguniform(1.0e-8, 1.0e-4),
+        "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([8, 16, 32]),
     }
     if variant == "data":

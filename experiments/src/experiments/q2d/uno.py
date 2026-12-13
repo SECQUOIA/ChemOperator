@@ -39,7 +39,7 @@ def search_space() -> dict[str, Any]:
         "hidden_channels": tune.choice([16, 24, 32]),
         "modes_z": tune.choice([3, 4]),
         "learning_rate": tune.loguniform(0.0001, 0.004),
-        "weight_decay": tune.loguniform(1e-08, 0.0001),
+        "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": 2,
     }
 
