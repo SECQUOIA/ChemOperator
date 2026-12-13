@@ -501,7 +501,9 @@ such as `Tuner`, `build_tuning_config`, and `resolve_data_cache` are internal to
 
 `chem_operator.models.relative_l2_loss` averages per-case norm ratios by
 default; `reduction="none"` returns the individual ratios, and `eps` controls
-the denominator floor. The `relative_l2` metric returned by
+the denominator floor (default: `1e-8`). Float16 and bfloat16 inputs use float32
+loss arithmetic; float32 and float64 inputs retain their precision.
+The `relative_l2` metric returned by
 `StreamingRegressionMetrics.compute()` instead pools the squared errors and
 reference values across all observations. These are
 different statistics and should be compared using the same reduction.
