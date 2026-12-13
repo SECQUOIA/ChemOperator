@@ -2,8 +2,8 @@
 
 The branch reads the normalized pipe constants and predicts the coefficients of
 a POD basis fitted on the normalized training profiles. Training, the physics
-losses and evaluation are the FNO's (``fno.py``), so the physics variant adds
-the same finite-difference momentum residual. Its boundary weight stays 0:
+losses and evaluation are shared with the FNOs (``physics_data.py``), so the
+physics variant adds the same finite-difference momentum residual. Its boundary weight stays 0:
 every training profile is zero at the wall with zero centreline slope, so the
 POD mean and modes are too, and every reconstruction already meets both
 conditions.
@@ -33,15 +33,17 @@ from chem_operator.models import (
     PODTransform,
     fit_incremental_pod_dataset,
 )
-from experiments.pipe_flow import fno
 from experiments.pipe_flow.common import PROBLEM
 from experiments.pipe_flow.physics_data import (
     BRANCH_NAMES,
     Normalization,
     PipeCases,
     PipeData,
+    PipeProfileDataset,
+    evaluate_profiles,
     fit_physics_normalization,
     load_physics_split,
+    profile_trainer,
     raw_split,
 )
 
@@ -100,7 +102,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
 class _ProfileTargets(Dataset):
     """Expose normalized velocity profiles as POD fitting targets."""
 
-    def __init__(self, dataset: fno.PipeFNODataset) -> None:
+    def __init__(self, dataset: PipeProfileDataset) -> None:
         self.dataset = dataset
 
     def __len__(self) -> int:
@@ -113,15 +115,15 @@ class _ProfileTargets(Dataset):
 def fit_profile_pod(training: PipeData, statistics: Normalization) -> PODTransform:
     """Fit the POD basis on the normalized training profiles."""
     return fit_incremental_pod_dataset(
-        _ProfileTargets(fno.PipeFNODataset(training, statistics)),
+        _ProfileTargets(PipeProfileDataset(training, statistics)),
         variance_threshold=POD_VARIANCE_THRESHOLD,
     )
 
 
 def make_trainer(config: Mapping[str, Any], context: Any, statistics: Normalization,
                  pod: PODTransform) -> OperatorTrainer:
-    return fno.make_trainer(
-        config, context, statistics,
+    return profile_trainer(
+        config, statistics,
         build_model=lambda values: model_from_config(values, pod, context.device),
         extra_metadata={"pod": pod.state_dict()},
     )
@@ -142,7 +144,7 @@ def main() -> None:
     def dataset_factory(split: str, cache: bool):
         return reader_split(
             lambda: raw_split(args.data_dir, split, max_cases=split_max_cases(args, split), preload=cache),
-            lambda reader: fno.PipeFNODataset(PipeCases(reader), statistics),
+            lambda reader: PipeProfileDataset(PipeCases(reader), statistics),
             cache=cache,
         )
 
@@ -152,7 +154,7 @@ def main() -> None:
             open_split=dataset_factory,
             make_trainer=lambda config, run_context: make_trainer(config, run_context, statistics, pod),
             search_space=search_space(variant),
-            evaluate=lambda trainer, data, run_context: fno.evaluate_profiles(
+            evaluate=lambda trainer, data, run_context: evaluate_profiles(
                 trainer, data, run_context, statistics, args.plot_cases
             ),
             tune_metric="best_valid_normalized_relative_l2",

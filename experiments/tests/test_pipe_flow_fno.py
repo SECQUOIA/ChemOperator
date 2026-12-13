@@ -6,7 +6,12 @@ import numpy as np
 import torch
 from experiments.pipe_flow import fno
 from experiments.pipe_flow.common import FIELDS, UNITS
-from experiments.pipe_flow.physics_data import PipeData, fit_physics_normalization
+from experiments.pipe_flow.physics_data import (
+    PipeData,
+    PipeProfileDataset,
+    fit_physics_normalization,
+    physics_losses,
+)
 
 from chem_operator.experiments import (
     ExperimentRunner,
@@ -51,7 +56,7 @@ def cases(count: int, *, start: int = 0, points: int = 16) -> PipeData:
 def test_adapter_uses_controls_only_and_physical_grid() -> None:
     raw = cases(3)
     statistics = fit_physics_normalization(raw)
-    dataset = fno.PipeFNODataset(raw, statistics)
+    dataset = PipeProfileDataset(raw, statistics)
     item = dataset[0]
     assert item["x"].shape == (4, 16)
     assert item["y"].shape == (1, 16)
@@ -67,7 +72,7 @@ def test_adapter_uses_controls_only_and_physical_grid() -> None:
         pressure_gradient=raw.pressure_gradient,
         target=raw.target + 1,
     )
-    changed = fno.PipeFNODataset(altered, statistics)[0]
+    changed = PipeProfileDataset(altered, statistics)[0]
     torch.testing.assert_close(item["x"], changed["x"])
     assert not torch.equal(item["y"], changed["y"])
 
@@ -75,15 +80,15 @@ def test_adapter_uses_controls_only_and_physical_grid() -> None:
 def test_exact_profile_has_small_physics_loss_and_perturbation_does_not() -> None:
     raw = cases(2, points=32)
     statistics = fit_physics_normalization(raw)
-    dataset = fno.PipeFNODataset(raw, statistics)
+    dataset = PipeProfileDataset(raw, statistics)
     batch = {key: torch.stack([dataset[i][key] for i in range(2)]) for key in dataset[0]}
-    pde, boundary = fno.physics_losses(batch["y"], batch, statistics)
+    pde, boundary = physics_losses(batch["y"], batch, statistics)
     assert pde.item() < 1e-5
     assert boundary.item() < 1e-5
 
     changed = batch["y"].clone()
     changed[:, :, -1] += 0.5
-    changed_pde, changed_boundary = fno.physics_losses(changed, batch, statistics)
+    changed_pde, changed_boundary = physics_losses(changed, batch, statistics)
     assert changed_pde > pde
     assert changed_boundary > boundary
 
@@ -91,7 +96,7 @@ def test_exact_profile_has_small_physics_loss_and_perturbation_does_not() -> Non
 def test_tuning_validation_skips_pde_terms(tmp_path) -> None:
     training = cases(4)
     statistics = fit_physics_normalization(training)
-    data = fno.PipeFNODataset(training, statistics)
+    data = PipeProfileDataset(training, statistics)
     context = RunContext.create(
         tmp_path / "runs", problem="pipe_flow", model="fno_physics", run_id="skip", seed=42
     )
@@ -113,7 +118,7 @@ def test_tuning_validation_skips_pde_terms(tmp_path) -> None:
 def test_data_variant_skips_training_residuals_but_reports_them(tmp_path) -> None:
     training = cases(4)
     statistics = fit_physics_normalization(training)
-    data = fno.PipeFNODataset(training, statistics)
+    data = PipeProfileDataset(training, statistics)
     context = RunContext.create(
         tmp_path / "runs", problem="pipe_flow", model="fno_data", run_id="data", seed=42
     )
@@ -133,9 +138,9 @@ def test_data_variant_skips_training_residuals_but_reports_them(tmp_path) -> Non
 def test_canonical_run_and_plot_arrays(tmp_path) -> None:
     training = cases(4)
     statistics = fit_physics_normalization(training)
-    train = fno.PipeFNODataset(training, statistics)
-    valid = fno.PipeFNODataset(cases(1, start=4), statistics)
-    test = fno.PipeFNODataset(cases(2, start=5), statistics)
+    train = PipeProfileDataset(training, statistics)
+    valid = PipeProfileDataset(cases(1, start=4), statistics)
+    test = PipeProfileDataset(cases(2, start=5), statistics)
     context = RunContext.create(
         tmp_path / "runs", problem="pipe_flow", model="fno_physics", run_id="smoke", seed=42
     )

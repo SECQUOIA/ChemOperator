@@ -15,15 +15,16 @@ from experiments.pfr_heat.common import (
 )
 from experiments.pfr_heat.common import raw_dataset as pfr_raw_dataset
 from experiments.pfr_heat.dataset_generator import PFRHeatSim
-from experiments.pipe_flow import fno as steady_fno
 from experiments.pipe_flow import physics_deeponet as steady_don
 from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
 from experiments.pipe_flow.physics_data import (
     PhysicsPipeDataset,
     PipeCases,
+    PipeProfileDataset,
     fit_physics_normalization,
     load_physics_split,
     raw_split,
+    steady_pipe_physics_metrics,
     steady_pipe_shared_residuals,
 )
 from experiments.pipe_flow_transient import common as tr_common
@@ -99,13 +100,13 @@ def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
 
     reader_fno = raw_split(tmp_path, "test")
     try:
-        fno_ds = steady_fno.PipeFNODataset(PipeCases(reader_fno), stats)
+        fno_ds = PipeProfileDataset(PipeCases(reader_fno), stats)
         fno_trainer = SimpleNamespace(
             model=_ZeroFNO(),
             config={"batch_size": 2},
             evaluate_losses=lambda *_a: {"pde_loss": 0.25, "boundary_loss": 0.1},
         )
-        fno_metrics = steady_fno.steady_pipe_fno_physics_metrics(
+        fno_metrics = steady_pipe_physics_metrics(
             fno_trainer, fno_ds, ctx, stats
         )
     finally:

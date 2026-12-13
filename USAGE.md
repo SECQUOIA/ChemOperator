@@ -29,7 +29,7 @@ for its case count and parameter ranges before running it.
 | [cstr](experiments/src/experiments/cstr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `cstr_non_isothermal` |
 | [pfr](experiments/src/experiments/pfr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `pfr_chain` |
 | [packed_bed_1d](experiments/src/experiments/packed_bed_1d/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `packed_bed_1d` |
-| [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet`, `physics_pod_deeponet` | `pipe_flow` |
+| [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet`, `physics_pod_deeponet`, `physics_fno` | `pipe_flow` |
 | [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_physics_fno`, `field_physics_deeponet`, `field_physics_pod_deeponet`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_physics_deeponet`, `rollout_physics_pod_deeponet`, `rollout_physics_fno` | `pipe_flow_transient` |
 | [pfr_heat](experiments/src/experiments/pfr_heat/generate_dataset.py) | `fno`, `deeponet_fno`, `pod_deeponet_fno` | `pfr_heat` |
 | [q2d](experiments/src/experiments/q2d/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
@@ -234,9 +234,9 @@ leave labels without unit brackets.
   use relative positions through each recorded endpoint. Grid resolution is
   defined in [common.py](experiments/src/experiments/packed_bed_1d/common.py).
 - **Steady pipe flow:** `deeponet` and `pod_deeponet` use DeepXDE, `fno` uses
-  NeuralOperator, and `physics_deeponet` and `physics_pod_deeponet` use
-  PhysicsNeMo. The POD-DeepONet trains through the FNO's trainer and
-  finite-difference residuals.
+  NeuralOperator, and `physics_deeponet`, `physics_pod_deeponet` and
+  `physics_fno` use PhysicsNeMo. Both FNOs and the POD-DeepONet share one
+  trainer and the finite-difference residuals.
 - **Transient pipe flow:** field models predict a time/radius field; rollout
   models predict the next radial profile and report both one-step and recursive
   errors. Pipe length is an input; checkpoints trained without it require
@@ -248,10 +248,10 @@ leave labels without unit brackets.
 
 The following entry points accept `--variant {data,physics,both}` (default:
 `both`): `pipe_flow.fno`, `pipe_flow.physics_deeponet`,
-`pipe_flow.physics_pod_deeponet`, the six `pipe_flow_transient`
-`field_physics_*` and `rollout_physics_*` scripts, and all three PFR-heat
-models. `physics` combines supervised data and physics losses; `both` runs
-separate searches with `_data` and `_physics` model IDs.
+`pipe_flow.physics_pod_deeponet`, `pipe_flow.physics_fno`, the six
+`pipe_flow_transient` `field_physics_*` and `rollout_physics_*` scripts, and all
+three PFR-heat models. `physics` combines supervised data and physics losses;
+`both` runs separate searches with `_data` and `_physics` model IDs.
 
 The three `pipe_flow_transient` `rollout_physics_*` scripts also tune the
 one-step `target`: `state` predicts the next profile and `delta` predicts the

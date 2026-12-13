@@ -14,7 +14,6 @@ import pytest
 import torch
 from experiments.pfr_heat import common as pfr_heat
 from experiments.pipe_flow import common as pipe_flow
-from experiments.pipe_flow import fno as pipe_fno
 from experiments.pipe_flow import physics_data
 from experiments.pipe_flow_transient import common as transient
 from experiments.q2d import common as q2d
@@ -178,7 +177,7 @@ def test_pipe_flow_fno_samples_equal_the_in_memory_tensors(cache, operator_data_
     data = physics_data.load_physics_split(directory, "train", SELECTED)
     statistics = physics_data.fit_physics_normalization(data)
     old = data.normalized(statistics)
-    with _pipe_flow_split(directory, lambda cases: pipe_fno.PipeFNODataset(cases, statistics),
+    with _pipe_flow_split(directory, lambda cases: physics_data.PipeProfileDataset(cases, statistics),
                           cache=cache) as split:
         for index in range(SELECTED):
             points = old.target.shape[1]
@@ -191,7 +190,7 @@ def test_pipe_flow_fno_samples_equal_the_in_memory_tensors(cache, operator_data_
                 "pressure_gradient": old.pressure_gradient[index].reshape(()),
             })
         # The in-memory rows give the same samples as the reader.
-        in_memory = pipe_fno.PipeFNODataset(data, statistics)
+        in_memory = physics_data.PipeProfileDataset(data, statistics)
         for index in range(SELECTED):
             _assert_same(split[index], in_memory[index])
         torch.testing.assert_close(split.denormalize_output(split[0]["y"]), old.target[0].transpose(0, 1))
