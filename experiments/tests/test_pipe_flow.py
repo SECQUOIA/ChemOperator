@@ -211,3 +211,51 @@ def test_physics_deeponet_canonical_run(tmp_path):
     assert result.training.metadata["checkpoint_reload_verified"]
     assert load_run(context.paths.run_dir).manifest["status"] == "completed"
     assert all(path.is_file() for path in plot_operator_runs([context.paths.run_dir],tmp_path / "plots"))
+
+
+@pytest.mark.parametrize("variant", ["data", "physics"])
+def test_physics_pod_deeponet_canonical_run(tmp_path, variant):
+    """The POD-DeepONet saves its basis and reports test residuals in both variants."""
+    from argparse import Namespace
+
+    from experiments.pipe_flow import fno
+    from experiments.pipe_flow import physics_pod_deeponet as model_script
+    from experiments.pipe_flow.common import PROBLEM
+    from experiments.pipe_flow.physics_data import (
+        fit_physics_normalization,
+        load_physics_split,
+    )
+
+    from chem_operator.experiments import (
+        ExperimentRunner,
+        RunContext,
+        load_run,
+        operator_spec,
+    )
+    from chem_operator.models import PODTransform
+
+    generator = SimulationDatasetGenerator(HagenPoiseuillePipeFlowSim(), tmp_path / "data")
+    records = [generator.simulator.run_case(generator.simulator.make_case(_params(pressure_drop=p, n_radial_points=8)))
+               for p in (40., 60., 80.)]
+    for split in ("train", "valid", "test"):
+        generator.save_split(split, records)
+    training = load_physics_split(tmp_path / "data", "train", None)
+    statistics = fit_physics_normalization(training)
+    pod = model_script.fit_profile_pod(training, statistics)
+    data = fno.PipeFNODataset(training, statistics)
+    space = model_script.search_space(variant)
+    config = {"width": 4, "depth": 1, "activation": "tanh", "learning_rate": 1e-3, "weight_decay": 0.,
+              "batch_size": 2, "epochs": 1, "boundary_weight": space["boundary_weight"],
+              "pde_weight": 1e-4 if variant == "physics" else space["pde_weight"]}
+    model_id = model_script.MODEL_IDS[variant]
+    context = RunContext.create(tmp_path / "runs", problem="pipe_flow", model=model_id, run_id="pod", seed=42)
+    args = Namespace(data_dir=tmp_path / "data", samples=1, tune_epochs=1, plot_cases=2, max_cases=None)
+    trainer = model_script.make_trainer(config, context, statistics, pod)
+    result = ExperimentRunner(context, operator_spec(args, PROBLEM, model_id)).run(
+        trainer, data, data, data, config=config,
+        evaluator=lambda t, d, c: fno.evaluate_profiles(t, d, c, statistics, cases=2))
+    assert {"pde_loss", "boundary_loss", "shared_pde_residual_mse"} <= set(result.evaluation.metrics)
+    checkpoint = torch.load(context.paths.checkpoint(), map_location="cpu", weights_only=True)
+    restored = PODTransform.from_state_dict(checkpoint["metadata"]["pod"])
+    assert restored.n_components == pod.n_components
+    assert load_run(context.paths.run_dir).manifest["status"] == "completed"

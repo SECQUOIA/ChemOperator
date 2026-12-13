@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import torch
@@ -11,6 +11,7 @@ from ray import tune
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.experiments import (
+    EvaluationOutcome,
     LossTerm,
     OperatorExperiment,
     OperatorTrainer,
@@ -198,13 +199,22 @@ def steady_pipe_fno_physics_metrics(
 
 
 def make_trainer(
-    config: Mapping[str, Any], context: Any, statistics: Normalization
+    config: Mapping[str, Any],
+    context: Any,
+    statistics: Normalization,
+    build_model: Callable[[Mapping[str, Any]], torch.nn.Module] | None = None,
+    extra_metadata: Mapping[str, Any] | None = None,
 ) -> OperatorTrainer:
+    """Trainer for any model mapping the FNO inputs to ``[batch, 1, points]`` profiles.
+
+    ``build_model`` defaults to this script's FNO; ``extra_metadata`` joins the
+    checkpoint metadata.
+    """
     pde_weight = float(config.get("pde_weight", 0.0))
     boundary_weight = float(config.get("boundary_weight", 0.0))
     physics_active = pde_weight > 0 or boundary_weight > 0
 
-    def forward(model: FNO, inputs: torch.Tensor, batch: dict[str, torch.Tensor],
+    def forward(model: torch.nn.Module, inputs: torch.Tensor, batch: dict[str, torch.Tensor],
                 compute_physics: bool = True) -> torch.Tensor:
         """Compute both residuals in one call; training skips them when both weights are 0."""
         prediction = model(inputs)
@@ -220,7 +230,7 @@ def make_trainer(
         return prediction * scale + offset, target * scale + offset
 
     return OperatorTrainer(
-        lambda values: model_from_config(values, context.device),
+        build_model or (lambda values: model_from_config(values, context.device)),
         config,
         loss_terms=(
             LossTerm("normalized_relative_l2_loss", relative_l2_loss_term),
@@ -240,7 +250,20 @@ def make_trainer(
             "input_channels": list(BRANCH_NAMES),
             "output_channels": list(FIELDS),
             "pde_name": "HagenPoiseuille",
+            **(extra_metadata or {}),
         },
+    )
+
+
+def evaluate_profiles(
+    trainer: OperatorTrainer, data: Dataset, context: Any, statistics: Normalization, cases: int
+) -> EvaluationOutcome:
+    """Test metrics, plotted cases and shared residuals of a :func:`make_trainer` model."""
+    return evaluate_fields(
+        trainer, data, context, labels=FIELDS, coordinate_names=("r",), cases=cases,
+        extra_metrics=lambda trained, held_out, ctx: steady_pipe_fno_physics_metrics(
+            trained, held_out, ctx, statistics
+        ),
     )
 
 
@@ -265,12 +288,8 @@ def main() -> None:
             open_split=dataset_factory,
             make_trainer=lambda config, run_context: make_trainer(config, run_context, statistics),
             search_space=search_space(variant),
-            evaluate=lambda trainer, data, run_context: evaluate_fields(
-                trainer, data, run_context,
-                labels=FIELDS, coordinate_names=("r",), cases=args.plot_cases,
-                extra_metrics=lambda trained, held_out, ctx: steady_pipe_fno_physics_metrics(
-                    trained, held_out, ctx, statistics
-                ),
+            evaluate=lambda trainer, data, run_context: evaluate_profiles(
+                trainer, data, run_context, statistics, args.plot_cases
             ),
             tune_metric="best_valid_normalized_relative_l2",
         )
