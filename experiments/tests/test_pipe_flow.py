@@ -138,11 +138,12 @@ def test_physics_informer_residual_for_exact_profile() -> None:
     torch.testing.assert_close(residual, torch.zeros_like(residual), rtol=0.0, atol=1.0e-12)
 
 
-def test_shared_residuals_score_the_dimensionless_equation() -> None:
+@pytest.mark.parametrize("gradient", [-80.0, -4.0e-7, 4.0e-7])
+def test_shared_residuals_score_the_dimensionless_equation(gradient) -> None:
     """The meshless stencil gives zero on the analytic profile and 4x where the profile is doubled."""
     from experiments.pipe_flow.physics_data import steady_pipe_shared_residuals
 
-    radius, viscosity, gradient = 1.0e-3, 1.0e-3, -80.0
+    radius, viscosity = 1.0e-3, 1.0e-3
     radial = torch.linspace(0.0, radius, 33, dtype=torch.float64)[None]
     exact = hagen_poiseuille_velocity(
         radial, radius=radius, dynamic_viscosity=viscosity, pressure_gradient=gradient
@@ -156,7 +157,7 @@ def test_shared_residuals_score_the_dimensionless_equation() -> None:
     # and puts velocity 2 at the centreline, so only the wall stays satisfied.
     doubled = steady_pipe_shared_residuals(2.0 * exact, radial, *constants)
     x = radial[0, 1:-1] / radius
-    assert float(doubled["shared_pde_residual_mse"]) == pytest.approx(float((4.0 * x).square().mean()), rel=1e-10)
+    assert float(doubled["shared_pde_residual_mse_v2"]) == pytest.approx(float((4.0 * x).square().mean()), rel=1e-10)
     assert float(doubled["shared_bc_residual_mse"]) == pytest.approx(0.0, abs=1.0e-20)
 
 
@@ -222,7 +223,13 @@ def _run_profile_model(tmp_path, model_script, variant, config, make_trainer, st
     result = ExperimentRunner(context, operator_spec(args, PROBLEM, model_id)).run(
         make_trainer(config, context), data, data, data, config=config,
         evaluator=lambda t, d, c: evaluate_profiles(t, d, c, statistics, cases=2))
-    assert {"pde_loss", "boundary_loss", "shared_pde_residual_mse"} <= set(result.evaluation.metrics)
+    assert {"pde_loss", "boundary_loss", "shared_pde_residual_mse_v2"} <= set(result.evaluation.metrics)
+    assert result.evaluation.metrics["pde_loss"] == pytest.approx(
+        result.evaluation.metrics["shared_pde_residual_mse_v2"], rel=1e-5
+    )
+    assert result.evaluation.metrics["boundary_loss"] == pytest.approx(
+        result.evaluation.metrics["shared_bc_residual_mse"], rel=1e-5
+    )
     assert load_run(context.paths.run_dir).manifest["status"] == "completed"
     return result, context
 

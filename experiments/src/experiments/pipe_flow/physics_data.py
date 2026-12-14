@@ -180,9 +180,10 @@ def steady_pipe_shared_residuals(
     PhysicsInformer's meshless finite differences, as in the transient pipe. The
     centerline gradient and wall velocity form the boundary term. Callers validate
     the grid (:class:`PipeProfileDataset` does), keeping data-dependent checks out
-    of the training loss. Returns scalar tensors for ``shared_pde_residual_mse``,
+    of the training loss. Returns scalar tensors for ``shared_pde_residual_mse_v2``,
     ``shared_centerline_residual_mse``, ``shared_wall_residual_mse``, and
-    ``shared_bc_residual_mse``.
+    ``shared_bc_residual_mse``. The v2 PDE key distinguishes this equation from
+    the historical quarter-scaled residual in saved runs.
     """
     if velocity.ndim == 3 and velocity.shape[1] == 1:
         vel = velocity[:, 0, :]
@@ -210,8 +211,8 @@ def steady_pipe_shared_residuals(
     dpdz = pressure_gradient.reshape(-1).to(device=vel.device, dtype=vel.dtype)
 
     # The centerline velocity -G R^2 / (4 mu) keeps its sign, so the scaled profile is 1 - x^2.
-    speed = (dpdz.abs() * r_pipe.square() / (4.0 * mu)).clamp_min(1.0e-8)
-    centerline_velocity = torch.where(dpdz > 0, -speed, speed)
+    # A fixed speed floor would change the amplitude required by the -4*x forcing.
+    centerline_velocity = -dpdz * r_pipe.square() / (4.0 * mu)
     scaled = vel / centerline_velocity[:, None]
     x = rad / r_pipe[:, None]
     points = vel.shape[-1]
@@ -228,7 +229,7 @@ def steady_pipe_shared_residuals(
     wall_mse = scaled[:, -1].square().mean()
     bc_mse = 0.5 * (center_mse + wall_mse)
     return {
-        "shared_pde_residual_mse": pde_mse,
+        "shared_pde_residual_mse_v2": pde_mse,
         "shared_centerline_residual_mse": center_mse,
         "shared_wall_residual_mse": wall_mse,
         "shared_bc_residual_mse": bc_mse,
@@ -318,7 +319,7 @@ def physics_losses(
         batch["viscosity"],
         batch["pressure_gradient"],
     )
-    return shared["shared_pde_residual_mse"], shared["shared_bc_residual_mse"]
+    return shared["shared_pde_residual_mse_v2"], shared["shared_bc_residual_mse"]
 
 
 def steady_pipe_physics_metrics(

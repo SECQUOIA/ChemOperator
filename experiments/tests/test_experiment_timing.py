@@ -138,7 +138,7 @@ def test_steady_profile_timing_excludes_residual_calculations(tmp_path, monkeypa
     def residuals(*args):
         calls.append("residual")
         time.sleep(0.5)
-        return {"shared_pde_residual_mse": torch.tensor(0.25)}
+        return {"shared_pde_residual_mse_v2": torch.tensor(0.25)}
 
     monkeypatch.setattr(steady_pipe, "steady_pipe_shared_residuals", residuals)
 
@@ -160,7 +160,7 @@ def test_steady_profile_timing_excludes_residual_calculations(tmp_path, monkeypa
     # The timed forward, then the untimed one the residual metrics make, then the residuals.
     assert calls == ["model", "model", "residual", "residual"]
     assert 0.05 <= outcome.inference_seconds < 0.1
-    assert outcome.metrics["reference_shared_pde_residual_mse"] == 0.25
+    assert outcome.metrics["reference_shared_pde_residual_mse_v2"] == 0.25
 
 
 def test_rollout_inference_time_covers_recursive_model_calls_only(tmp_path, monkeypatch):

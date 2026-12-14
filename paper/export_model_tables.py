@@ -738,11 +738,13 @@ PFR_HEAT_RESIDUALS = ("species_pde_loss", "gas_energy_pde_loss", "wall_energy_pd
 # residuals of one shared stencil for its problem, whatever the model trained
 # on; the rollouts are scored on their recursive trajectories.
 SHARED_RESIDUALS = ("shared_pde_residual_mse", "shared_bc_residual_mse")
+# The steady equation changed scale; older measurements must remain blank.
+STEADY_SHARED_RESIDUALS = ("shared_pde_residual_mse_v2", "shared_bc_residual_mse")
 RECURSIVE_SHARED_RESIDUALS = ("recursive_shared_pde_residual_mse", "recursive_shared_bc_residual_mse")
 PHYSICS_COMPARISONS = (
-    ("pipe_flow", "physics_fno", "FNO", SHARED_RESIDUALS),
-    ("pipe_flow", "physics_deeponet", "DeepONet", SHARED_RESIDUALS),
-    ("pipe_flow", "physics_pod_deeponet", "POD-DeepONet", SHARED_RESIDUALS),
+    ("pipe_flow", "physics_fno", "FNO", STEADY_SHARED_RESIDUALS),
+    ("pipe_flow", "physics_deeponet", "DeepONet", STEADY_SHARED_RESIDUALS),
+    ("pipe_flow", "physics_pod_deeponet", "POD-DeepONet", STEADY_SHARED_RESIDUALS),
     ("pipe_flow_transient", "field_physics_fno", "FNO", SHARED_RESIDUALS),
     ("pipe_flow_transient", "field_physics_deeponet", "DeepONet", SHARED_RESIDUALS),
     ("pipe_flow_transient", "field_physics_pod_deeponet", "POD-DeepONet", SHARED_RESIDUALS),
