@@ -38,7 +38,7 @@ CONSTANTS = ("heat_transfer_coefficient",)
 UNITS = {"T": "K", "P": "Pa", "X": "-"}
 
 COORDINATE_STRIDE = 1
-LOG_TIME_POINTS = 501
+LOG_TIME_POINTS = 512
 LOG_TIME_FINAL = 100.0
 LOG_TIME_SCALE = 1.0e-2
 
