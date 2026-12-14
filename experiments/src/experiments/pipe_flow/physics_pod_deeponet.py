@@ -3,7 +3,8 @@
 The branch reads the normalized pipe constants and predicts the coefficients of
 a POD basis fitted on the normalized training profiles. Training, the physics
 losses and evaluation are shared with the FNOs (``physics_data.py``), so the
-physics variant adds the same finite-difference momentum residual. Its boundary weight stays 0:
+physics variant adds the same PhysicsInformer finite-difference momentum
+residual. Its boundary weight stays 0:
 every training profile is zero at the wall with zero centreline slope, so the
 POD mean and modes are too, and every reconstruction already meets both
 conditions.

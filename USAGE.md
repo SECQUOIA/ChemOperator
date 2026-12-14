@@ -235,8 +235,8 @@ leave labels without unit brackets.
   defined in [common.py](experiments/src/experiments/packed_bed_1d/common.py).
 - **Steady pipe flow:** `deeponet` and `pod_deeponet` use DeepXDE, `fno` uses
   NeuralOperator, and `physics_deeponet`, `physics_pod_deeponet` and
-  `physics_fno` use PhysicsNeMo. Both FNOs and the POD-DeepONet share one
-  trainer and the finite-difference residuals.
+  `physics_fno` use PhysicsNeMo. All four of these share one trainer and
+  PhysicsInformer's finite-difference residual, as the transient models do.
 - **Transient pipe flow:** field models predict a time/radius field; rollout
   models predict the next radial profile and report both one-step and recursive
   errors. Pipe length is an input; checkpoints trained without it require
@@ -268,12 +268,14 @@ analytical or BVP reference solution (`reference_shared_*`). These reference
 values show the discretization floor on the same held-out grid; they need not
 be zero. Residual calculations are excluded from model inference timing.
 
-Steady-pipe FNO and PhysicsNeMo DeepONet predictions use the same centered
-finite-difference PDE stencil and second-order one-sided centerline derivative
-for `shared_*` diagnostics. DeepONet's training `pde_loss` uses automatic
-differentiation instead, so it need not equal `shared_pde_residual_mse`.
-Uniform-grid validation happens in FNO's CPU data adapter and DeepONet's
-evaluation loop, outside the differentiable training loss.
+Steady-pipe predictions are scored on the dimensionless equation
+`-x u'' - u' - 4x = 0` (`x = r / R`, velocity divided by its centreline value),
+the transient equation at steady state. PhysicsInformer's meshless radial
+differences give the PDE residual, and a second-order one-sided derivative
+gives the centerline condition. The same stencil is the training loss of every
+steady physics model, so `pde_loss` and `boundary_loss` equal
+`shared_pde_residual_mse` and `shared_bc_residual_mse`. Uniform-grid validation
+happens in the CPU data adapter, outside the differentiable training loss.
 
 Transient-pipe field predictions and recursive trajectories use centered time
 differences and meshless radial differences for the shared PDE residual.

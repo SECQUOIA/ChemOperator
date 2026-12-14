@@ -153,26 +153,7 @@ def _pipe_flow_split(directory, wrap, *, cache: bool):
 
 
 @pytest.mark.parametrize("cache", (False, True))
-def test_pipe_flow_physics_deeponet_samples_equal_the_in_memory_tensors(cache, operator_data_dir) -> None:
-    directory = operator_data_dir("pipe_flow")
-    data = physics_data.load_physics_split(directory, "train", SELECTED)
-    statistics = physics_data.fit_physics_normalization(data)
-    # The step 4 dataset served rows of these normalized tensors.
-    old = data.normalized(statistics)
-    with _pipe_flow_split(directory, lambda cases: physics_data.PhysicsPipeDataset(cases, statistics),
-                          cache=cache) as split:
-        assert len(split) == len(old) == SELECTED
-        for index in range(SELECTED):
-            _assert_same(split[index], {
-                "branch": old.branch[index], "coordinates": old.coordinates[index],
-                "radius": old.radius[index], "viscosity": old.viscosity[index],
-                "pressure_gradient": old.pressure_gradient[index],
-                "y": old.target_normalized[index], "reference": old.target[index],
-            })
-
-
-@pytest.mark.parametrize("cache", (False, True))
-def test_pipe_flow_fno_samples_equal_the_in_memory_tensors(cache, operator_data_dir) -> None:
+def test_pipe_flow_profile_samples_equal_the_in_memory_tensors(cache, operator_data_dir) -> None:
     directory = operator_data_dir("pipe_flow")
     data = physics_data.load_physics_split(directory, "train", SELECTED)
     statistics = physics_data.fit_physics_normalization(data)

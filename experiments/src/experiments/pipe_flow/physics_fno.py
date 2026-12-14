@@ -1,8 +1,8 @@
 """Tune and train data-only or physics-informed PhysicsNeMo FNOs for steady pipe flow.
 
-The profiles, trainer, finite-difference physics losses and evaluation are the
-ones the NeuralOperator ``fno.py`` uses (``physics_data.py``), with PhysicsNeMo's
-one-dimensional FNO as the model. Nothing in the model enforces the centreline
+The profiles, trainer, PhysicsInformer finite-difference physics losses and
+evaluation are the ones the NeuralOperator ``fno.py`` uses (``physics_data.py``),
+with PhysicsNeMo's one-dimensional FNO as the model. Nothing in the model enforces the centreline
 and wall conditions, so the physics variant tunes both residual weights.
 """
 

@@ -3,10 +3,10 @@
 Every script reads each case's velocity profile and constants from an open
 ``ChemOperatorDataset`` (:func:`raw_split`) through :class:`PipeCases`. The
 normalization is fit once on the selected training cases with
-:func:`load_physics_split`. ``physics_deeponet`` evaluates profiles pointwise
-from :class:`PhysicsPipeDataset`. ``fno``, ``physics_fno`` and
-``physics_pod_deeponet`` predict whole profiles from :class:`PipeProfileDataset`
-and train through :func:`profile_trainer`.
+:func:`load_physics_split`. ``fno``, ``physics_fno``, ``physics_deeponet`` and
+``physics_pod_deeponet`` predict whole profiles from :class:`PipeProfileDataset`,
+train through :func:`profile_trainer` and score the PDE with PhysicsInformer
+(:func:`steady_pipe_shared_residuals`).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 from torch.utils.data import DataLoader, Dataset
 
 from chem_operator.datasets import ChemOperatorDataset
@@ -28,6 +29,7 @@ from chem_operator.experiments import (
     relative_l2_loss_term,
 )
 from experiments.pipe_flow.common import CONSTANTS, FIELDS, PROBLEM_ID
+from experiments.pipe_flow.dataset_generator import HagenPoiseuille
 
 BRANCH_NAMES = CONSTANTS
 ALL_CONSTANTS = BRANCH_NAMES + ("density", "pressure_gradient")
@@ -139,32 +141,25 @@ def fit_physics_normalization(data: PipeData) -> Normalization:
     )
 
 
-class PhysicsPipeDataset(Dataset):
-    """Normalized physics-DeepONet samples, one per case.
+_INFORMERS: dict[tuple[int, str], PhysicsInformer] = {}
 
-    ``cases`` is any sequence of :func:`case_tensors` rows: :class:`PipeCases`
-    over an open reader, or :class:`PipeData`.
+
+def steady_pipe_informer(points: int, device: torch.device | str) -> PhysicsInformer:
+    """Return the meshless-FD PhysicsInformer for a uniform ``points``-node grid on ``x = r / R``.
+
+    The informer is built once per grid size and device: its spacing,
+    ``1 / (points - 1)``, is fixed at construction.
     """
-
-    def __init__(self, cases, statistics: Normalization) -> None:
-        self.cases = cases
-        self.statistics = statistics
-
-    def __len__(self) -> int:
-        return len(self.cases)
-
-    def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
-        case = self.cases[index]
-        statistics = self.statistics
-        return {
-            "branch": (case["branch"] - statistics.branch_mean) / statistics.branch_std,
-            "coordinates": case["coordinates"],
-            "radius": case["radius"],
-            "viscosity": case["viscosity"],
-            "pressure_gradient": case["pressure_gradient"],
-            "y": (case["target"] - statistics.velocity_mean) / statistics.velocity_std,
-            "reference": case["target"],
-        }
+    key = (int(points), str(device))
+    if key not in _INFORMERS:
+        _INFORMERS[key] = PhysicsInformer(
+            required_outputs=["momentum"],
+            equations=HagenPoiseuille(),
+            grad_method="meshless_finite_difference",
+            fd_dx=1.0 / (key[0] - 1),
+            device=key[1],
+        )
+    return _INFORMERS[key]
 
 
 def steady_pipe_shared_residuals(
@@ -174,15 +169,18 @@ def steady_pipe_shared_residuals(
     viscosity: torch.Tensor,
     pressure_gradient: torch.Tensor,
 ) -> dict[str, torch.Tensor]:
-    """Compute dimensionless steady Hagen-Poiseuille PDE and BC MSEs on a shared FD stencil.
+    """Compute dimensionless steady Hagen-Poiseuille PDE and BC MSEs on a shared stencil.
 
     Accepts physical ``velocity`` of shape ``[batch, nr]`` (or ``[batch, nr, 1]`` /
     ``[batch, 1, nr]``), uniform centerline-to-wall ``radial`` coordinates of shape
     ``[batch, nr]`` (or ``[batch, nr, 1]``), and per-case ``radius``, ``viscosity``,
     and ``pressure_gradient`` scalars of shape ``[batch]`` (or ``[batch, 1]``).
-    Callers validate the grid in the CPU dataset adapter (FNO) or evaluation
-    loop (DeepONet), keeping data-dependent checks out of the training loss.
-    Returns scalar tensors for ``shared_pde_residual_mse``,
+    With ``x = r / R`` and velocity divided by its centerline value, the PDE term
+    is :class:`HagenPoiseuille`'s momentum residual at the interior nodes, from
+    PhysicsInformer's meshless finite differences, as in the transient pipe. The
+    centerline gradient and wall velocity form the boundary term. Callers validate
+    the grid (:class:`PipeProfileDataset` does), keeping data-dependent checks out
+    of the training loss. Returns scalar tensors for ``shared_pde_residual_mse``,
     ``shared_centerline_residual_mse``, ``shared_wall_residual_mse``, and
     ``shared_bc_residual_mse``.
     """
@@ -211,17 +209,23 @@ def steady_pipe_shared_residuals(
     mu = viscosity.reshape(-1).to(device=vel.device, dtype=vel.dtype)
     dpdz = pressure_gradient.reshape(-1).to(device=vel.device, dtype=vel.dtype)
 
-    spacing = rad[:, 1:2] - rad[:, :1]
-    first = (vel[:, 2:] - vel[:, :-2]) / (2.0 * spacing)
-    second = (vel[:, 2:] - 2.0 * vel[:, 1:-1] + vel[:, :-2]) / spacing.square()
-    residual = mu[:, None] * (rad[:, 1:-1] * second + first) - dpdz[:, None] * rad[:, 1:-1]
-    force_scale = (dpdz.abs() * r_pipe).clamp_min(1.0e-8)
-    pde_mse = (residual / force_scale[:, None]).square().mean()
+    # The centerline velocity -G R^2 / (4 mu) keeps its sign, so the scaled profile is 1 - x^2.
+    speed = (dpdz.abs() * r_pipe.square() / (4.0 * mu)).clamp_min(1.0e-8)
+    centerline_velocity = torch.where(dpdz > 0, -speed, speed)
+    scaled = vel / centerline_velocity[:, None]
+    x = rad / r_pipe[:, None]
+    points = vel.shape[-1]
+    residual = steady_pipe_informer(points, vel.device).forward({
+        "velocity": scaled[:, 1:-1],
+        "velocity>>x::1": scaled[:, 2:],
+        "velocity>>x::-1": scaled[:, :-2],
+        "x": x[:, 1:-1],
+    })["momentum"]
+    pde_mse = residual.square().mean()
 
-    speed_scale = (dpdz.abs() * r_pipe.square() / (4.0 * mu)).clamp_min(1.0e-8)
-    center_gradient = (-3.0 * vel[:, 0] + 4.0 * vel[:, 1] - vel[:, 2]) / (2.0 * spacing[:, 0])
-    center_mse = (center_gradient * r_pipe / speed_scale).square().mean()
-    wall_mse = (vel[:, -1] / speed_scale).square().mean()
+    center_gradient = (-3.0 * scaled[:, 0] + 4.0 * scaled[:, 1] - scaled[:, 2]) * ((points - 1) / 2.0)
+    center_mse = center_gradient.square().mean()
+    wall_mse = scaled[:, -1].square().mean()
     bc_mse = 0.5 * (center_mse + wall_mse)
     return {
         "shared_pde_residual_mse": pde_mse,

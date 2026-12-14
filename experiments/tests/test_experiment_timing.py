@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import subprocess
+import time
 from itertools import cycle
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ from experiments.pfr_heat import deeponet_fno as pfr_heat_deeponet_fno
 from experiments.pfr_heat import fno as pfr_heat_fno
 from experiments.pfr_heat.common import EVALUATION_BATCH_SIZE, PFR_OUTPUTS, WALL_OUTPUTS
 from experiments.pfr_heat.dataset_generator import PFRHeatSim
-from experiments.pipe_flow import physics_deeponet as steady_deeponet
+from experiments.pipe_flow import physics_data as steady_pipe
 from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
 from experiments.pipe_flow_transient import common as transient
 from experiments.pipe_flow_transient.dataset_generator import (
@@ -129,29 +130,36 @@ def identity_normalizer(variables, constants=()) -> ZScoreNormalizer:
     )
 
 
-def test_steady_deeponet_timing_excludes_residual_calculations(tmp_path, monkeypatch):
-    monkeypatch.setattr(steady_deeponet, "ForwardTimer", CountingTimer)
+def test_steady_profile_timing_excludes_residual_calculations(tmp_path, monkeypatch):
+    # The real timer: a model call takes 0.05 s and a residual 0.5 s, so the
+    # recorded time shows which calls were timed.
     calls = []
 
     def residuals(*args):
         calls.append("residual")
+        time.sleep(0.5)
         return {"shared_pde_residual_mse": torch.tensor(0.25)}
 
-    monkeypatch.setattr(steady_deeponet, "steady_pipe_shared_residuals", residuals)
+    monkeypatch.setattr(steady_pipe, "steady_pipe_shared_residuals", residuals)
 
     class Model(nn.Module):
-        def forward(self, branch, coordinates, radius):
+        def forward(self, x):
             calls.append("model")
-            return torch.zeros_like(coordinates)
+            time.sleep(0.05)
+            return torch.zeros(x.shape[0], 1, x.shape[-1])
 
-    data = [{"branch": torch.ones(3), "coordinates": torch.linspace(0, 1, 4)[:, None],
-             "radius": torch.ones(1), "viscosity": torch.ones(1), "pressure_gradient": -torch.ones(1),
-             "reference": torch.ones(4, 1), "y": torch.ones(4, 1)}]
-    trainer = SimpleNamespace(model=Model(), evaluate_losses=lambda *args: {"pde_loss": 0.5})
-    statistics = SimpleNamespace(velocity_std=torch.tensor(1.), velocity_mean=torch.tensor(0.))
-    outcome = steady_deeponet.evaluate_run(trainer, data, cpu_context(tmp_path), statistics)
-    assert calls == ["model", "residual", "residual"]
-    assert outcome.inference_seconds == 1.0
+    cases = steady_pipe.PipeData(
+        branch=torch.ones(1, 4), coordinates=torch.linspace(0, 1, 4)[None, :, None], radius=torch.ones(1, 1),
+        viscosity=torch.ones(1, 1), pressure_gradient=-torch.ones(1, 1), target=torch.ones(1, 4, 1))
+    statistics = steady_pipe.Normalization(branch_mean=torch.zeros(4), branch_std=torch.ones(4),
+                                           velocity_mean=torch.tensor(0.), velocity_std=torch.tensor(1.))
+    trainer = SimpleNamespace(model=Model(), config={"batch_size": 1},
+                              evaluate_losses=lambda *args: {"pde_loss": 0.5, "boundary_loss": 0.1})
+    outcome = steady_pipe.evaluate_profiles(
+        trainer, steady_pipe.PipeProfileDataset(cases, statistics), cpu_context(tmp_path), statistics, cases=1)
+    # The timed forward, then the untimed one the residual metrics make, then the residuals.
+    assert calls == ["model", "model", "residual", "residual"]
+    assert 0.05 <= outcome.inference_seconds < 0.1
     assert outcome.metrics["reference_shared_pde_residual_mse"] == 0.25
 
 

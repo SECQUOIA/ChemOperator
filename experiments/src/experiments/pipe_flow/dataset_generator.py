@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import torch
 from physicsnemo.sym.eq.pde import PDE
-from sympy import Function, Symbol
+from sympy import Function, Number, Symbol
 
 from chem_operator.datasets import (
     CaseParameters,
@@ -22,25 +22,26 @@ from chem_operator.sampling import ParameterSpec
 LAMINAR_REYNOLDS_LIMIT = 2300.0
 
 class HagenPoiseuille(PDE):
-    """PhysicsNeMo form of steady, fully developed circular-pipe flow."""
+    """Nondimensional steady, fully developed circular-pipe flow for PhysicsInformer.
+
+    With ``x = r / R`` and velocity normalized by its centerline value
+    ``-G R**2 / (4 mu)``, the equation is
+
+    ``-x * velocity__x__x - velocity__x - 4 * x = 0``,
+
+    the steady state of the transient pipe's ``TransientHagenPoiseuille``.
+    Multiplication by ``x`` removes the cylindrical ``1 / x`` singularity.
+    """
 
     def __init__(self) -> None:
         self.dim = 1
-
-        # PhysicsInformer recognizes x as its first spatial coordinate. Here x is
-        # the physical radial coordinate r.
         x = Symbol("x")
         velocity = Function("velocity")(x)  # pylint: disable=not-callable
-        dynamic_viscosity = Symbol("dynamic_viscosity")
-        pressure_gradient = Symbol("pressure_gradient")
-
-        # Multiplication by r removes the cylindrical 1/r singularity at the
-        # centerline while retaining the symmetry condition du/dr = 0 there.
         self.equations = {
             "momentum": (
-                dynamic_viscosity
-                * (x * velocity.diff(x, 2) + velocity.diff(x))
-                - pressure_gradient * x
+                -x * velocity.diff(x, 2)
+                - velocity.diff(x)
+                - Number(4.0) * x
             )
         }
 

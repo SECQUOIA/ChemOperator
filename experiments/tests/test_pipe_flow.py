@@ -124,93 +124,61 @@ def test_hdf5_round_trip(tmp_path) -> None:
 
 
 def test_physics_informer_residual_for_exact_profile() -> None:
-    """PhysicsInformer evaluates the exact cylindrical residual as zero."""
-    radius = 1.0e-3
-    dynamic_viscosity_value = 1.0e-3
-    pressure_gradient_value = -80.0
-
-    radial_coordinate = torch.linspace(
-        0.0, radius, 64, dtype=torch.float64
-    ).reshape(-1, 1)
-    radial_coordinate.requires_grad_(True)
-    velocity = hagen_poiseuille_velocity(
-        radial_coordinate,
-        radius=radius,
-        dynamic_viscosity=dynamic_viscosity_value,
-        pressure_gradient=pressure_gradient_value,
-    )
-    dynamic_viscosity = torch.full_like(
-        radial_coordinate, dynamic_viscosity_value
-    )
-    pressure_gradient = torch.full_like(
-        radial_coordinate, pressure_gradient_value
-    )
-
+    """PhysicsInformer evaluates the dimensionless residual of the exact profile as zero."""
+    x = torch.linspace(0.0, 1.0, 64, dtype=torch.float64).reshape(-1, 1)
+    x.requires_grad_(True)
     physics = PhysicsInformer(
         required_outputs=["momentum"],
         equations=HagenPoiseuille(),
         grad_method="autodiff",
         device="cpu",
     )
-    residual = physics.forward(
-        {
-            "coordinates": radial_coordinate,
-            "x": radial_coordinate,
-            "velocity": velocity,
-            "dynamic_viscosity": dynamic_viscosity,
-            "pressure_gradient": pressure_gradient,
-        }
-    )["momentum"]
+    residual = physics.forward({"coordinates": x, "x": x, "velocity": 1.0 - x.square()})["momentum"]
 
-    torch.testing.assert_close(
-        residual,
-        torch.zeros_like(residual),
-        rtol=0.0,
-        atol=1.0e-12,
+    torch.testing.assert_close(residual, torch.zeros_like(residual), rtol=0.0, atol=1.0e-12)
+
+
+def test_shared_residuals_score_the_dimensionless_equation() -> None:
+    """The meshless stencil gives zero on the analytic profile and 4x where the profile is doubled."""
+    from experiments.pipe_flow.physics_data import steady_pipe_shared_residuals
+
+    radius, viscosity, gradient = 1.0e-3, 1.0e-3, -80.0
+    radial = torch.linspace(0.0, radius, 33, dtype=torch.float64)[None]
+    exact = hagen_poiseuille_velocity(
+        radial, radius=radius, dynamic_viscosity=viscosity, pressure_gradient=gradient
     )
+    constants = [torch.tensor([value], dtype=torch.float64) for value in (radius, viscosity, gradient)]
+    residuals = steady_pipe_shared_residuals(exact, radial, *constants)
+    for value in residuals.values():
+        assert float(value) == pytest.approx(0.0, abs=1.0e-20)
+
+    # Scaled, 2(1 - x^2) leaves -x u'' - u' - 4x = 4x at the interior nodes
+    # and puts velocity 2 at the centreline, so only the wall stays satisfied.
+    doubled = steady_pipe_shared_residuals(2.0 * exact, radial, *constants)
+    x = radial[0, 1:-1] / radius
+    assert float(doubled["shared_pde_residual_mse"]) == pytest.approx(float((4.0 * x).square().mean()), rel=1e-10)
+    assert float(doubled["shared_bc_residual_mse"]) == pytest.approx(0.0, abs=1.0e-20)
 
 
-def test_physics_deeponet_canonical_run(tmp_path):
-    """Autodiff residuals work in shared training, validation, and saved plots."""
-    from argparse import Namespace
-
+@pytest.mark.parametrize("variant", ["data", "physics"])
+def test_physics_deeponet_canonical_run(tmp_path, variant):
+    """The DeepONet trains through the shared trainer, selects and reports the same metric, and plots."""
     from experiments.pipe_flow import physics_deeponet as model_script
-    from experiments.pipe_flow.common import PROBLEM
-    from experiments.pipe_flow.physics_data import (
-        PhysicsPipeDataset,
-        fit_physics_normalization,
-        load_physics_split,
-    )
+    from experiments.pipe_flow.physics_data import PipeProfileDataset
 
-    from chem_operator.experiments import (
-        ExperimentRunner,
-        RunContext,
-        load_run,
-        operator_spec,
-    )
     from chem_operator.plotting import plot_operator_runs
-    generator = SimulationDatasetGenerator(HagenPoiseuillePipeFlowSim(), tmp_path / "data")
-    records = [generator.simulator.run_case(generator.simulator.make_case(_params(pressure_drop=p,n_radial_points=8)))
-               for p in (40.,60.,80.)]
-    for split in ("train","valid","test"):
-        generator.save_split(split,records)
-    statistics = fit_physics_normalization(load_physics_split(tmp_path / "data","train",None))
-    data = PhysicsPipeDataset(load_physics_split(tmp_path / "data","train",None), statistics)
-    config = dict(width=4,depth=1,latent_width=4,activation="tanh",learning_rate=1e-3,
-                  weight_decay=0.,batch_size=2,epochs=1,pde_weight=1e-4)
-    context = RunContext.create(tmp_path / "runs",problem="pipe_flow",model="physics_deeponet_physics",run_id="smoke",seed=42)
-    args = Namespace(data_dir=tmp_path / "data",samples=1,tune_epochs=1,plot_cases=2,max_cases=None)
-    trainer = model_script.make_trainer(config,context,statistics)
-    result = ExperimentRunner(context,operator_spec(args,PROBLEM,"physics_deeponet_physics")).run(
-        trainer,data,data,data,config=config,evaluator=lambda t,d,c: model_script.evaluate_run(t,d,c,statistics,cases=2))
-    assert result.evaluation.metrics["pde_loss"] >= 0
+
+    training, statistics = _profile_split(tmp_path)
+    result, context = _run_profile_model(
+        tmp_path, model_script, variant, {"width": 4, "depth": 1, "latent_width": 4, "activation": "tanh"},
+        lambda config, context: model_script.make_trainer(config, context, statistics),
+        statistics, PipeProfileDataset(training, statistics),
+    )
     # Selection and the reported headline are the same per-case normalized quantity.
-    assert trainer.checkpoint_metric == "normalized_relative_l2"
     assert result.evaluation.metrics["normalized_relative_l2"] == pytest.approx(
         result.training.metrics["validation_normalized_relative_l2"], rel=1e-5)
     assert result.training.metadata["checkpoint_reload_verified"]
-    assert load_run(context.paths.run_dir).manifest["status"] == "completed"
-    assert all(path.is_file() for path in plot_operator_runs([context.paths.run_dir],tmp_path / "plots"))
+    assert all(path.is_file() for path in plot_operator_runs([context.paths.run_dir], tmp_path / "plots"))
 
 
 def _profile_split(tmp_path):
