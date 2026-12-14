@@ -76,7 +76,7 @@ available.
 | `--time-budget SECONDS` | Tuning time limit; default: unlimited. |
 
 `--data-cache auto` caches when the estimated samples, accounting for workers
-and concurrent trials, fit within 25% of available RAM. Caching follows
+and concurrent trials, fit within 50% of available RAM. Caching follows
 resampling, normalization, and adaptation; readers close before cached splits
 are used. With `off`, samples are computed on demand. The decision is recorded
 under `provenance.data_loading` in the manifest. Start with zero loader workers

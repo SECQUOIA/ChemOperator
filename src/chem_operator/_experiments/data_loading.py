@@ -12,7 +12,7 @@ import psutil
 import torch
 
 DATA_CACHE_MODES = ("auto", "on", "off")
-DEFAULT_RAM_FRACTION = 0.25
+DEFAULT_RAM_FRACTION = 0.5
 
 
 def _megabytes(value: int) -> str:

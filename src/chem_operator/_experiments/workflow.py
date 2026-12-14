@@ -147,7 +147,7 @@ def add_run_arguments(
         default="auto",
         help=(
             "Keep dataset arrays in memory after the first read: 'auto' "
-            "(default) caches when the estimated size fits in 25%% of "
+            "(default) caches when the estimated size fits in 50%% of "
             "available RAM."
         ),
     )
