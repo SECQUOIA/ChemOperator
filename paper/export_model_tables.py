@@ -1319,37 +1319,54 @@ def render_latency_table(frame: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
-def render_physics_table(frame: pd.DataFrame) -> str:
-    """Render each data/physics model pair's error, test residual, and epoch time.
+def _render_physics_pairs(frame: pd.DataFrame, alignment: str, headers: list[str], cells) -> str:
+    """Render one row per data/physics model pair, grouped by problem.
 
-    Pairs without runs stay in the table with ``-`` cells.
+    ``cells(data, physics)`` gives the cells after Problem and Model. Pairs
+    without runs stay in the table with ``-`` cells.
     """
     keys = [(problem, f"{stem}_{variant}")
             for problem, stem, _, _ in PHYSICS_COMPARISONS for variant in ("data", "physics")]
     rows = frame.set_index(["problem_id", "model_id"]).reindex(keys)
     lines = [
-        r"\begin{tabular}{@{}llrrcc@{}}",
+        rf"\begin{{tabular}}{{@{{}}ll{alignment}@{{}}}}",
         r"\toprule",
-        " & ".join(["Problem", "Model", "Rel. L2 (data)", "Rel. L2 (physics)",
-                    "Residual on test set (data / physics)",
-                    "Time per epoch (s) (data / physics)"]) + r" \\",
+        " & ".join(["Problem", "Model", *headers]) + r" \\",
     ]
     previous = None
     for problem, stem, label, _ in PHYSICS_COMPARISONS:
         data, physics = rows.loc[(problem, f"{stem}_data")], rows.loc[(problem, f"{stem}_physics")]
         if problem != previous:
             lines.append(r"\midrule")
-        cells = [
+        lines.append(" & ".join([
             latex_text(PROBLEM_NAMES[problem]) if problem != previous else "",
             latex_text(label),
-            *(format_error_cell(row[ERROR], row[ERROR_STD], row[SEEDS]) for row in (data, physics)),
-            f"{format_scientific(data[RESIDUAL])} / {format_scientific(physics[RESIDUAL])}",
-            " / ".join(format_table_value(row[EPOCH_TIME], EPOCH_TIME) for row in (data, physics)),
-        ]
-        lines.append(" & ".join(cells) + r" \\")
+            *cells(data, physics),
+        ]) + r" \\")
         previous = problem
     lines.extend([r"\bottomrule", r"\end{tabular}", ""])
     return "\n".join(lines)
+
+
+def render_physics_table(frame: pd.DataFrame) -> str:
+    """Render each data/physics model pair's test error and epoch time."""
+    return _render_physics_pairs(
+        frame, "rrc",
+        ["Rel. L2 (data)", "Rel. L2 (physics)", "Time per epoch (s) (data / physics)"],
+        lambda data, physics: [
+            *(format_error_cell(row[ERROR], row[ERROR_STD], row[SEEDS]) for row in (data, physics)),
+            " / ".join(format_table_value(row[EPOCH_TIME], EPOCH_TIME) for row in (data, physics)),
+        ],
+    )
+
+
+def render_physics_residual_table(frame: pd.DataFrame) -> str:
+    """Render each data/physics model pair's test residual."""
+    return _render_physics_pairs(
+        frame, "rr",
+        [f"{RESIDUAL} (data)", f"{RESIDUAL} (physics)"],
+        lambda data, physics: [format_scientific(row[RESIDUAL]) for row in (data, physics)],
+    )
 
 
 def render_rollout_table(frame: pd.DataFrame) -> str:
@@ -1446,6 +1463,7 @@ def export_tables(
     for path, text in (
         (model_dir / "inference_latency_comparison.tex", render_latency_table(frame)),
         (model_dir / "physics_comparison.tex", render_physics_table(frame)),
+        (model_dir / "physics_comparison_residual.tex", render_physics_residual_table(frame)),
         (model_dir / "rollout_errors.tex", render_rollout_table(frame)),
         (model_dir / "breakeven_evaluations.tex", render_comparison_table(frame, BREAKEVEN)),
     ):
