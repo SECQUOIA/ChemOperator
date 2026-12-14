@@ -274,8 +274,11 @@ the transient equation at steady state. PhysicsInformer's meshless radial
 differences give the PDE residual, and a second-order one-sided derivative
 gives the centerline condition. The same stencil is the training loss of every
 steady physics model, so `pde_loss` and `boundary_loss` equal
-`shared_pde_residual_mse` and `shared_bc_residual_mse`. Uniform-grid validation
-happens in the CPU data adapter, outside the differentiable training loss.
+`shared_pde_residual_mse_v2` and `shared_bc_residual_mse`. The versioned PDE
+key distinguishes the new scale from historical steady runs; the paper exporter
+leaves their residual cells blank until rerun. Transient residual keys are unchanged.
+Uniform-grid validation happens in the CPU data adapter, outside the
+differentiable training loss.
 
 Transient-pipe field predictions and recursive trajectories use centered time
 differences and meshless radial differences for the shared PDE residual.
