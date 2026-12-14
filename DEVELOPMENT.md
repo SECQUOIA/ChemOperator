@@ -56,12 +56,14 @@ uv run pyreverse -o png -p ChemOperator src/chem_operator
 - Put each argument on its own line once a call spans multiple lines. Use a trailing comma so individual entries are easy to edit.
 - Use descriptive names where data changes form, such as `normalized_prediction` and `prediction_physical`. Keep established field names such as `T`, `P`, and `X` when they match the dataset and equations.
 - Document tensor axis order and units at the point where a function packs, reshapes, or rescales a field. For example, describe a tensor as `(batch, channels, axial_points)` and specify whether its temperatures are in kelvin or normalized.
+- Run `uvx ruff check .` often. Do not run `uvx ruff check --fix`. Use it only intentionally with the `select` flag, and check what it changes before doing it.
+
 
 ## Experiment scripts
 
 - Keep `main()` easy to scan. Keep problem-wide settings in the problem’s `common.py` and model-specific settings in the model script.
 - Prefer named functions for callbacks in user-facing scripts. Use names that describe the action, such as `open_split` or `make_trainer`, and keep signatures simple.
-- Use keyword-only separator `*` in function arguments only where needed in experiments.
+- Use keyword-only separator `*` in function arguments only where needed in experiments. Use is not preferred.
 
 ## Commands in documentation
 
