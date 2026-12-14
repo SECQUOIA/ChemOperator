@@ -734,17 +734,21 @@ COMPARISON_MODEL_SELECTIONS = {
 RESIDUAL = "Residual on test set"
 PFR_HEAT_RESIDUALS = ("species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss")
 # Problem, model ID stem (+ "_data" / "_physics"), row label, and the test
-# metrics summed as the residual.
+# metrics summed as the residual. Every pipe row sums the PDE and boundary
+# residuals of one shared stencil for its problem, whatever the model trained
+# on; the rollouts are scored on their recursive trajectories.
+SHARED_RESIDUALS = ("shared_pde_residual_mse", "shared_bc_residual_mse")
+RECURSIVE_SHARED_RESIDUALS = ("recursive_shared_pde_residual_mse", "recursive_shared_bc_residual_mse")
 PHYSICS_COMPARISONS = (
-    ("pipe_flow", "physics_fno", "FNO", ("pde_loss", "boundary_loss")),
-    ("pipe_flow", "physics_deeponet", "DeepONet", ("pde_loss",)),
-    ("pipe_flow", "physics_pod_deeponet", "POD-DeepONet", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "field_physics_fno", "FNO", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "field_physics_deeponet", "DeepONet", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "field_physics_pod_deeponet", "POD-DeepONet", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "rollout_physics_deeponet", "DeepONet (rollout)", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "rollout_physics_pod_deeponet", "POD-DeepONet (rollout)", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "rollout_physics_fno", "FNO (rollout)", ("pde_loss", "boundary_loss")),
+    ("pipe_flow", "physics_fno", "FNO", SHARED_RESIDUALS),
+    ("pipe_flow", "physics_deeponet", "DeepONet", SHARED_RESIDUALS),
+    ("pipe_flow", "physics_pod_deeponet", "POD-DeepONet", SHARED_RESIDUALS),
+    ("pipe_flow_transient", "field_physics_fno", "FNO", SHARED_RESIDUALS),
+    ("pipe_flow_transient", "field_physics_deeponet", "DeepONet", SHARED_RESIDUALS),
+    ("pipe_flow_transient", "field_physics_pod_deeponet", "POD-DeepONet", SHARED_RESIDUALS),
+    ("pipe_flow_transient", "rollout_physics_deeponet", "DeepONet (rollout)", RECURSIVE_SHARED_RESIDUALS),
+    ("pipe_flow_transient", "rollout_physics_pod_deeponet", "POD-DeepONet (rollout)", RECURSIVE_SHARED_RESIDUALS),
+    ("pipe_flow_transient", "rollout_physics_fno", "FNO (rollout)", RECURSIVE_SHARED_RESIDUALS),
     ("pfr_heat", "fno", "FNO--FNO", PFR_HEAT_RESIDUALS),
     ("pfr_heat", "deeponet_fno", "DeepONet--FNO", PFR_HEAT_RESIDUALS),
     ("pfr_heat", "pod_deeponet_fno", "POD-DeepONet--FNO", PFR_HEAT_RESIDUALS),
