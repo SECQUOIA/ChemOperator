@@ -38,7 +38,7 @@ def plot_tolerance_superresolution(
 ) -> None:
     """Compare coarse interpolation and FNO against the 1e-6 fine solution.
 
-    The comparison grid keeps the coarse file's axial cell centres (the
+    The comparison grid keeps the coarse file's axial cell centers (the
     solver spaces them by ``L / (n_z - 1)``) and refines only the radial
     axis, so the FNO's axial pixels keep the meaning they had in training.
     """

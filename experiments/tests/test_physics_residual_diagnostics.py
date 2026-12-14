@@ -86,7 +86,7 @@ def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
 
     # Every steady model is scored by steady_pipe_physics_metrics. A zero normalized
     # output is a constant profile, which leaves -x u'' - u' - 4x = -4x at the
-    # interior nodes and zero slope at the centreline.
+    # interior nodes and zero slope at the centerline.
     ctx = RunContext(
         paths=RunPaths(tmp_path / "steady_eval"),
         seed=0,

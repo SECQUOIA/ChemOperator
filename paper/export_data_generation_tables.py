@@ -187,7 +187,7 @@ def escape_text(value: str) -> str:
 
 
 def _render_latex_table(table: pd.DataFrame, *, include_raw_variable: bool) -> str:
-    """Render a booktabs table with centred columns; mapping math is trusted LaTeX."""
+    """Render a booktabs table with centerd columns; mapping math is trusted LaTeX."""
     rendered = table.copy()
     if include_raw_variable:
         rendered["Variable"] = rendered["Variable"].map(lambda variable: rf"\verb|{variable}|")
