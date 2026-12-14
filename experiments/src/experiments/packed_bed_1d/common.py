@@ -61,7 +61,7 @@ RESAMPLE_POINTS = 512
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
 MAX_EPOCHS = 30
-NUM_SAMPLES = 15
+TUNE_SAMPLES = 15
 PIN_MEMORY = torch.cuda.is_available()
 
 PROBLEM = OperatorProblem(
@@ -71,7 +71,7 @@ PROBLEM = OperatorProblem(
     coordinates=("z",),
     protocol="operator-cartesian-v1",
     tune_epochs=MAX_EPOCHS,
-    samples=NUM_SAMPLES,
+    samples=TUNE_SAMPLES,
     **problem_paths("packed_bed_1D"),
 )
 

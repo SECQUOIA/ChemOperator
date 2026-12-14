@@ -68,7 +68,7 @@ PROBLEM_ID = "pipe_flow_transient"
 # One tuning budget shared by every rollout and field script; final training runs
 # 2 x --tune-epochs unless --epochs is given.
 TUNE_EPOCHS = 20
-NUM_SAMPLES = 15
+TUNE_SAMPLES = 15
 
 PROBLEM = OperatorProblem(
     problem_id=PROBLEM_ID,
@@ -77,7 +77,7 @@ PROBLEM = OperatorProblem(
     coordinates=("t", "r"),
     protocol="operator-cartesian-v1",
     tune_epochs=TUNE_EPOCHS,
-    samples=NUM_SAMPLES,
+    samples=TUNE_SAMPLES,
     **problem_paths("pipe_flow_transient"),
 )
 # Rollout models predict one step at a time. Their test scores cover teacher-forced

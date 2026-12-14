@@ -45,7 +45,7 @@ LOG_TIME_SCALE = 1.0e-2
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
 MAX_EPOCHS = 40
-NUM_SAMPLES = 15
+TUNE_SAMPLES = 15
 PIN_MEMORY = torch.cuda.is_available()
 
 
@@ -133,7 +133,7 @@ PROBLEM = OperatorProblem(
     protocol="operator-cartesian-logtime-v1",
     fingerprint=resampled_dataset_fingerprint,
     tune_epochs=MAX_EPOCHS,
-    samples=NUM_SAMPLES,
+    samples=TUNE_SAMPLES,
     **problem_paths("cstr"),
 )
 
