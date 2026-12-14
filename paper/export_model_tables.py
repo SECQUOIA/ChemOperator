@@ -113,6 +113,10 @@ MODEL_NAMES = {
     "field_physics_pod_deeponet_physics": "POD-DeepONet (physics)",
     "physics_deeponet_data": "DeepONet (data)",
     "physics_deeponet_physics": "DeepONet (physics)",
+    "physics_pod_deeponet_data": "POD-DeepONet (data)",
+    "physics_pod_deeponet_physics": "POD-DeepONet (physics)",
+    "physics_fno_data": "FNO (data)",
+    "physics_fno_physics": "FNO (physics)",
 }
 ROW_MODEL_NAMES = {
     ("pfr_heat", "fno_data"): "FNO--FNO (data)",
@@ -145,17 +149,11 @@ MODEL_LIBRARIES = {
     "field_physics_pod_deeponet_physics": "Physics NeMo",
     "physics_deeponet_data": "Physics NeMo",
     "physics_deeponet_physics": "Physics NeMo",
+    "physics_pod_deeponet_data": "Physics NeMo",
+    "physics_pod_deeponet_physics": "Physics NeMo",
+    "physics_fno_data": "Physics NeMo",
+    "physics_fno_physics": "Physics NeMo",
 }
-# Model IDs reused across problems with different libraries: the steady-pipe
-# FNOs share pfr_heat's IDs but are built with neuralop, not PhysicsNeMo.
-ROW_MODEL_LIBRARIES = {
-    ("pipe_flow", "fno_data"): "neuralop",
-    ("pipe_flow", "fno_physics"): "neuralop",
-}
-
-
-def model_library(problem: str, model: str) -> str:
-    return ROW_MODEL_LIBRARIES.get((problem, model), MODEL_LIBRARIES.get(model, "Unknown"))
 
 
 ROW_TASKS = {
@@ -207,12 +205,12 @@ ROW_TASKS = {
             "pipe_flow",
             "operator_cartesian",
             (
-                "deeponet",
-                "pod_deeponet",
-                "fno_data",
-                "fno_physics",
                 "physics_deeponet_data",
                 "physics_deeponet_physics",
+                "physics_pod_deeponet_data",
+                "physics_pod_deeponet_physics",
+                "physics_fno_data",
+                "physics_fno_physics",
             ),
         ),
     )
@@ -272,12 +270,12 @@ SEARCH_SPACE_SPECS: tuple[SearchSpaceSpec, ...] = (
     ("packed_bed_1d", "deeponet", "packed_bed_1d/deeponet.py", ()),
     ("packed_bed_1d", "pod_deeponet", "packed_bed_1d/pod_deeponet.py", (0,)),
     ("packed_bed_1d", "fno", "packed_bed_1d/fno.py", ()),
-    ("pipe_flow", "deeponet", "pipe_flow/deeponet.py", ()),
-    ("pipe_flow", "pod_deeponet", "pipe_flow/pod_deeponet.py", (0,)),
-    ("pipe_flow", "fno_data", "pipe_flow/fno.py", ("data",)),
-    ("pipe_flow", "fno_physics", "pipe_flow/fno.py", ("physics",)),
     ("pipe_flow", "physics_deeponet_data", "pipe_flow/physics_deeponet.py", ("data",)),
     ("pipe_flow", "physics_deeponet_physics", "pipe_flow/physics_deeponet.py", ("physics",)),
+    ("pipe_flow", "physics_pod_deeponet_data", "pipe_flow/physics_pod_deeponet.py", ("data",)),
+    ("pipe_flow", "physics_pod_deeponet_physics", "pipe_flow/physics_pod_deeponet.py", ("physics",)),
+    ("pipe_flow", "physics_fno_data", "pipe_flow/physics_fno.py", ("data",)),
+    ("pipe_flow", "physics_fno_physics", "pipe_flow/physics_fno.py", ("physics",)),
 )
 
 
@@ -452,7 +450,7 @@ def _checkpoint_pod(payload: dict):
 MODEL_BUILDERS = {
     **{
         (problem, model): _deepxde_model
-        for problem in ("cstr_non_isothermal", "pfr_chain", "packed_bed_1d", "pipe_flow", "q2d_cmr")
+        for problem in ("cstr_non_isothermal", "pfr_chain", "packed_bed_1d", "q2d_cmr")
         for model in ("deeponet", "pod_deeponet")
     },
     ("cstr_non_isothermal", "fno"): lambda c, p, d: _script("cstr.fno").model_from_config(
@@ -461,11 +459,19 @@ MODEL_BUILDERS = {
         c, d, int(p["metadata"]["output_channels"]) - 3),
     ("packed_bed_1d", "fno"): lambda c, p, d: _script("packed_bed_1d.fno").model_from_config(
         c, d, int(p["metadata"]["output_channels"])),
-    ("pipe_flow", "fno_data"): lambda c, p, d: _script("pipe_flow.fno").model_from_config(c, d),
-    ("pipe_flow", "fno_physics"): lambda c, p, d: _script("pipe_flow.fno").model_from_config(c, d),
+    **{
+        ("pipe_flow", f"physics_fno_{variant}"): lambda c, p, d: _script(
+            "pipe_flow.physics_fno").model_from_config(c, d)
+        for variant in ("data", "physics")
+    },
     **{
         ("pipe_flow", f"physics_deeponet_{variant}"): lambda c, p, d: _script(
             "pipe_flow.physics_deeponet").model_from_config(c, d)
+        for variant in ("data", "physics")
+    },
+    **{
+        ("pipe_flow", f"physics_pod_deeponet_{variant}"): lambda c, p, d: _script(
+            "pipe_flow.physics_pod_deeponet").model_from_config(c, _checkpoint_pod(p), d)
         for variant in ("data", "physics")
     },
     ("q2d_cmr", "fno"): lambda c, p, d: _script("q2d.fno").model_from_config(c, d),
@@ -709,6 +715,11 @@ NUMERIC_COLUMNS = {*ERROR_COLUMNS, *ERROR_STDS.values(), EPOCH_TIME, BREAKEVEN, 
 RIGHT_ALIGNED_COLUMNS = {*NUMERIC_COLUMNS, *PARAMETER_COLUMNS, *EPOCH_COUNT_COLUMNS}
 COMPARISON_MODELS = ["DeepONet", "POD-DeepONet", "FNO"]
 COMPARISON_MODEL_SELECTIONS = {
+    "pipe_flow": {
+        "physics_deeponet_data": "DeepONet",
+        "physics_pod_deeponet_data": "POD-DeepONet",
+        "physics_fno_data": "FNO",
+    },
     "pipe_flow_transient": {
         "field_physics_deeponet_data": "DeepONet",
         "field_physics_pod_deeponet_data": "POD-DeepONet",
@@ -723,16 +734,23 @@ COMPARISON_MODEL_SELECTIONS = {
 RESIDUAL = "Residual on test set"
 PFR_HEAT_RESIDUALS = ("species_pde_loss", "gas_energy_pde_loss", "wall_energy_pde_loss", "boundary_loss")
 # Problem, model ID stem (+ "_data" / "_physics"), row label, and the test
-# metrics summed as the residual.
+# metrics summed as the residual. Every pipe row sums the PDE and boundary
+# residuals of one shared stencil for its problem, whatever the model trained
+# on; the rollouts are scored on their recursive trajectories.
+SHARED_RESIDUALS = ("shared_pde_residual_mse", "shared_bc_residual_mse")
+# The steady equation changed scale; older measurements must remain blank.
+STEADY_SHARED_RESIDUALS = ("shared_pde_residual_mse_v2", "shared_bc_residual_mse")
+RECURSIVE_SHARED_RESIDUALS = ("recursive_shared_pde_residual_mse", "recursive_shared_bc_residual_mse")
 PHYSICS_COMPARISONS = (
-    ("pipe_flow", "fno", "FNO", ("pde_loss", "boundary_loss")),
-    ("pipe_flow", "physics_deeponet", "DeepONet", ("pde_loss",)),
-    ("pipe_flow_transient", "field_physics_fno", "FNO", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "field_physics_deeponet", "DeepONet", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "field_physics_pod_deeponet", "POD-DeepONet", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "rollout_physics_deeponet", "DeepONet (rollout)", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "rollout_physics_pod_deeponet", "POD-DeepONet (rollout)", ("pde_loss", "boundary_loss")),
-    ("pipe_flow_transient", "rollout_physics_fno", "FNO (rollout)", ("pde_loss", "boundary_loss")),
+    ("pipe_flow", "physics_fno", "FNO", STEADY_SHARED_RESIDUALS),
+    ("pipe_flow", "physics_deeponet", "DeepONet", STEADY_SHARED_RESIDUALS),
+    ("pipe_flow", "physics_pod_deeponet", "POD-DeepONet", STEADY_SHARED_RESIDUALS),
+    ("pipe_flow_transient", "field_physics_fno", "FNO", SHARED_RESIDUALS),
+    ("pipe_flow_transient", "field_physics_deeponet", "DeepONet", SHARED_RESIDUALS),
+    ("pipe_flow_transient", "field_physics_pod_deeponet", "POD-DeepONet", SHARED_RESIDUALS),
+    ("pipe_flow_transient", "rollout_physics_deeponet", "DeepONet (rollout)", RECURSIVE_SHARED_RESIDUALS),
+    ("pipe_flow_transient", "rollout_physics_pod_deeponet", "POD-DeepONet (rollout)", RECURSIVE_SHARED_RESIDUALS),
+    ("pipe_flow_transient", "rollout_physics_fno", "FNO (rollout)", RECURSIVE_SHARED_RESIDUALS),
     ("pfr_heat", "fno", "FNO--FNO", PFR_HEAT_RESIDUALS),
     ("pfr_heat", "deeponet_fno", "DeepONet--FNO", PFR_HEAT_RESIDUALS),
     ("pfr_heat", "pod_deeponet_fno", "POD-DeepONet--FNO", PFR_HEAT_RESIDUALS),
@@ -1078,7 +1096,7 @@ def build_model_dataframe(
             "Model": ROW_MODEL_NAMES.get(
                 (problem, model), MODEL_NAMES.get(model, model.replace("_", " "))
             ),
-            "Model Library": model_library(problem, model),
+            "Model Library": MODEL_LIBRARIES.get(model, "Unknown"),
             DATA_TIME: data_times[problem],
             REFERENCE_TIME: test_cases[problem][0],
         }

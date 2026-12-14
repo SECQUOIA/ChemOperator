@@ -29,7 +29,7 @@ for its case count and parameter ranges before running it.
 | [cstr](experiments/src/experiments/cstr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `cstr_non_isothermal` |
 | [pfr](experiments/src/experiments/pfr/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `pfr_chain` |
 | [packed_bed_1d](experiments/src/experiments/packed_bed_1d/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno` | `packed_bed_1d` |
-| [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet` | `pipe_flow` |
+| [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet`, `physics_pod_deeponet`, `physics_fno` | `pipe_flow` |
 | [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_physics_fno`, `field_physics_deeponet`, `field_physics_pod_deeponet`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_physics_deeponet`, `rollout_physics_pod_deeponet`, `rollout_physics_fno` | `pipe_flow_transient` |
 | [pfr_heat](experiments/src/experiments/pfr_heat/generate_dataset.py) | `fno`, `deeponet_fno`, `pod_deeponet_fno` | `pfr_heat` |
 | [q2d](experiments/src/experiments/q2d/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
@@ -233,6 +233,10 @@ leave labels without unit brackets.
 - **Packed bed:** FNO uses fixed physical positions up to `0.05 m`; DeepONets
   use relative positions through each recorded endpoint. Grid resolution is
   defined in [common.py](experiments/src/experiments/packed_bed_1d/common.py).
+- **Steady pipe flow:** `deeponet` and `pod_deeponet` use DeepXDE, `fno` uses
+  NeuralOperator, and `physics_deeponet`, `physics_pod_deeponet` and
+  `physics_fno` use PhysicsNeMo. All four of these share one trainer and
+  PhysicsInformer's finite-difference residual, as the transient models do.
 - **Transient pipe flow:** field models predict a time/radius field; rollout
   models predict the next radial profile and report both one-step and recursive
   errors. Pipe length is an input; checkpoints trained without it require
@@ -244,9 +248,10 @@ leave labels without unit brackets.
 
 The following entry points accept `--variant {data,physics,both}` (default:
 `both`): `pipe_flow.fno`, `pipe_flow.physics_deeponet`,
-the six `pipe_flow_transient` `field_physics_*` and `rollout_physics_*` scripts,
-and all three PFR-heat models. `physics` combines supervised data and physics
-losses; `both` runs separate searches with `_data` and `_physics` model IDs.
+`pipe_flow.physics_pod_deeponet`, `pipe_flow.physics_fno`, the six
+`pipe_flow_transient` `field_physics_*` and `rollout_physics_*` scripts, and all
+three PFR-heat models. `physics` combines supervised data and physics losses;
+`both` runs separate searches with `_data` and `_physics` model IDs.
 
 The three `pipe_flow_transient` `rollout_physics_*` scripts also tune the
 one-step `target`: `state` predicts the next profile and `delta` predicts the
@@ -263,12 +268,17 @@ analytical or BVP reference solution (`reference_shared_*`). These reference
 values show the discretization floor on the same held-out grid; they need not
 be zero. Residual calculations are excluded from model inference timing.
 
-Steady-pipe FNO and PhysicsNeMo DeepONet predictions use the same centered
-finite-difference PDE stencil and second-order one-sided centerline derivative
-for `shared_*` diagnostics. DeepONet's training `pde_loss` uses automatic
-differentiation instead, so it need not equal `shared_pde_residual_mse`.
-Uniform-grid validation happens in FNO's CPU data adapter and DeepONet's
-evaluation loop, outside the differentiable training loss.
+Steady-pipe predictions are scored on the dimensionless equation
+`-x u'' - u' - 4x = 0` (`x = r / R`, velocity divided by its centreline value),
+the transient equation at steady state. PhysicsInformer's meshless radial
+differences give the PDE residual, and a second-order one-sided derivative
+gives the centerline condition. The same stencil is the training loss of every
+steady physics model, so `pde_loss` and `boundary_loss` equal
+`shared_pde_residual_mse_v2` and `shared_bc_residual_mse`. The versioned PDE
+key distinguishes the new scale from historical steady runs; the paper exporter
+leaves their residual cells blank until rerun. Transient residual keys are unchanged.
+Uniform-grid validation happens in the CPU data adapter, outside the
+differentiable training loss.
 
 Transient-pipe field predictions and recursive trajectories use centered time
 differences and meshless radial differences for the shared PDE residual.

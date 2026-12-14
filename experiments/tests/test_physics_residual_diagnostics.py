@@ -15,15 +15,14 @@ from experiments.pfr_heat.common import (
 )
 from experiments.pfr_heat.common import raw_dataset as pfr_raw_dataset
 from experiments.pfr_heat.dataset_generator import PFRHeatSim
-from experiments.pipe_flow import fno as steady_fno
-from experiments.pipe_flow import physics_deeponet as steady_don
 from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
 from experiments.pipe_flow.physics_data import (
-    PhysicsPipeDataset,
     PipeCases,
+    PipeProfileDataset,
     fit_physics_normalization,
     load_physics_split,
     raw_split,
+    steady_pipe_physics_metrics,
     steady_pipe_shared_residuals,
 )
 from experiments.pipe_flow_transient import common as tr_common
@@ -40,8 +39,42 @@ from chem_operator.experiments import (
 )
 
 
+@pytest.mark.parametrize("records", ["legacy", "current", "mixed_seeds"])
+def test_steady_table_requires_current_residual_scale(tmp_path: Path, records) -> None:
+    """Old steady diagnostics must not be compared with the rescaled momentum loss."""
+    import csv
+    import math
+    import runpy
+
+    exporter = runpy.run_path(str(Path(__file__).resolve().parents[2] / "paper/export_model_tables.py"))
+    members = [(tmp_path, records == "current")]
+    if records == "mixed_seeds":
+        members.append((tmp_path / "seeds" / "1", True))
+    for directory, current in members:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "manifest.json").write_text('{"status": "completed"}', encoding="utf-8")
+        with (directory / "metrics.csv").open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(("split", "metric", "value"))
+            writer.writerow(("test", "shared_pde_residual_mse_v2" if current else "shared_pde_residual_mse",
+                             5.25 if current else 0.328125))
+            writer.writerow(("test", "shared_bc_residual_mse", 0.25))
+    for model in ("physics_deeponet", "physics_pod_deeponet", "physics_fno"):
+        for variant in ("data", "physics"):
+            metrics = exporter["RESIDUAL_METRICS"][("pipe_flow", f"{model}_{variant}")]
+            value = exporter["run_residual"](tmp_path / "manifest.json", metrics)
+            if records == "current":
+                assert value == pytest.approx(5.5)
+            else:
+                assert math.isnan(value)
+    if records == "legacy":
+        # Transient diagnostics have not changed scale and still use the original key.
+        metrics = exporter["RESIDUAL_METRICS"][("pipe_flow_transient", "field_physics_fno_data")]
+        assert exporter["run_residual"](tmp_path / "manifest.json", metrics) == pytest.approx(0.578125)
+
+
 def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
-    """Steady pipe FNO and DeepONet share one discrete stencil and report reference baselines."""
+    """The steady pipe stencil scores the dimensionless equation and reports reference baselines."""
     sim = HagenPoiseuillePipeFlowSim()
     records = [
         sim.run_case(
@@ -72,7 +105,7 @@ def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
         train_data.pressure_gradient,
     )
     # Quadratic Hagen-Poiseuille solution is exact under 2nd-order centered FD
-    assert float(exact["shared_pde_residual_mse"]) < 1.0e-9
+    assert float(exact["shared_pde_residual_mse_v2"]) < 1.0e-9
     assert float(exact["shared_bc_residual_mse"]) < 1.0e-9
 
     perturbed = steady_pipe_shared_residuals(
@@ -82,10 +115,12 @@ def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
         train_data.viscosity,
         train_data.pressure_gradient,
     )
-    assert float(perturbed["shared_pde_residual_mse"]) > 1.0e-3
+    assert float(perturbed["shared_pde_residual_mse_v2"]) > 1.0e-3
     assert float(perturbed["shared_bc_residual_mse"]) > 1.0e-3
 
-    # FNO metrics helper and PhysicsNeMo DeepONet evaluate_run share the identical stencil
+    # Every steady model is scored by steady_pipe_physics_metrics. A zero normalized
+    # output is a constant profile, which leaves -x u'' - u' - 4x = -4x at the
+    # interior nodes and zero slope at the centreline.
     ctx = RunContext(
         paths=RunPaths(tmp_path / "steady_eval"),
         seed=0,
@@ -93,53 +128,34 @@ def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
         device=torch.device("cpu"),
     )
 
-    class _ZeroFNO(nn.Module):
+    class _ZeroProfile(nn.Module):
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device)
 
-    reader_fno = raw_split(tmp_path, "test")
+    reader = raw_split(tmp_path, "test")
     try:
-        fno_ds = steady_fno.PipeFNODataset(PipeCases(reader_fno), stats)
-        fno_trainer = SimpleNamespace(
-            model=_ZeroFNO(),
+        cases = PipeCases(reader)
+        dataset = PipeProfileDataset(cases, stats)
+        trainer = SimpleNamespace(
+            model=_ZeroProfile(),
             config={"batch_size": 2},
             evaluate_losses=lambda *_a: {"pde_loss": 0.25, "boundary_loss": 0.1},
         )
-        fno_metrics = steady_fno.steady_pipe_fno_physics_metrics(
-            fno_trainer, fno_ds, ctx, stats
-        )
-    finally:
-        reader_fno.close()
-
-    class _ZeroDON(nn.Module):
-        def forward(self, branch: torch.Tensor, coords: torch.Tensor, radius: torch.Tensor) -> torch.Tensor:
-            del branch, radius
-            return torch.zeros(coords.shape[0], coords.shape[1], 1, dtype=coords.dtype, device=coords.device)
-
-    reader_don = raw_split(tmp_path, "test")
-    try:
-        don_ds = PhysicsPipeDataset(PipeCases(reader_don), stats)
-        don_trainer = SimpleNamespace(
-            model=_ZeroDON(),
-            config={"batch_size": 2},
-            evaluate_losses=lambda *_a: {"pde_loss": 0.3},
-        )
-        don_out = steady_don.evaluate_run(don_trainer, don_ds, ctx, stats, cases=1)
-        nonuniform = don_ds[0]
+        metrics = steady_pipe_physics_metrics(trainer, dataset, ctx, stats)
+        nonuniform = cases[0]
         nonuniform["coordinates"][4, 0] += nonuniform["radius"].item() / 100
-        with pytest.raises(ValueError, match="uniform radial grid"):
-            steady_don.evaluate_run(don_trainer, [nonuniform], ctx, stats)
+        with pytest.raises(ValueError, match="uniform centerline-to-wall grid"):
+            PipeProfileDataset([nonuniform], stats)[0]
     finally:
-        reader_don.close()
+        reader.close()
 
-    assert fno_metrics["shared_pde_residual_mse"] == pytest.approx(
-        don_out.metrics["shared_pde_residual_mse"], rel=1.0e-5
-    )
-    assert fno_metrics["shared_bc_residual_mse"] == pytest.approx(
-        don_out.metrics["shared_bc_residual_mse"], rel=1.0e-5
-    )
-    assert fno_metrics["reference_shared_pde_residual_mse"] < 1.0e-9
-    assert don_out.metrics["reference_shared_pde_residual_mse"] < 1.0e-9
+    assert metrics["pde_loss"] == 0.25
+    assert metrics["boundary_loss"] == 0.1
+    interior = torch.linspace(0.0, 1.0, 16, dtype=torch.float64)[1:-1]
+    assert metrics["shared_pde_residual_mse_v2"] == pytest.approx(float((4.0 * interior).square().mean()), rel=1.0e-5)
+    assert metrics["shared_centerline_residual_mse"] == pytest.approx(0.0, abs=1.0e-9)
+    assert metrics["reference_shared_pde_residual_mse_v2"] < 1.0e-9
+    assert metrics["reference_shared_bc_residual_mse"] < 1.0e-9
 
 
 @pytest.mark.parametrize("include_initial, expected_bc", [(True, 4 / 9), (False, 2 / 3)])
