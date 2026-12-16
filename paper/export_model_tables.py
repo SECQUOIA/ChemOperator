@@ -1442,6 +1442,136 @@ def render_rollout_table(frame: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
+# Architecture search tables. A model's data and physics variants share one
+# architecture search space, so they share a row. A cell the search space does
+# not set is ``---``.
+NOT_SEARCHED = "---"
+DEEPONET_ARCHITECTURE_COLUMNS = ["Problem", "Model", "Branch width", "Trunk width",
+                                 "Branch depth", "Trunk depth", "Latent width"]
+FNO_ARCHITECTURE_COLUMNS = ["Problem", "Model or component", "Fourier modes", "Channels",
+                            "Fourier layers", "Decoder layers"]
+# Transient pipe flow has a field model and a rollout model of each network.
+ARCHITECTURE_PROBLEM_NAMES = {
+    ("pipe_flow_transient", "operator_cartesian"): "Transient pipe, field",
+    ("pipe_flow_transient", "rollout"): "Transient pipe, rollout",
+}
+ArchitectureCells = list[tuple[str, list[str]]]
+
+
+def _architecture_value(value: SearchValue) -> str:
+    """Format a choice as ``(64, 128)`` and a constant as ``64``."""
+    if value[0] == "choice":
+        return "(" + ", ".join(format_search_value(("constant", item)) for item in value[1]) + ")"
+    return format_search_value(value)
+
+
+def _architecture_model_name(problem: str, model: str) -> str:
+    name = ROW_MODEL_NAMES.get((problem, model), MODEL_NAMES.get(model, model.replace("_", " ")))
+    return re.sub(r" \((?:data|physics)\)$", "", name)
+
+
+def _deeponet_cells(problem: str, task: str | None, model: str,
+                    space: dict[str, SearchValue]) -> ArchitectureCells:
+    """A DeepONet's branch, trunk, and latent sizes; a POD-DeepONet's trunk is its POD basis.
+
+    Scripts without separate trunk settings use one width (and depth) for both
+    networks.
+    """
+    if "deeponet" not in model:
+        return []
+    pod = "pod_deeponet" in model
+
+    def first(*keys: str) -> str:
+        return _architecture_value(space[next(key for key in keys if key in space)])
+
+    def trunk(key: str, branch_value: str) -> str:
+        if key in space:
+            return _architecture_value(space[key])
+        return NOT_SEARCHED if pod else branch_value
+
+    branch_width = first("width", "branch_width")
+    branch_depth = first("branch_hidden_layers", "depth")
+    latent = space.get("latent_width")
+    latent_cell = (
+        NOT_SEARCHED if latent is None or latent == POD_RANK_PLACEHOLDER
+        else _architecture_value(latent)
+    )
+    return [(_architecture_model_name(problem, model), [
+        branch_width, trunk("trunk_width", branch_width),
+        branch_depth, trunk("trunk_hidden_layers", branch_depth), latent_cell,
+    ])]
+
+
+def _fno_component(space: dict[str, SearchValue], prefix: str = "", *,
+                   modes_key: str = "modes", per_axis: bool = False) -> list[str]:
+    """One FNO's cells; a wall FNO without its own setting uses the reactor's."""
+    def key(name: str) -> str:
+        return prefix + name if prefix + name in space else name
+
+    def value(name: str) -> str:
+        return _architecture_value(space[key(name)])
+
+    if prefix + "modes_z" in space:
+        modes = (f"Axial {_architecture_value(space[prefix + 'modes_z'])}, "
+                 f"radial {_architecture_value(space[prefix + 'modes_r'])}")
+    else:
+        modes = value(modes_key) + (" per axis, shared" if per_axis else "")
+    if key("hidden_channels") in space:
+        channels = value("hidden_channels")
+    else:
+        channels = value("latent_channels")
+    decoder = value("decoder_layers") if key("decoder_layers") in space else NOT_SEARCHED
+    return [modes, channels, value("n_layers"), decoder]
+
+
+def _fno_cells(problem: str, task: str | None, model: str,
+               space: dict[str, SearchValue]) -> ArchitectureCells:
+    """FNO rows. The PFR-with-wall FNO--FNO has a reactor and a wall FNO, and
+    both of its DeepONet hybrids share one wall FNO search space."""
+    if "deeponet" in model:
+        if "wall_modes_z" not in space:
+            return []
+        return [("Wall FNO in both DeepONet hybrids", _fno_component(space, "wall_"))]
+    if "fno" not in model:
+        return []
+    name = _architecture_model_name(problem, model)
+    if "pfr_modes" in space:
+        return [(f"{name}, reactor", _fno_component(space, modes_key="pfr_modes")),
+                (f"{name}, wall", _fno_component(space, "wall_"))]
+    # A 2D field FNO keeps ``modes`` modes along both axes; a rollout FNO steps
+    # 1D profiles.
+    per_axis = PROBLEM_DIMENSIONS[problem] == 2 and task != "rollout"
+    return [(name, _fno_component(space, per_axis=per_axis))]
+
+
+def render_architecture_table(spaces: list[SearchSpaceRow], cells, columns: list[str]) -> str:
+    """Render ``cells``' rows in the paper's problem order, merging identical rows.
+
+    Rows that share a problem and model label must have the same cells.
+    """
+    problem_order = list(PROBLEM_NAMES)
+    rows: dict[tuple[str, str], list[str]] = {}
+    for problem, model, space in sorted(spaces, key=lambda row: problem_order.index(row[0])):
+        task = ROW_TASKS.get((problem, model))
+        problem_name = ARCHITECTURE_PROBLEM_NAMES.get((problem, task), PROBLEM_NAMES[problem])
+        for label, values in cells(problem, task, model, space):
+            if rows.setdefault((problem_name, label), values) != values:
+                raise ValueError(f"{problem_name}/{label}: rows sharing a label have different "
+                                 f"architecture search spaces ({model})")
+    lines = [
+        rf"\begin{{tabular}}{{@{{}}ll{'c' * (len(columns) - 2)}@{{}}}}",
+        r"\toprule",
+        " & ".join(latex_text(column) for column in columns) + r" \\",
+        r"\midrule",
+        *(" & ".join(latex_text(cell) for cell in (*key, *values)) + r" \\"
+          for key, values in rows.items()),
+        r"\bottomrule",
+        r"\end{tabular}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def training_variant(frame: pd.DataFrame, variant: str) -> pd.DataFrame:
     """Rows of one training variant, without the " (variant)" suffix in Model.
 
@@ -1468,13 +1598,15 @@ def export_tables(
     frame: pd.DataFrame,
     model_dir: Path = DEFAULT_MODEL_DIR,
     search_dir: Path = DEFAULT_SEARCH_DIR,
+    search_spaces: list[SearchSpaceRow] | None = None,
 ) -> list[Path]:
     """Write ordered long views and one model-comparison table per value column.
 
-    Search-space variables, and the largest parameter count each search space
-    allows, come from the experiment scripts and are written to
-    ``search_dir``; everything else, including the trained hyperparameters from
-    ``best_config.json``, is written to ``model_dir``.
+    Search-space variables, the largest parameter count each search space
+    allows, and the DeepONet and FNO architecture search tables come from the
+    experiment scripts (``search_spaces``, read from them when not given) and
+    are written to ``search_dir``; everything else, including the trained
+    hyperparameters from ``best_config.json``, is written to ``model_dir``.
     """
     problem_order = {name: index for index, name in enumerate(PROBLEM_NAMES.values())}
     frame = frame.iloc[
@@ -1483,6 +1615,7 @@ def export_tables(
     trailing = list(frame.columns[frame.columns.get_loc(INFERENCE_TIME) + 1:])
     config_variables = [column for column in trailing if column.startswith(BEST_CONFIG_PREFIX)]
     search_variables = [column for column in trailing if column not in config_variables]
+    spaces = search_space_rows() if search_spaces is None else search_spaces
     one_d = frame.loc[frame["Dimension"] == 1]
     two_d = frame.loc[frame["Dimension"] == 2]
     views = (
@@ -1510,6 +1643,10 @@ def export_tables(
         (model_dir / "physics_comparison_residual.tex", render_physics_residual_table(frame)),
         (model_dir / "rollout_errors.tex", render_rollout_table(frame)),
         (model_dir / "breakeven_evaluations.tex", render_comparison_table(frame, BREAKEVEN)),
+        (search_dir / "deeponet_architecture_search.tex",
+         render_architecture_table(spaces, _deeponet_cells, DEEPONET_ARCHITECTURE_COLUMNS)),
+        (search_dir / "fno_architecture_search.tex",
+         render_architecture_table(spaces, _fno_cells, FNO_ARCHITECTURE_COLUMNS)),
     ):
         path.write_text(text, encoding="utf-8")
         paths.append(path)
@@ -1544,8 +1681,9 @@ def main() -> None:
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
     parser.add_argument("--search-dir", type=Path, default=DEFAULT_SEARCH_DIR)
     args = parser.parse_args()
-    frame = build_model_dataframe(args.runs_dir, args.datasets_dir)
-    for path in export_tables(frame, args.model_dir, args.search_dir):
+    spaces = search_space_rows()
+    frame = build_model_dataframe(args.runs_dir, args.datasets_dir, spaces)
+    for path in export_tables(frame, args.model_dir, args.search_dir, spaces):
         print(f"Exported {path}")
 
 
