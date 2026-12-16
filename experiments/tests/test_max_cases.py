@@ -8,7 +8,6 @@ Runs on generated HDF5 splits with three cases each.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 import pytest
 import torch
@@ -19,12 +18,10 @@ from experiments.pipe_flow_transient import common as transient
 from experiments.q2d import common as q2d
 from torch.utils.data import Subset
 
-from chem_operator.datasets import ChemOperatorDataset
 from chem_operator.experiments import (
     CachedSplit,
     parse_operator_args,
     reader_split,
-    split_max_cases,
 )
 from chem_operator.models import fit_fno_zscore_normalizer, fit_zscore_normalizer
 
@@ -180,57 +177,55 @@ def test_pipe_flow_profile_samples_equal_the_in_memory_tensors(cache, operator_d
 # --------------------------------------------------------------------------- --train-fraction
 
 
-@pytest.fixture
-def opened_cases(monkeypatch):
-    """Record (split, case count) for every ChemOperatorDataset opened."""
-    opened = []
-    original = ChemOperatorDataset.__init__
-
-    def record(self, path, *args, **kwargs):
-        original(self, path, *args, **kwargs)
-        opened.append((Path(path).stem.rsplit("_", 1)[-1], len(self.case_names)))
-
-    monkeypatch.setattr(ChemOperatorDataset, "__init__", record)
-    return opened
+def _pfr_heat_setup(args):
+    # The split sizes do not depend on which cases the normalizers saw.
+    return None, [pfr_heat.split_factory(args, *pfr_heat.fit_training_normalizers(args.data_dir))]
 
 
-def _open_every_split(factory) -> None:
+def _pipe_flow_setup(args):
+    normalizer = pipe_flow.prepare_normalizer(args)
+    return normalizer.state_dict(), [pipe_flow.split_factory(args, normalizer)]
+
+
+def _pipe_flow_transient_setup(args):
+    field = transient.fit_normalizer(args.data_dir)
+    rollout, n_radial = transient.prepare_rollout_run(args)
+    return rollout.state_dict(), [transient.field_split_factory(args, field),
+                                  transient.rollout_split_factory(args, rollout, n_radial)]
+
+
+def _run_data(module, setup, directory, monkeypatch, *flags):
+    """Return the training normalizer state and each split factory's split lengths."""
+    monkeypatch.setattr(sys, "argv", ["model.py", "--data-dir", str(directory), *flags])
+    state, factories = setup(parse_operator_args(module.PROBLEM))
+    lengths = {}
     for split in ("train", "valid", "test"):
-        with factory(split, False):
-            pass
-
-
-def _pfr_heat_reads(args) -> None:
-    pfr, wall, shape = pfr_heat.fit_training_normalizers(args.data_dir, split_max_cases(args, "train"))
-    _open_every_split(pfr_heat.split_factory(args, pfr, wall, shape))
-
-
-def _pipe_flow_reads(args) -> None:
-    physics_data.load_physics_split(args.data_dir, "train", split_max_cases(args, "train"))
-    _open_every_split(pipe_flow.split_factory(args, pipe_flow.prepare_normalizer(args)))
-
-
-def _pipe_flow_transient_reads(args) -> None:
-    normalizer = transient.fit_normalizer(args.data_dir, split_max_cases(args, "train"))
-    _open_every_split(transient.field_split_factory(args, normalizer))
-    transient.rollout_grid(args)
-    _open_every_split(transient.rollout_split_factory(args, *transient.prepare_rollout_run(args)))
+        lengths[split] = []
+        for factory in factories:
+            with factory(split, False) as data:
+                lengths[split].append(len(data))
+    return state, lengths
 
 
 @pytest.mark.parametrize(
-    ("problem", "module", "reads"),
-    (("pfr_heat", pfr_heat, _pfr_heat_reads),
-     ("pipe_flow", pipe_flow, _pipe_flow_reads),
-     ("pipe_flow_transient", transient, _pipe_flow_transient_reads)),
+    ("problem", "module", "setup"),
+    (("pfr_heat", pfr_heat, _pfr_heat_setup),
+     ("pipe_flow", pipe_flow, _pipe_flow_setup),
+     ("pipe_flow_transient", transient, _pipe_flow_transient_setup)),
 )
-def test_train_fraction_limits_only_the_training_reads(
-    problem, module, reads, operator_data_dir, opened_cases, monkeypatch,
+def test_train_fraction_limits_only_the_training_split(
+    problem, module, setup, operator_data_dir, monkeypatch,
 ) -> None:
     directory = operator_data_dir(problem)
-    monkeypatch.setattr(sys, "argv", ["model.py", "--data-dir", str(directory), "--train-fraction", "0.5"])
-    args = parse_operator_args(module.PROBLEM)
-    assert (args.train_cases, args.max_cases) == (SELECTED, None)  # ceil(0.5 x 3)
-    reads(args)
-    assert {split for split, _ in opened_cases} == {"train", "valid", "test"}
-    for split, count in opened_cases:
-        assert count == (SELECTED if split == "train" else 3), (split, count)
+    full_state, full = _run_data(module, setup, directory, monkeypatch)
+    # ceil(0.5 x 3) training cases: the same ones --max-cases selects.
+    state, fraction = _run_data(module, setup, directory, monkeypatch, "--train-fraction", "0.5")
+    selected_state, selected = _run_data(module, setup, directory, monkeypatch,
+                                         "--max-cases", str(SELECTED))
+
+    assert fraction["train"] == selected["train"]
+    assert all(part < whole for part, whole in zip(fraction["train"], full["train"]))
+    assert (fraction["valid"], fraction["test"]) == (full["valid"], full["test"])
+    if state is not None:
+        _assert_same(state, selected_state)
+        assert _differs(state, full_state)
