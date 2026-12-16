@@ -223,17 +223,23 @@ def test_run_seeds_marks_child_and_parent_failed(tmp_path: Path) -> None:
     root = RunContext.create(tmp_path, problem="synthetic", model="fno", run_id="multi", seed=1, device="cpu")
     runner = ExperimentRunner(root, spec(tmp_path))
 
+    class ExplodingTrainer:
+        def fit(self, train, validation, context):
+            raise RuntimeError("boom")
+
     def explode(run_runner, run_context, config):
-        run_runner.start()
-        raise RuntimeError("boom")
+        return run_runner.run(
+            ExplodingTrainer(), TinyFields(), TinyFields(), TinyFields(),
+            config=config, evaluator=evaluate,
+        )
 
     with pytest.raises(RuntimeError, match="boom"):
         runner.run_seeds((5,), explode, config={"seed": 1})
-    assert runner.artifacts.read_manifest()["status"] == "failed"
-    child = ArtifactStore(root.seed_child(5)).read_manifest()
-    assert child["status"] == "running"  # only the runner's own run() marks children
-    with pytest.raises(ArtifactValidationError):
-        runner.artifacts.validate_complete()
+    child = ArtifactStore(root.seed_child(5))
+    for store in (runner.artifacts, child):
+        assert store.read_manifest()["status"] == "failed"
+        with pytest.raises(ArtifactValidationError):
+            store.validate_complete()
 
 
 def test_flat_run_adds_seeds_to_existing_completed_root(tmp_path: Path) -> None:
