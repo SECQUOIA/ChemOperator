@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 from physicsnemo.sym.eq.pde import PDE
 from scipy.integrate import solve_bvp
-from sympy import Function, Number, Symbol, exp
+from sympy import Function, Max, Number, Symbol, exp
 
 from chem_operator.datasets import CaseParameters, CaseSimulator, SimulationRecord
 from chem_operator.sampling import ParameterSpec
@@ -39,14 +39,30 @@ class ModelConstants:
     heat_capacities: tuple[float, float, float] = (90.0, 90.0, 180.0)
 
 
+def _floored(expression, floor: float | None):
+    """Return ``max(expression, floor)``, or ``expression`` when ``floor`` is None."""
+    return expression if floor is None else Max(expression, Number(floor))
+
+
 class PlugFlowReactor(PDE):
     """PhysicsNeMo molar-flow and gas-energy equations along ``z``.
 
     The case inputs are symbols named as in ``PHYSICS_CONSTANTS``, so one
     instance serves every case; pass them to ``PhysicsInformer.forward``.
+
+    ``total_flow_floor`` and ``heat_capacity_flow_floor`` (dimensionless, like
+    the flows here) bound the two flow sums the equations divide by. A model's
+    prediction can drive either sum to zero; without a floor the residual and
+    its gradient then blow up. Above the floors the equations are unchanged,
+    and ``None`` leaves a sum unbounded.
     """
 
-    def __init__(self, constants: ModelConstants = ModelConstants()) -> None:
+    def __init__(
+        self,
+        constants: ModelConstants = ModelConstants(),
+        total_flow_floor: float | None = None,
+        heat_capacity_flow_floor: float | None = None,
+    ) -> None:
         self.dim = 1
         z = Symbol("x")
         f_a = Function("f_a")(z)  # pylint: disable=not-callable
@@ -58,7 +74,7 @@ class PlugFlowReactor(PDE):
         inlet_temperature = Symbol("inlet_temperature")
         volumetric_heat_transfer = Symbol("volumetric_heat_transfer")
 
-        total_flow = f_a + f_b + f_c
+        total_flow = _floored(f_a + f_b + f_c, total_flow_floor)
         c_a = (
             inlet_concentration_a / Number(constants.concentration_scale)
             * f_a
@@ -94,11 +110,14 @@ class PlugFlowReactor(PDE):
             * (c_a * Number(constants.concentration_scale)) ** 2
         )
         flow_factor = Number(constants.volume_scale / constants.flow_scale)
-        heat_capacity_flow = sum(
-            flow * Number(cp / constants.heat_capacity_scale)
-            for flow, cp in zip(
-                (f_a, f_b, f_c), constants.heat_capacities, strict=True
-            )
+        heat_capacity_flow = _floored(
+            sum(
+                flow * Number(cp / constants.heat_capacity_scale)
+                for flow, cp in zip(
+                    (f_a, f_b, f_c), constants.heat_capacities, strict=True
+                )
+            ),
+            heat_capacity_flow_floor,
         )
         wall_heat = volumetric_heat_transfer * Number(
             constants.volume_scale
