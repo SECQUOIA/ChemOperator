@@ -12,7 +12,7 @@ the mean case wall time of the test split. Inference time, T_inf, is per test
 case: one batched prediction over the test split divided by its case count.
 The preprocessing time, T_prep, is the run's one-time normalizer and POD
 fitting time; runs from before it was recorded leave it blank and count it as
-0 in T_offline = T_data + T_prep + T_tune + T_train.
+0 in T_prep + T_tune + T_train and in T_offline = T_data + T_prep + T_tune + T_train.
 The breakeven number of evaluations N solves
 T_offline + N T_inf = N T_ref and is defined only when
 T_inf < T_ref. A run trained from another run's
@@ -673,6 +673,7 @@ PREP_TIME = r"$T_{\mathrm{prep}}$ (s)"
 TUNE_TIME = r"$T_{\mathrm{tune}}$ (s)"
 TRAIN_TIME = r"$T_{\mathrm{train}}$ (s)"
 TUNE_TRAIN_TIME = r"$T_{\mathrm{tune}} + T_{\mathrm{train}}$ (s)"
+PREP_TUNE_TRAIN_TIME = r"$T_{\mathrm{prep}} + T_{\mathrm{tune}} + T_{\mathrm{train}}$ (s)"
 OFFLINE_TIME = r"$T_{\mathrm{offline}}$ (s)"
 INFERENCE_TIME = r"$T_{\mathrm{inf}}$ (s)"
 REFERENCE_TIME = r"$T_{\mathrm{ref}}$ (s)"
@@ -704,8 +705,8 @@ STATS_COLUMNS = [*IDENTITY_COLUMNS, PARAMETERS, EPOCH_TIME,
                  DATA_TIME, PREP_TIME, TUNE_TIME, TRAIN_TIME, INFERENCE_TIME,
                  ERROR, NORMALIZED_ERROR, SEEDS]
 EPOCH_COLUMNS = [*MODEL_COLUMNS, TUNE_EPOCHS, TRAIN_EPOCHS]
-SECOND_COLUMNS = (DATA_TIME, PREP_TIME, TUNE_TIME, TRAIN_TIME, TUNE_TRAIN_TIME, OFFLINE_TIME,
-                  REFERENCE_TIME, INFERENCE_TIME)
+SECOND_COLUMNS = (DATA_TIME, PREP_TIME, TUNE_TIME, TRAIN_TIME, TUNE_TRAIN_TIME, PREP_TUNE_TRAIN_TIME,
+                  OFFLINE_TIME, REFERENCE_TIME, INFERENCE_TIME)
 # Each seconds column also has a minutes twin, exported as its own comparison table.
 MINUTE_COLUMNS = {column: column.replace("(s)", "(min)") for column in SECOND_COLUMNS}
 TIME_COLUMNS = {*SECOND_COLUMNS, *MINUTE_COLUMNS.values()}
@@ -755,6 +756,8 @@ PHYSICS_COMPARISONS = (
     ("pfr_heat", "deeponet_fno", "DeepONet--FNO", PFR_HEAT_RESIDUALS),
     ("pfr_heat", "pod_deeponet_fno", "POD-DeepONet--FNO", PFR_HEAT_RESIDUALS),
 )
+# Decimal exponent shared by every error in the physics comparison table.
+PHYSICS_ERROR_EXPONENT = -2
 RESIDUAL_METRICS = {
     (problem, f"{stem}_{variant}"): metrics
     for problem, stem, _, metrics in PHYSICS_COMPARISONS
@@ -1032,6 +1035,17 @@ def row_exponent(means: pd.Series) -> int:
     return min(math.floor(math.log10(abs(value))) for value in valid)
 
 
+def _scaled_number(value: float) -> str:
+    """Two decimals, or ``m.mm\\times10^{n}`` from 1000 up (e.g. a diverged run).
+
+    Neither form uses ``e`` notation, which LaTeX would print literally.
+    """
+    if abs(value) < 1000:
+        return f"{value:.2f}"
+    mantissa, exponent = f"{value:.2e}".split("e")
+    return rf"{mantissa}\times10^{{{int(exponent)}}}"
+
+
 def format_scaled_error_cell(
     mean: object, std: object, count: object, exponent: int, *, bold: bool = False
 ) -> str:
@@ -1043,9 +1057,9 @@ def format_scaled_error_cell(
     if pd.isna(mean):
         return "-"
     scale = 10 ** exponent
-    body = f"{float(mean) / scale:.2f}"
+    body = _scaled_number(float(mean) / scale)
     if not (pd.isna(count) or int(count) <= 1 or pd.isna(std)):
-        body += f"({float(std) / scale:.2f})"
+        body += f"({_scaled_number(float(std) / scale)})"
     if bold:
         body = rf"\mathbf{{{body}}}"
     return f"${body}$"
@@ -1121,15 +1135,16 @@ def build_model_dataframe(
                "Model Library", ERROR, ERROR_STD, NORMALIZED_ERROR, NORMALIZED_ERROR_STD,
                ONE_STEP_ERROR, ONE_STEP_ERROR_STD, SEEDS, PARAMETERS, MAX_PARAMETERS,
                TUNE_EPOCHS, TRAIN_EPOCHS, EPOCH_TIME, RESIDUAL, DATA_TIME, PREP_TIME,
-               TUNE_TIME, TRAIN_TIME, TUNE_TRAIN_TIME, OFFLINE_TIME, REFERENCE_TIME, BREAKEVEN,
-               INFERENCE_TIME, *variables, *config_variables]
+               TUNE_TIME, TRAIN_TIME, TUNE_TRAIN_TIME, PREP_TUNE_TRAIN_TIME, OFFLINE_TIME,
+               REFERENCE_TIME, BREAKEVEN, INFERENCE_TIME, *variables, *config_variables]
     frame = pd.DataFrame.from_records(records, columns=columns)
     frame[INFERENCE_TIME] = frame[INFERENCE_TIME] / frame["problem_id"].map(
         {problem: count for problem, (_, count) in test_cases.items()}
     )
     frame[TUNE_TRAIN_TIME] = frame[TUNE_TIME] + frame[TRAIN_TIME]
     # Runs from before T_prep was recorded count it as 0.
-    frame[OFFLINE_TIME] = frame[DATA_TIME] + frame[PREP_TIME].fillna(0) + frame[TUNE_TRAIN_TIME]
+    frame[PREP_TUNE_TRAIN_TIME] = frame[PREP_TIME].fillna(0) + frame[TUNE_TRAIN_TIME]
+    frame[OFFLINE_TIME] = frame[DATA_TIME] + frame[PREP_TUNE_TRAIN_TIME]
     frame[BREAKEVEN] = [
         breakeven_evaluations(offline, reference, inference)
         for offline, reference, inference in zip(
@@ -1350,13 +1365,40 @@ def _render_physics_pairs(frame: pd.DataFrame, alignment: str, headers: list[str
     return "\n".join(lines)
 
 
+def _lowest_physics_errors(frame: pd.DataFrame) -> set[tuple[str, str]]:
+    """Keys of each problem's lowest data and lowest physics error.
+
+    As in the model-comparison tables, a problem/variant with fewer than two
+    errors has no comparison, so nothing in it is marked.
+    """
+    errors = frame.set_index(["problem_id", "model_id"])[ERROR]
+    lowest: set[tuple[str, str]] = set()
+    for problem in dict.fromkeys(problem for problem, *_ in PHYSICS_COMPARISONS):
+        for variant in ("data", "physics"):
+            keys = [(problem, f"{stem}_{variant}")
+                    for other, stem, _, _ in PHYSICS_COMPARISONS if other == problem]
+            values = errors.reindex(keys).dropna()
+            if len(values) >= 2:
+                lowest.update(values.index[values.eq(values.min())])
+    return lowest
+
+
 def render_physics_table(frame: pd.DataFrame) -> str:
-    """Render each data/physics model pair's test error and epoch time."""
+    """Render each data/physics model pair's test error and epoch time.
+
+    Errors share the ``PHYSICS_ERROR_EXPONENT`` scale named in their headers,
+    and each problem's lowest data and lowest physics error are bold.
+    """
+    lowest = _lowest_physics_errors(frame)
+    scale = rf"($\times 10^{{{PHYSICS_ERROR_EXPONENT}}}$)"
     return _render_physics_pairs(
         frame, "rrc",
-        ["Rel. L2 (data)", "Rel. L2 (physics)", "Time per epoch (s) (data / physics)"],
+        [f"Rel. L2 (data) {scale}", f"Rel. L2 (physics) {scale}",
+         "Time per epoch (s) (data / physics)"],
         lambda data, physics: [
-            *(format_error_cell(row[ERROR], row[ERROR_STD], row[SEEDS]) for row in (data, physics)),
+            *(format_scaled_error_cell(row[ERROR], row[ERROR_STD], row[SEEDS],
+                                       PHYSICS_ERROR_EXPONENT, bold=row.name in lowest)
+              for row in (data, physics)),
             " / ".join(format_table_value(row[EPOCH_TIME], EPOCH_TIME) for row in (data, physics)),
         ],
     )
