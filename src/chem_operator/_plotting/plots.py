@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -697,6 +698,10 @@ def _format_unit_label(label: str, units: Mapping[str, str] | None, *, prefix: s
     text = label if prefix is None else prefix
     if unit.lower() in {"", "-", "1", "unknown", "none", "dimensionless"}:
         return text
+    if "$" not in unit:
+        # A bare caret is a LaTeX error under text.usetex; math-mode exponents
+        # render as superscripts with and without usetex.
+        unit = re.sub(r"\^(-?\d+)", r"$^{\1}$", unit)
     return f"{text} [{unit}]"
 
 

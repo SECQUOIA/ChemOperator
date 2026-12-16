@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 from pathlib import Path
 
 import matplotlib.figure
@@ -198,6 +199,7 @@ def test_comparison_groups_keep_training_fractions_apart(tmp_path: Path) -> None
 @pytest.mark.parametrize("units, expected", [
     ({"velocity": "m/s"}, ["velocity [m/s]", "velocity [m/s]", "|Error| [m/s]"]),
     ({"velocity": "-"}, ["velocity", "velocity", "|Error|"]),
+    ({"velocity": "kg/(m^2 s)"}, ["velocity [kg/(m$^{2}$ s)]"] * 2 + ["|Error| [kg/(m$^{2}$ s)]"]),
     (None, ["velocity", "velocity", "|Error|"]),
 ])
 def test_field_colorbars_show_physical_units(tmp_path, monkeypatch, units, expected):
@@ -214,6 +216,19 @@ def test_field_colorbars_show_physical_units(tmp_path, monkeypatch, units, expec
         ["t", "r"], units=units,
     )
     assert labels == expected
+
+
+@pytest.mark.skipif(shutil.which("latex") is None, reason="needs a LaTeX installation")
+def test_field_unit_exponents_typeset_with_latex(tmp_path):
+    import matplotlib.pyplot as plt
+
+    reference = np.ones((1, 5))
+    with plt.rc_context({"text.usetex": True}):
+        path = plot_operator_fields(
+            tmp_path / "fields.png", reference, reference * 1.1, ["rhou"],
+            [np.linspace(0, 1, 5)], ["z"], units={"rhou": "kg/(m^2 s)"},
+        )
+    assert path.exists()
 
 
 def test_plot_selected_runs_adds_tuning_progress_when_available(tmp_path: Path) -> None:
