@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import torch
 from torch.utils.data import Dataset
 
 from chem_operator.datasets import DataProcessor, FieldPacker
-from chem_operator.models import (
-    DeepONetAdapter,
-    DeepXDEAdapter,
-    ModelDataAdapter,
-)
+from chem_operator.models import DeepONetAdapter, ModelDataAdapter
 
 
 class _TrajectoryDataset(Dataset):
@@ -44,7 +42,6 @@ def test_deeponet_adapter_exposes_model_independent_reference() -> None:
         include_initial=True,
     )
 
-    assert DeepXDEAdapter is DeepONetAdapter
     assert isinstance(adapter, ModelDataAdapter)
     assert set(adapter[0]) >= {"branch", "trunk", "target"}
 
@@ -57,18 +54,19 @@ def test_deeponet_adapter_exposes_model_independent_reference() -> None:
     torch.testing.assert_close(
         reference.values, torch.tensor([[1.0], [2.0], [3.0]])
     )
-    assert adapter.checkpoint_config() == {
-        "format": "cartesian_product",
-        "coordinate_names": ["t"],
-        "include_constants": True,
-        "include_input_state": True,
-        "include_initial": True,
-        "resample_points": None,
-        "coordinate_mode": "physical",
-        "coordinate_scale": None,
-        "max_trajectories": 1,
-        "dtype": "float32",
-    }
+
+    # The saved interface definition rebuilds an adapter that serves the same data.
+    config = json.loads(json.dumps(adapter.checkpoint_config()))
+    rebuilt = DeepONetAdapter(_TrajectoryDataset(), processor, **config)
+    assert rebuilt.checkpoint_config() == config
+    item, rebuilt_item = adapter[0], rebuilt[0]
+    assert rebuilt_item.keys() == item.keys()
+    for key in ("branch", "trunk", "target", "coordinate"):
+        torch.testing.assert_close(rebuilt_item[key], item[key], rtol=0, atol=0)
+    assert rebuilt_item["labels"] == item["labels"]
+    rebuilt_reference = rebuilt.reference_item(0)
+    torch.testing.assert_close(rebuilt_reference.coordinates, reference.coordinates)
+    torch.testing.assert_close(rebuilt_reference.values, reference.values)
 
 
 def test_deeponet_adapter_log1p_trunk_keeps_physical_reference() -> None:
