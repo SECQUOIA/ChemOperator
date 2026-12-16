@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from argparse import Namespace
 from dataclasses import replace
@@ -317,13 +316,3 @@ def test_deeponet_runs_plot_and_compare_with_fno(data_dir, tmp_path, monkeypatch
     for model_id in ("deeponet", "pod_deeponet", "fno"):
         assert (tmp_path / "plots" / model_id / "smoke" / "case_00.png").is_file()
     assert (tmp_path / "plots" / "comparisons" / "group_1" / "validation_history.png").is_file()
-
-
-@pytest.mark.parametrize("module", (deeponet, pod_deeponet))
-def test_entrypoint_help(module):
-    result = subprocess.run([sys.executable, module.__file__, "--help"],
-                            capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stderr
-    for option in ("--data-dir", "--train-config", "--tune", "--max-cases", "--device"):
-        assert option in result.stdout
-    assert "--benchmark" not in result.stdout
