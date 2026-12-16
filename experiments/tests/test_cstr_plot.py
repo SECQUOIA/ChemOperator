@@ -162,3 +162,13 @@ def test_cstr_co_diagnostic_can_run_explicitly_without_run(tmp_path, monkeypatch
     with plt.rc_context():
         plot.main()
     assert output.stat().st_size > 0
+
+    monkeypatch.setattr("sys.argv", ["plot.py", "--co-histories", "--dataset", str(dataset),
+                                     "--co-output", str(tmp_path / "vector" / "co.png"),
+                                     "--format", "pdf", "svg"])
+    with plt.rc_context():
+        try:
+            plot.main()
+        finally:
+            plot.use_publication_style()
+    assert sorted(path.name for path in (tmp_path / "vector").iterdir()) == ["co.pdf", "co.svg"]

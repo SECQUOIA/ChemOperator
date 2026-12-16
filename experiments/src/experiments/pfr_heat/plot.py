@@ -8,6 +8,7 @@ from chem_operator.plotting import (
     member_plot_dirs,
     plot_selected_runs,
     print_plot_paths,
+    save_figure,
     select_plot_runs,
     use_publication_style,
 )
@@ -104,7 +105,7 @@ def plot_wall_field_profiles(run_path, output_dir, cases=2):
             field_axis, profile_axis = axes[0, column], axes[1, column]
             field_axis.pcolormesh(
                 z, r, to_colour(wall, "wall").T, cmap=cmap,
-                shading="gouraud", norm=norm,
+                shading="gouraud", norm=norm, rasterized=True,
             )
             field_axis.set_title(title)
             for label in PFR_CHANNELS[:3]:
@@ -158,8 +159,8 @@ def plot_wall_field_profiles(run_path, output_dir, cases=2):
                 xytext=(28, 0), textcoords="offset points",
                 rotation=90, va="center", ha="left",
             )
-        path = output / f"case_{case_index:02d}_wall_field_profiles.png"
-        figure.savefig(path, dpi=160, bbox_inches="tight")
+        path = save_figure(figure, output / f"case_{case_index:02d}_wall_field_profiles.png",
+                           dpi=160, bbox_inches="tight")
         plt.close(figure)
         saved.append(path)
     return tuple(saved)
@@ -221,8 +222,7 @@ def plot_pfr_profiles(run_path, output_dir, cases=2):
             axis.grid(alpha=0.25)
             axis.legend(fontsize=8)
         figure.tight_layout()
-        path = output / f"case_{case_index:02d}_pfr_profiles.png"
-        figure.savefig(path, dpi=160)
+        path = save_figure(figure, output / f"case_{case_index:02d}_pfr_profiles.png", dpi=160)
         plt.close(figure)
         saved.append(path)
     return tuple(saved)
@@ -238,7 +238,7 @@ def main():
         help="Plot the 2x2 wall temperature / profile figure (default: on).",
     )
     args = parser.parse_args()
-    use_publication_style(use_tex=args.use_tex)
+    use_publication_style(use_tex=args.use_tex, formats=args.format)
 
     runs = select_plot_runs(args, parser, problem_id=PROBLEM_ID)
     paths = list(plot_selected_runs(runs, args.output_dir, cases=args.cases))

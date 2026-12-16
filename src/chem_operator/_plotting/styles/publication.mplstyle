@@ -48,6 +48,11 @@ grid.linewidth : 0.5
 lines.linewidth : 1.0
 lines.markersize: 3
 
+# Embed TrueType fonts in PDFs; publishers often reject Type 3 fonts.
+pdf.fonttype: 42
+# A fixed salt keeps SVG element IDs, and so re-plotted SVG files, identical.
+svg.hashsalt: chem_operator
+
 # Always save as 'tight'
 # savefig.bbox : tight
 # savefig.pad_inches : 0.01  # Use virtually all space when we specify figure dimensions

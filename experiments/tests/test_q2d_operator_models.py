@@ -144,6 +144,20 @@ def test_q2d_fno_benchmarks_and_portable_plotting(train_cli, data_dir, tmp_path,
     assert (run_plots / "fine_superresolution.png").is_file()
     assert (run_plots / "break_even_speedup_map.png").is_file()
 
+    vector = tmp_path / "vector_plots"
+    monkeypatch.setattr("sys.argv", ["plot.py", "--run", str(run_path), "--output-dir", str(vector),
+                                     "--format", "pdf", "svg"])
+    try:
+        plot.main()
+    finally:
+        plot.use_publication_style()
+    lines = capsys.readouterr().out.splitlines()
+    reported = sorted(Path(line) for line in lines[lines.index("Plots written to:") + 1:])
+    written = sorted(path for path in vector.rglob("*") if path.is_file())
+    assert reported == written
+    assert {path.suffix for path in written} == {".pdf", ".svg"}
+    assert len(written) == 2 * len(generated)
+
 
 def test_q2d_benchmark_failure_is_recorded(train_cli, data_dir, tmp_path):
     for path in data_dir.glob("q2d_cmr_*_*_test.h5"):

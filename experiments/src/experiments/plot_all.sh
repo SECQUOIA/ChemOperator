@@ -3,6 +3,7 @@
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 
 # Usage: plot_all.sh [extra plot.py args], e.g. plot_all.sh --use-tex (requires LaTeX)
+# or plot_all.sh --format png pdf svg (save every plot in each listed format)
 
 set -- "$@" --recent
 

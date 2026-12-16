@@ -21,21 +21,25 @@ from chem_operator._experiments.comparison import (
     validate_model_comparison,
 )
 from chem_operator._plotting.plots import (
+    FIGURE_FORMATS,
     _format_unit_label,
+    figure_paths,
     plot_experiment_histories,
     plot_operator_runs,
     plot_tuning_comparison,
     plot_tuning_progress,
+    save_figure,
     select_channels,
     set_log_xscale,
 )
 
 
 def print_plot_paths(paths: Iterable[Path]) -> None:
-    """Report saved plots with one path per line."""
+    """Report saved plots with one path per line, in every selected format."""
     print("Plots written to:")
     for path in paths:
-        print(path)
+        for written in figure_paths(path):
+            print(written)
 
 
 def _positive_int(value: str) -> int:
@@ -73,6 +77,9 @@ def add_plot_run_arguments(parser: argparse.ArgumentParser, *, root: Path,
                         help="Number of test cases to plot.")
     parser.add_argument("--use-tex", action="store_true",
                         help="Render text with an external LaTeX installation.")
+    parser.add_argument("--format", nargs="+", choices=FIGURE_FORMATS, default=["png"],
+                        help="File formats to save every plot in, e.g. --format png pdf "
+                             "(default: png).")
 
 
 def _timestamp(manifest: dict) -> datetime:
@@ -275,8 +282,7 @@ def _overlay(group: tuple[RunArtifacts, ...], destination: Path, cases: int,
             if row == 0 and column == 0:
                 axis.legend(fontsize=8)
     fig.tight_layout()
-    path = destination / "reconstruction_overlay.png"
-    fig.savefig(path)
+    path = save_figure(fig, destination / "reconstruction_overlay.png")
     plt.close(fig)
     return path
 

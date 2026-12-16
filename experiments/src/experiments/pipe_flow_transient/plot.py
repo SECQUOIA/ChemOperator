@@ -19,7 +19,7 @@ def main():
     add_plot_run_arguments(parser, root=PATHS.root, problem_id=PROBLEM_ID,
                            cases=3)
     args = parser.parse_args()
-    use_publication_style(use_tex=args.use_tex)
+    use_publication_style(use_tex=args.use_tex, formats=args.format)
     runs = select_plot_runs(args, parser, problem_id=PROBLEM_ID)
     print_plot_paths(plot_selected_runs(runs, args.output_dir, cases=args.cases))
 
