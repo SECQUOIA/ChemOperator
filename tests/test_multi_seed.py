@@ -495,7 +495,7 @@ def test_plot_selected_runs_writes_per_seed_reconstructions_and_bands(tmp_path, 
     assert "n=" not in flat_lines[0][0]
 
 
-def test_plot_experiment_histories_single_member_has_no_band(tmp_path: Path) -> None:
+def test_plot_experiment_histories_single_member_has_no_band(tmp_path: Path, monkeypatch) -> None:
     import matplotlib.pyplot as plt
 
     flat = _write_member(tmp_path / "synthetic" / "m" / "flat", "m", seed=1,
@@ -507,11 +507,8 @@ def test_plot_experiment_histories_single_member_has_no_band(tmp_path: Path) -> 
         figures.append(figure)
         return original(figure)
 
-    plt.close = spy
-    try:
-        plot_experiment_histories((flat,), output=tmp_path / "h.png")
-    finally:
-        plt.close = original
+    monkeypatch.setattr(plt, "close", spy)
+    plot_experiment_histories((flat,), output=tmp_path / "h.png")
     assert figures and all(not axis.collections for axis in figures[-1].axes)
 
 
