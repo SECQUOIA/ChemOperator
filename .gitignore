@@ -34,5 +34,8 @@ paper/**/*.txt
 experiments/src/experiments/*/results/
 experiments/src/experiments/**/*.png
 
+# solver validation cases written by validate_solver.py
+experiments/src/experiments/q2d/runs/
+
 # old reference examples
 nemo-examples/
