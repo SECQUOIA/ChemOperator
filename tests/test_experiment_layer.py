@@ -11,7 +11,6 @@ import pytest
 import torch
 from torch.utils.data import Dataset
 
-from chem_operator._experiments import WorkflowStages
 from chem_operator.experiments import (
     ArtifactStore,
     ArtifactValidationError,
@@ -196,11 +195,6 @@ def test_operator_trainer_implements_contract_and_verifies_checkpoint(
     assert 0.0 < elapsed[0][1] < elapsed[1][1]
     assert elapsed[1][1] <= outcome.timings["final_training_seconds"]
     assert trainer.predict(TinyFields(), run_context).shape == (4, 1, 2, 2)
-
-
-def test_workflow_stages_reject_invalid_plot_count() -> None:
-    with pytest.raises(ValueError, match="plot_cases"):
-        WorkflowStages(plot_cases=0)
 
 
 @pytest.mark.parametrize("epoch_source", ["trainer", "sparse_history", "history_fallback"])

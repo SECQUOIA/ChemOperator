@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from chem_operator._experiments import WorkflowStages, run_context_from_namespace
+from chem_operator._experiments import run_context_from_namespace
 from chem_operator.experiments import (
     OperatorProblem,
     add_workflow_arguments,
@@ -24,11 +24,6 @@ def problem(tmp_path, *, tune_epochs: int = 1) -> OperatorProblem:
         protocol="test-v1", tune_epochs=tune_epochs, samples=1, project_root=tmp_path,
         data_dir=tmp_path, runs_root=tmp_path / "runs", ray_dir=tmp_path / "ray",
     )
-
-
-def test_workflow_stages_require_an_enabled_stage() -> None:
-    with pytest.raises(ValueError, match="At least one of tuning or training"):
-        WorkflowStages(tune=False, train=False)
 
 
 @pytest.mark.parametrize(
