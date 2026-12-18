@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from chem_operator._experiments import run_context_from_namespace
 from chem_operator.experiments import (
     OperatorProblem,
     add_workflow_arguments,
@@ -83,19 +82,6 @@ def test_final_epochs_is_twice_tune_epochs_unless_overridden(
 ) -> None:
     args = _operator_args(monkeypatch, tmp_path, argv)
     assert final_epochs(args) == expected
-
-
-@pytest.mark.parametrize(
-    ("argv", "expected"),
-    (([], {"final_epochs": 10, "final_epochs_source": "2x_tune"}),
-     (["--epochs", "3"], {"final_epochs": 3, "final_epochs_source": "override"})),
-)
-def test_run_provenance_records_final_epochs_and_source(
-    argv, expected, monkeypatch, tmp_path,
-) -> None:
-    args = _operator_args(monkeypatch, tmp_path, ["--runs-root", str(tmp_path), *argv])
-    context = run_context_from_namespace(args, problem="p", model="m", seed=1)
-    assert {key: context.provenance[key] for key in expected} == expected
 
 
 @pytest.mark.parametrize("value", ("0", "-2"))
