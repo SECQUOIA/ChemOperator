@@ -74,7 +74,7 @@ def test_grid_csv_parser_builds_coordinate_and_species_axes(tmp_path) -> None:
     assert record.metadata["manifest"]["dimensions"]["axial_points"] == 2
 
 
-def test_q2d_tolerance_interpolation_uses_physical_coordinates() -> None:
+def test_cmr_tolerance_interpolation_uses_physical_coordinates() -> None:
     """A linear field remains exact on a different cell-center mesh."""
     import torch
     from experiments.cmr.common import interpolate_fields, relative_l2_per_case

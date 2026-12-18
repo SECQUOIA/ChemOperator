@@ -1,4 +1,4 @@
-"""Fixed-grid Q2D DeepONet data, training, and artifact contracts."""
+"""Fixed-grid CMR DeepONet data, training, and artifact contracts."""
 
 from __future__ import annotations
 
@@ -144,7 +144,7 @@ def test_evaluation_keeps_reference_on_cpu_with_non_cpu_default(data_dir, tmp_pa
         # Simulate DeepXDE changing the default device without requiring CUDA.
         # The trainer returns CPU predictions; freshly read targets must match.
         with torch.device("meta"):
-            outcome = common.evaluate_q2d_deeponet(SavedPredictions(), test, context, cases=1)
+            outcome = common.evaluate_cmr_deeponet(SavedPredictions(), test, context, cases=1)
             assert torch.empty(0).device.type == "meta"
     assert outcome.metrics["relative_l2"] == 0.0
     assert outcome.metrics["normalized_relative_l2"] == 0.0
@@ -167,7 +167,7 @@ def test_cached_split_evaluates_like_the_reader_without_reading_it(data_dir, tmp
                 return predictions
 
         if layout == "fields":
-            return common.evaluate_q2d_deeponet(SavedPredictions(), test, context, cases=2)
+            return common.evaluate_cmr_deeponet(SavedPredictions(), test, context, cases=2)
         # The step 4 evaluator read references from the FNO adapter over the reader.
         adapter = unwrap_dataset(test)
         return evaluate_fields(

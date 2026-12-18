@@ -1,4 +1,4 @@
-"""Tune, train, and evaluate a NeuralOperator FNO on Q2D data, with optional mesh-sweep benchmarks."""
+"""Tune, train, and evaluate a NeuralOperator FNO on CMR data, with optional mesh-sweep benchmarks."""
 
 from __future__ import annotations
 
@@ -67,14 +67,14 @@ def evaluation_input(
 ) -> torch.Tensor:
     """Normalize the scalar controls and broadcast them over a requested mesh.
 
-    Every Q2D input channel is a case-wide control, so the FNO input at any
+    Every CMR input channel is a case-wide control, so the FNO input at any
     resolution is the same normalized vector repeated at each mesh point.
     Evaluating directly on the requested mesh keeps NeuralOperator domain
     padding and unpadding resolution-consistent.
     """
     flat = physical_input.flatten(1)
     if not torch.equal(flat, flat[:, :1].expand_as(flat)):
-        raise ValueError("Q2D FNO inputs must be spatially constant controls.")
+        raise ValueError("CMR FNO inputs must be spatially constant controls.")
     normalized = torch.stack(
         [
             dataset.normalizer.normalize(flat[index, 0], channel.label)

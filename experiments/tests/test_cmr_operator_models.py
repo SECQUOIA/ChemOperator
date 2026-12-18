@@ -1,4 +1,4 @@
-"""Smoke tests for comparable Q2D FNO, TFNO, and UNO runs."""
+"""Comparable CMR FNO, TFNO, and UNO runs."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ CONFIGS = (
 
 
 @pytest.mark.parametrize("module, architecture", CONFIGS, ids=["fno", "tfno", "uno"])
-def test_q2d_operator_forward_and_backward(module, architecture):
+def test_cmr_operator_forward_and_backward(module, architecture):
     model = module.model_from_config(architecture, torch.device("cpu"))
     inputs = torch.randn(2, len(common.INPUT_CHANNELS), 14, 6)
     outputs = model(inputs)
@@ -85,7 +85,7 @@ def train_cli(data_dir, tmp_path, monkeypatch):
     return train
 
 
-def test_q2d_operator_runs_compare_and_reload(train_cli, tmp_path, monkeypatch):
+def test_cmr_operator_runs_compare_and_reload(train_cli, tmp_path, monkeypatch):
     run_paths = []
     for module, architecture in CONFIGS:
         model_id = module.MODEL_ID
@@ -118,7 +118,7 @@ def test_q2d_operator_runs_compare_and_reload(train_cli, tmp_path, monkeypatch):
         assert (tmp_path / "plots" / module.MODEL_ID / "smoke" / "case_00.png").is_file()
 
 
-def test_q2d_fno_benchmarks_and_portable_plotting(train_cli, data_dir, tmp_path, monkeypatch):
+def test_cmr_fno_benchmarks_and_portable_plotting(train_cli, data_dir, tmp_path, monkeypatch):
     monkeypatch.setattr(fno, "LATENCY_WARMUPS", 0)
     monkeypatch.setattr(fno, "LATENCY_REPEATS", 1)
     run_path = train_cli(*CONFIGS[0])
@@ -149,7 +149,7 @@ def test_q2d_fno_benchmarks_and_portable_plotting(train_cli, data_dir, tmp_path,
     assert written == {plot_path.with_suffix(suffix) for plot_path in png_plots for suffix in (".pdf", ".svg")}
 
 
-def test_q2d_benchmark_failure_is_recorded(train_cli, data_dir, tmp_path):
+def test_cmr_benchmark_failure_is_recorded(train_cli, data_dir, tmp_path):
     for path in data_dir.glob("q2d_cmr_*_*_test.h5"):
         path.unlink()
     with pytest.raises(FileNotFoundError, match="resolution-sweep"):

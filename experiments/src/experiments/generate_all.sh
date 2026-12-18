@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Generate datasets under <project root>/datasets (EXPERIMENTS_PROJECT_ROOT, or else
-# the uv workspace root). Each generator overwrites its files in place. Only q2d
+# the uv workspace root). Each generator overwrites its files in place. Only cmr
 # reads command-line arguments; the others run in full even when given --help.
 # Uncomment the datasets to regenerate.
 

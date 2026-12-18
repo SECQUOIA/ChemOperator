@@ -11,7 +11,7 @@ import sys
 
 import pytest
 import torch
-from experiments.cmr import common as q2d
+from experiments.cmr import common as cmr
 from experiments.pfr_heat import common as pfr_heat
 from experiments.pipe_flow import common as pipe_flow
 from experiments.pipe_flow import physics_data
@@ -54,15 +54,15 @@ def _differs(first, second) -> bool:
 # --------------------------------------------------------------------------- normalizers
 
 
-def test_q2d_normalizer_fits_the_selected_training_cases(operator_data_dir) -> None:
-    path = operator_data_dir("cmr") / f"{q2d.PROBLEM_ID}_train.h5"
-    normalizer, _, _ = q2d.fit_normalizer(path, SELECTED)
-    full = q2d.raw_dataset(path)
+def test_cmr_normalizer_fits_the_selected_training_cases(operator_data_dir) -> None:
+    path = operator_data_dir("cmr") / f"{cmr.PROBLEM_ID}_train.h5"
+    normalizer, _, _ = cmr.fit_normalizer(path, SELECTED)
+    full = cmr.raw_dataset(path)
     try:
         assert len(full) > SELECTED
         expected = fit_fno_zscore_normalizer(Subset(full, range(SELECTED)),
-                                             q2d.INPUT_CHANNELS, q2d.OUTPUT_CHANNELS)
-        everything = fit_fno_zscore_normalizer(full, q2d.INPUT_CHANNELS, q2d.OUTPUT_CHANNELS)
+                                             cmr.INPUT_CHANNELS, cmr.OUTPUT_CHANNELS)
+        everything = fit_fno_zscore_normalizer(full, cmr.INPUT_CHANNELS, cmr.OUTPUT_CHANNELS)
     finally:
         full.close()
     _assert_same(normalizer.state_dict(), expected.state_dict())

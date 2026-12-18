@@ -1,4 +1,4 @@
-"""Tune, train, and evaluate a tensorized NeuralOperator FNO on Q2D data."""
+"""Tune, train, and evaluate a tensorized NeuralOperator FNO on CMR data."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ MODEL_ID = "tfno"
 
 
 def model_from_config(config: Mapping[str, Any], device: torch.device) -> TFNO:
-    """Construct a Tucker-factorized Q2D Fourier neural operator."""
+    """Construct a Tucker-factorized CMR Fourier neural operator."""
     return TFNO(
         n_modes=(int(config["modes_z"]), int(config["modes_r"])),
         in_channels=len(INPUT_CHANNELS),

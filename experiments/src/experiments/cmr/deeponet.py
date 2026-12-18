@@ -1,4 +1,4 @@
-"""Tune, train, and evaluate a direct DeepONet on fixed-mesh Q2D fields."""
+"""Tune, train, and evaluate a direct DeepONet on fixed-mesh CMR fields."""
 
 from __future__ import annotations
 

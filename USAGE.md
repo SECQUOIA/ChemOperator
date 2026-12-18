@@ -32,7 +32,7 @@ for its case count and parameter ranges before running it.
 | [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet`, `physics_pod_deeponet`, `physics_fno` | `pipe_flow` |
 | [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_physics_fno`, `field_physics_deeponet`, `field_physics_pod_deeponet`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_physics_deeponet`, `rollout_physics_pod_deeponet`, `rollout_physics_fno` | `pipe_flow_transient` |
 | [pfr_heat](experiments/src/experiments/pfr_heat/generate_dataset.py) | `fno`, `deeponet_fno`, `pod_deeponet_fno` | `pfr_heat` |
-| [q2d](experiments/src/experiments/cmr/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
+| [cmr](experiments/src/experiments/cmr/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
 
 Defaults put data under `datasets/`, runs under
 `artifacts/runs/<problem_id>/<model_id>/<run-id>/`, and plots under
@@ -184,7 +184,7 @@ training time:
   normalizer and POD bases, itemized in `provenance.preprocessing_timings`. A
   multi-seed run records it once, on the parent.
 - `inference_seconds`: time spent in model calls on the test set, synchronized
-  on GPUs, at a fixed evaluation batch size (16; pfr_heat and Q2D use their own
+  on GPUs, at a fixed evaluation batch size (16; pfr_heat and CMR use their own
   smaller size). Rollouts count only their recursive rollouts. Older runs also
   timed data loading and metrics, so their values aren't comparable.
 - `evaluation_seconds`: the whole test evaluation, including data loading,
@@ -192,7 +192,7 @@ training time:
 
 Each generated case keeps `wall_time` as before: the solver alone, or the whole
 solver wrapper for Q2D. Newly generated cases also record `solver_wall_time` (the
-solver alone) and `case_wall_time` (the whole case). The Q2D cost model adds
+solver alone) and `case_wall_time` (the whole case). The CMR cost model adds
 `preprocessing_seconds` to the offline cost.
 
 ## Plotting
@@ -296,7 +296,7 @@ rollout `reference_shared_bc_residual_mse` uses the same two-term average.
 Full five-seed benchmark execution and publication figures remain tracked in
 Issue #49.
 
-### Q2D
+### CMR
 
 New datasets require the external/Docker solver; see the
 [solver setup](README.md#quasi-2d-packed-bed-solver). The generator defaults to
@@ -318,7 +318,7 @@ TFNO, UNO, and DeepONets save training/evaluation artifacts without that stage.
 The plotter's `--tolerance-comparison` also supports FNO runs only.
 
 TFNO is the tensorized FNO variant; UNO is a U-shaped neural operator.
-Q2D DeepONets predict methane, hydrogen, and surface carbon from `T0` and
+CMR DeepONets predict methane, hydrogen, and surface carbon from `T0` and
 `SCCM`; selected cases must share geometry and coordinates. POD requires at
 least two training cases and retains 99.9% of normalized output variance.
 

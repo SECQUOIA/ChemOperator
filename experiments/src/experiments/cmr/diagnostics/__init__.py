@@ -1,1 +1,1 @@
-"""Q2D data diagnostics."""
+"""CMR data diagnostics."""

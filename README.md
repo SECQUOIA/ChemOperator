@@ -544,7 +544,7 @@ simulator = CMRSim(
 )
 ```
 
-See [Q2D usage](USAGE.md#q2d) for dataset generation, resolution and tolerance
+See [CMR usage](USAGE.md#cmr) for dataset generation, resolution and tolerance
 sweeps, model training, and benchmark options. All generation suites require
 the Docker image.
 
@@ -648,5 +648,5 @@ Test, static-analysis, and code-style instructions are in
 - Accuracy-constrained break-even analysis still needs matched tutorial cases
   solved at multiple resolutions.
 
-Q2D-specific work is tracked in
+CMR-specific work is tracked in
 [`experiments/src/experiments/cmr/TODO_fno.md`](experiments/src/experiments/cmr/TODO_fno.md).

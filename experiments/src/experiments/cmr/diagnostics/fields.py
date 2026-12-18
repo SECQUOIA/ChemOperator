@@ -12,7 +12,7 @@ from experiments.paths import example_paths
 
 PATHS = example_paths(__file__, dataset="q2d_cmr")
 
-# Match q2d_fno.py: field_map returns one complete steady Q2D field per case.
+# Same task as raw_dataset in cmr/common.py: one complete steady CMR field per case.
 DATASET_PATH = PATHS.data / "q2d_cmr_test.h5"
 dataset = ChemOperatorDataset(
     DATASET_PATH,
@@ -102,7 +102,7 @@ for axis in axes.flat[len(scalar_fields):]:
     axis.set_visible(False)
 
 figure.suptitle(
-    f"All Q2D fields: {sample['metadata']['case_name']} "
+    f"All CMR fields: {sample['metadata']['case_name']} "
     f"({len(scalar_fields)} scalar maps)",
     fontsize=15,
 )
@@ -205,5 +205,5 @@ for row, (current, selected) in enumerate(comparison_samples):
 for column, image in enumerate(column_images):
     figure.colorbar(image, ax=axes[:, column], shrink=0.9)
 
-figure.suptitle("Selected Q2D chemistry fields across test samples", fontsize=15)
+figure.suptitle("Selected CMR chemistry fields across test samples", fontsize=15)
 figure.savefig(PATHS.example / "chem.png")

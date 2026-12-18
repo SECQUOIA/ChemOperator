@@ -1,4 +1,4 @@
-"""Tune, train, and evaluate a NeuralOperator UNO on Q2D data."""
+"""Tune, train, and evaluate a NeuralOperator UNO on CMR data."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ MODEL_ID = "uno"
 
 
 def model_from_config(config: Mapping[str, Any], device: torch.device) -> UNO:
-    """Construct a four-layer U-shaped operator that preserves the Q2D mesh."""
+    """Construct a four-layer U-shaped operator that preserves the CMR mesh."""
     width = int(config["hidden_channels"])
     modes_z = int(config["modes_z"])
     return UNO(

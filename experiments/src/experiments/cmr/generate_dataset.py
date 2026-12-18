@@ -1,4 +1,4 @@
-"""Generate canonical, resolution-sweep, and tolerance-sweep Q2D datasets."""
+"""Generate canonical, resolution-sweep, and tolerance-sweep CMR datasets."""
 
 import argparse
 from collections.abc import Mapping
@@ -19,7 +19,7 @@ RESOLUTIONS = tuple(
 )
 STEADY_RTOLS = (1.0, 5e-1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6)
 
-q2d_parameter_space = {
+cmr_parameter_space = {
     "annular_channel": Constant(False),
     "T0": Uniform(1150.0, 1240.0),
     "sccm": Uniform(470.0, 530.0),
@@ -30,8 +30,8 @@ q2d_parameter_space = {
     "rtol_ss": Constant(1e-3),
 }
 
-q2d_multiresolution_parameter_space = {
-    resolution: q2d_parameter_space
+cmr_multiresolution_parameter_space = {
+    resolution: cmr_parameter_space
     | {
         "mesh_points": Constant(resolution[0]),
         "lumen_points": Constant(resolution[1]),
@@ -39,7 +39,7 @@ q2d_multiresolution_parameter_space = {
     for resolution in RESOLUTIONS
 }
 
-q2d_tolerance_parameter_space = {
+cmr_tolerance_parameter_space = {
     "T0": Constant(1173.0),
     "P0": Constant(1e6),
     "sccm": Constant(500.0),
@@ -49,7 +49,7 @@ q2d_tolerance_parameter_space = {
     "rtol_ss": Grid(STEADY_RTOLS),
 }
 
-q2d_tolerance_interp_parameter_space = {
+cmr_tolerance_interp_parameter_space = {
     "T0": Constant(1173.0),
     "P0": Constant(1e6),
     "sccm": Constant(500.0),
@@ -71,7 +71,7 @@ def _simulator(parameter_space: Mapping[str, ParameterSpec], name: str) -> CMRSi
     return simulator
 
 
-q2d_simulator = _simulator(q2d_parameter_space, "q2d_cmr")
+cmr_simulator = _simulator(cmr_parameter_space, "q2d_cmr")
 
 
 def _dataset_path():
@@ -80,14 +80,14 @@ def _dataset_path():
 
 def generate_dataset(n_cases: int = 100) -> None:
     """Generate and overwrite the canonical 14-by-6 dataset splits."""
-    q2d_dataset_generator = SimulationDatasetGenerator(q2d_simulator, _dataset_path())
-    records_splits = q2d_dataset_generator.generate_splits(n_cases=n_cases)
-    q2d_dataset_generator.save_splits(records_splits, overwrite=True)
+    cmr_dataset_generator = SimulationDatasetGenerator(cmr_simulator, _dataset_path())
+    records_splits = cmr_dataset_generator.generate_splits(n_cases=n_cases)
+    cmr_dataset_generator.save_splits(records_splits, overwrite=True)
 
 
 def generate_multiresolution_datasets(n_cases: int = 3) -> None:
     """Generate one matched test split at each fixed mesh resolution."""
-    for (n_z, n_r), parameter_space in q2d_multiresolution_parameter_space.items():
+    for (n_z, n_r), parameter_space in cmr_multiresolution_parameter_space.items():
         simulator = _simulator(parameter_space, f"q2d_cmr_{n_z}_{n_r}")
         generator = SimulationDatasetGenerator(simulator, _dataset_path())
         records = generator.generate_split("test", n_cases, generator.seed + 3)
@@ -108,11 +108,11 @@ def _generate_tolerance_test(
 def generate_tolerance_datasets() -> None:
     """Generate paired target-grid and coarse-grid tolerance test files."""
     _generate_tolerance_test(
-        q2d_tolerance_parameter_space,
+        cmr_tolerance_parameter_space,
         "q2d_cmr_tolerance_20_10",
     )
     _generate_tolerance_test(
-        q2d_tolerance_interp_parameter_space,
+        cmr_tolerance_interp_parameter_space,
         "q2d_cmr_tolerance_14_6",
     )
 

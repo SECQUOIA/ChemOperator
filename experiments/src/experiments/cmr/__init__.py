@@ -1,1 +1,1 @@
-"""q2d experiment scripts."""
+"""cmr experiment scripts."""

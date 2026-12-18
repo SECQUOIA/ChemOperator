@@ -1,4 +1,4 @@
-"""Tune, train, and evaluate a POD-DeepONet on fixed-mesh Q2D fields."""
+"""Tune, train, and evaluate a POD-DeepONet on fixed-mesh CMR fields."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def prepare_pod(
         data_dir, ("train",), normalizer, geometry, coordinates, max_cases,
     ) as (training,):
         if len(training) < 2:
-            raise ValueError("Q2D POD fitting requires at least two training cases.")
+            raise ValueError("CMR POD fitting requires at least two training cases.")
         return fit_incremental_pod_dataset(
             training, variance_threshold=POD_VARIANCE_THRESHOLD,
         )

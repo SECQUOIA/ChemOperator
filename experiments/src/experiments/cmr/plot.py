@@ -1,4 +1,4 @@
-"""Plot Q2D run artifacts and optional tolerance-sweep comparisons."""
+"""Plot CMR run artifacts and optional tolerance-sweep comparisons."""
 from __future__ import annotations
 
 import argparse

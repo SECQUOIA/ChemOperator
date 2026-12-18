@@ -146,7 +146,7 @@ class MeshFile:
 def raw_dataset(
     path: Path, preload: bool = False, max_cases: int | None = None,
 ) -> ChemOperatorDataset:
-    """Open one complete steady Q2D field per HDF5 case (the first ``max_cases`` cases)."""
+    """Open one complete steady CMR field per HDF5 case (the first ``max_cases`` cases)."""
     field_names = FNOAdapter.required_field_names(
         INPUT_CHANNELS,
         OUTPUT_CHANNELS,
@@ -192,7 +192,7 @@ def _case_geometry(metadata: Mapping[str, Any]) -> tuple[float, float]:
     try:
         return float(inputs["LENGTH_LUMEN"]), float(inputs["CHANNELRAD_LUMEN"])
     except KeyError as exc:
-        raise KeyError("Q2D metadata is missing its physical domain geometry.") from exc
+        raise KeyError("CMR metadata is missing its physical domain geometry.") from exc
 
 
 def _same_geometry(first: Sequence[float], second: Sequence[float]) -> bool:
@@ -232,7 +232,7 @@ def make_adapter(
     shape: tuple[int, int] | None = None,
     preload: bool = False,
 ) -> tuple[ChemOperatorDataset, FNOAdapter]:
-    """Open a raw dataset and its normalized Q2D adapter on the training domain."""
+    """Open a raw dataset and its normalized CMR adapter on the training domain."""
     raw = raw_dataset(path, preload=preload)
     try:
         return raw, domain_adapter(raw, normalizer, geometry, shape)
@@ -263,7 +263,7 @@ def checkpoint_metadata(
     shape: tuple[int, int],
     coordinates: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> dict[str, Any]:
-    """Describe the data contract every Q2D checkpoint carries."""
+    """Describe the data contract every CMR checkpoint carries."""
     metadata: dict[str, Any] = {
         "normalizer": normalizer.state_dict(),
         "geometry": list(geometry),
@@ -343,7 +343,7 @@ def discover_mesh_files(data_dir: Path) -> list[MeshFile]:
             + ", ".join(f"{n_z}x{n_r}" for n_z, n_r in missing)
         )
     if not files:
-        raise FileNotFoundError("No Q2D resolution-sweep test files were found.")
+        raise FileNotFoundError("No CMR resolution-sweep test files were found.")
     return files
 
 
@@ -469,7 +469,7 @@ def run_model(
     args: Any, model_id: str, model_factory: ModelFactory, search_space: Mapping[str, Any],
     after_run: Callable[..., None] | None = None,
 ) -> None:
-    """Run Q2D tuning, final training, and test evaluation.
+    """Run CMR tuning, final training, and test evaluation.
 
     ``after_run`` receives the trainer and result, plus the prepared data
     directory, normalizer, geometry, and training shape as keyword arguments.
@@ -509,8 +509,8 @@ def run_model(
     ), prep_timings=prep.timings)
 
 
-class Q2DDeepONetAdapter(Dataset):
-    """View Q2D fields as scalar branches and a shared Cartesian trunk.
+class CMRDeepONetAdapter(Dataset):
+    """View CMR fields as scalar branches and a shared Cartesian trunk.
 
     Every case is checked against the training geometry and grid when the
     adapter is built. Each case's own coordinates are kept, so evaluation can
@@ -527,14 +527,14 @@ class Q2DDeepONetAdapter(Dataset):
     ) -> None:
         if any(channel.source not in {"parameter", "constant"}
                for channel in dataset.input_channels):
-            raise ValueError("Q2D DeepONet branch channels must be scalar controls.")
+            raise ValueError("CMR DeepONet branch channels must be scalar controls.")
         self.dataset = dataset
         self.coordinates = tuple(value.detach().cpu().clone() for value in coordinates)
         self.shape = tuple(len(value) for value in self.coordinates)
         self.labels = tuple(channel.label for channel in dataset.output_channels)
         self.count = len(dataset)
         if self.count < 1:
-            raise ValueError("Q2D DeepONet requires at least one selected case.")
+            raise ValueError("CMR DeepONet requires at least one selected case.")
         self.trunk = torch.stack(
             torch.meshgrid(*self.coordinates, indexing="ij"), dim=-1,
         ).reshape(-1, 2)
@@ -542,14 +542,14 @@ class Q2DDeepONetAdapter(Dataset):
         for index in range(self.count):
             physical = dataset.physical_item(index)
             if not _same_geometry(_case_geometry(physical["metadata"]), geometry):
-                raise ValueError(f"Q2D case {index} differs from training geometry.")
+                raise ValueError(f"CMR case {index} differs from training geometry.")
             for axis, expected in zip(COORDINATE_NAMES, self.coordinates):
                 actual = physical[axis]
                 if actual.shape != expected.shape or not torch.allclose(
                     actual, expected, rtol=1e-6, atol=1e-8,
                 ):
                     raise ValueError(
-                        f"Q2D case {index} differs from the training coordinate grid ({axis})."
+                        f"CMR case {index} differs from the training coordinate grid ({axis})."
                     )
             self.case_coordinates.append({axis: physical[axis] for axis in COORDINATE_NAMES})
 
@@ -591,7 +591,7 @@ def deeponet_split(
     shape = tuple(len(value) for value in coordinates)
     return reader_split(
         lambda: raw_dataset(path, preload=cache, max_cases=max_cases),
-        lambda raw: Q2DDeepONetAdapter(field_adapter(raw, normalizer, shape), geometry, coordinates),
+        lambda raw: CMRDeepONetAdapter(field_adapter(raw, normalizer, shape), geometry, coordinates),
         cache=cache,
     )
 
@@ -604,7 +604,7 @@ def deeponet_data(
     geometry: tuple[float, float],
     coordinates: tuple[torch.Tensor, torch.Tensor],
     max_cases: int | None = None,
-) -> Iterator[tuple[Q2DDeepONetAdapter, ...]]:
+) -> Iterator[tuple[CMRDeepONetAdapter, ...]]:
     """Open and validate selected cases, closing every HDF5 handle on exit."""
     with ExitStack() as stack:
         yield tuple(
@@ -647,7 +647,7 @@ def deeponet_search_space() -> dict[str, Any]:
 class _DeepONetFields(Dataset):
     """Present DeepONet samples in the channel-first layout of :func:`evaluate_fields`."""
 
-    def __init__(self, data: Dataset, adapter: Q2DDeepONetAdapter) -> None:
+    def __init__(self, data: Dataset, adapter: CMRDeepONetAdapter) -> None:
         self.data = data
         self.adapter = adapter
 
@@ -662,13 +662,13 @@ class _DeepONetFields(Dataset):
         return self.adapter.denormalize_output(output)
 
 
-def evaluate_q2d_deeponet(
+def evaluate_cmr_deeponet(
     trainer: DeepONetTrainer,
-    data: Q2DDeepONetAdapter,
+    data: CMRDeepONetAdapter,
     context: RunContext,
     cases: int,
 ) -> EvaluationOutcome:
-    """Score physical fields with the shared evaluator and Q2D plot layout.
+    """Score physical fields with the shared evaluator and CMR plot layout.
 
     References come from ``data``'s own samples, so a cached split's closed
     reader is never read again.
@@ -718,6 +718,6 @@ def run_deeponet(
         open_split=dataset_factory,
         make_trainer=trainer_factory,
         search_space=search_space,
-        evaluate=partial(evaluate_q2d_deeponet, cases=args.plot_cases),
+        evaluate=partial(evaluate_cmr_deeponet, cases=args.plot_cases),
         tune_metric="best_valid_normalized_relative_l2",
     ), prep_timings=prep_timings)
