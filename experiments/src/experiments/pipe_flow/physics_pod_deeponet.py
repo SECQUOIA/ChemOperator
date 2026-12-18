@@ -5,7 +5,7 @@ a POD basis fitted on the normalized training profiles. Training, the physics
 losses and evaluation are shared with the FNOs (``physics_data.py``), so the
 physics variant adds the same PhysicsInformer finite-difference momentum
 residual. Its boundary weight stays 0:
-every training profile is zero at the wall with zero centreline slope, so the
+every training profile is zero at the wall with zero centerline slope, so the
 POD mean and modes are too, and every reconstruction already meets both
 conditions.
 """
@@ -85,10 +85,10 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "width": tune.choice([64, 128]),
         "depth": tune.choice([2, 3]),
         "activation": tune.choice(["gelu", "tanh"]),
-        "learning_rate": tune.loguniform(1.0e-4, 3.0e-3),
+        "learning_rate": tune.loguniform(1e-4, 5e-3),
         "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([64, 128, 256]),
-        # Every POD reconstruction already meets the centreline and wall conditions.
+        # Every POD reconstruction already meets the centerline and wall conditions.
         "boundary_weight": 0.0,
     }
     if variant == "data":

@@ -4,7 +4,7 @@ The branch reads the normalized pipe constants; the trunk reads the radial
 coordinate ``2 r / R - 1`` of each grid node. Training, the physics losses and
 evaluation are shared with the FNOs and the POD-DeepONet (``physics_data.py``):
 the physics variant adds PhysicsInformer's finite-difference momentum residual
-and the centreline and wall conditions.
+and the centerline and wall conditions.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ class DeepONet(nn.Module):
         """Map ``[batch, constants, points]`` inputs to ``[batch, 1, points]`` velocity.
 
         The constants are the same at every point, so the branch reads the first.
-        The grid is uniform from centreline to wall, so the trunk evaluates
+        The grid is uniform from centerline to wall, so the trunk evaluates
         ``2 r / R - 1`` once per batch.
         """
         coordinate = torch.linspace(-1.0, 1.0, x.shape[-1], device=x.device, dtype=x.dtype)
@@ -93,7 +93,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
         "depth": tune.choice([2, 3]),
         "latent_width": tune.choice([16, 32]),
         "activation": tune.choice(["gelu", "tanh"]),
-        "learning_rate": tune.loguniform(1.0e-4, 3.0e-3),
+        "learning_rate": tune.loguniform(1e-4, 5e-3),
         "weight_decay": tune.loguniform(1e-8, 1e-4),
         "batch_size": tune.choice([64, 128, 256]),
     }

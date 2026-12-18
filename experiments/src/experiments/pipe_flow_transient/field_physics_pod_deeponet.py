@@ -3,7 +3,7 @@
 The branch reads the four normalized case constants the field FNO sees and
 predicts the coefficients of a POD basis fitted on the normalized training
 fields. The physics variant adds the same finite-difference momentum residual
-and initial, wall and centreline losses as ``field_physics_fno``.
+and initial, wall and centerline losses as ``field_physics_fno``.
 """
 
 from __future__ import annotations

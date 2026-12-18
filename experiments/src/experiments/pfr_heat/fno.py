@@ -38,6 +38,16 @@ from experiments.pfr_heat.common import (
 )
 from experiments.pfr_heat.dataset_generator import CylindricalWall, PlugFlowReactor
 
+# Floors on what the reactor PDE divides by. Early in training a prediction can
+# put the gas temperature below 0 K, where exp(-E/T) overflows, or a flow sum
+# at 0; one such batch can make the loss inf, or give a gradient spike that
+# ruins training. The training data stay far above all three (T_gas >= 362 K,
+# total flow >= 0.15, heat-capacity flow >= 0.068), so their residuals don't
+# change. Flows are dimensionless, as in PlugFlowReactor.
+MIN_GAS_TEMPERATURE = 100.0  # K
+MIN_TOTAL_FLOW = 0.02
+MIN_HEAT_CAPACITY_FLOW = 0.01
+
 
 class CoupledFNO(nn.Module):
     """Acyclic PFR-to-wall pair of PhysicsNeMo FNOs."""
@@ -92,7 +102,11 @@ class InformerCache:
     def reactor(self, dz: float) -> PhysicsInformer:
         if dz not in self.reactors:
             self.reactors[dz] = PhysicsInformer(
-                ["flow_a", "flow_b", "flow_c", "gas_energy"], PlugFlowReactor(),
+                ["flow_a", "flow_b", "flow_c", "gas_energy"],
+                PlugFlowReactor(
+                    total_flow_floor=MIN_TOTAL_FLOW,
+                    heat_capacity_flow_floor=MIN_HEAT_CAPACITY_FLOW,
+                ),
                 "meshless_finite_difference", fd_dx=dz, device=str(self.device),
             )
         return self.reactors[dz]
@@ -150,7 +164,9 @@ def physics_losses(prediction, batch, pfr_normalizer, wall_normalizer, cache):
     """Return species, gas-energy, wall-conduction, and BC losses.
 
     The PDE residuals cover the interior points of every case in the batch
-    at once; the boundary terms use one-sided differences at the edges.
+    at once; the boundary terms use one-sided differences at the edges. The
+    reactor PDE sees the gas temperature floored at ``MIN_GAS_TEMPERATURE``
+    and its flow sums floored (see the constants above).
     """
     flows, gas, solid = physical_predictions(
         prediction, pfr_normalizer, wall_normalizer
@@ -168,6 +184,13 @@ def physics_losses(prediction, batch, pfr_normalizer, wall_normalizer, cache):
         ("f_a", flows[:, 0]), ("f_b", flows[:, 1]), ("f_c", flows[:, 2]), ("t_gas", gas),
     ):
         reactor_inputs.update(stencil(name, field, {"x": 1}))
+    # The point value feeds only the rates (1/T, exp(-E/T)) and the wall heat.
+    # dT/dz reads just the neighbours, so it, the inlet BC and the interface
+    # term keep the raw prediction.
+    reactor_inputs["t_gas"] = torch.maximum(
+        reactor_inputs["t_gas"],
+        (MIN_GAS_TEMPERATURE / c["temperature_scale"])[:, None],
+    )
     for name in ("inlet_concentration_a", "inlet_temperature", "volumetric_heat_transfer"):
         reactor_inputs[name] = c[name][:, None]
     residuals = cache.reactor(dz).forward(reactor_inputs)

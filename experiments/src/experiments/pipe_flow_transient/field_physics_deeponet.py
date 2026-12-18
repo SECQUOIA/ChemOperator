@@ -3,7 +3,7 @@
 The branch reads the four normalized case constants the field FNO sees; the
 trunk reads ``(t/t_end, r/R)`` on the shared field grid, mapped to [-1, 1].
 The physics variant adds the same finite-difference momentum residual and
-initial, wall and centreline losses as ``field_physics_fno``.
+initial, wall and centerline losses as ``field_physics_fno``.
 """
 
 from __future__ import annotations

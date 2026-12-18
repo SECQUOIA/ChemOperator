@@ -20,7 +20,8 @@ from experiments.pfr_heat.common import (
     fit_normalizers,
     raw_dataset,
 )
-from experiments.pfr_heat.dataset_generator import PFRHeatSim
+from experiments.pfr_heat.dataset_generator import PFRHeatSim, PlugFlowReactor
+from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 
 from chem_operator.datasets import SimulationDatasetGenerator
 
@@ -396,6 +397,71 @@ def test_physics_losses_use_every_case_in_a_batch(tmp_path) -> None:
             expected = torch.stack([losses[name] for losses in single]).mean()
             assert torch.allclose(value, expected, rtol=1.0e-5), name
         assert len(cache.reactors) == len(cache.walls) == 1
+    finally:
+        raw.close()
+
+
+def test_reactor_flow_floors_only_bound_vanishing_flow_sums() -> None:
+    """Physical flows give the plain residuals; zero flows give finite ones."""
+    reactor_outputs = ["flow_a", "flow_b", "flow_c", "gas_energy"]
+    plain = PhysicsInformer(
+        reactor_outputs, PlugFlowReactor(), "meshless_finite_difference",
+        fd_dx=0.1, device="cpu",
+    )
+    floored = InformerCache(torch.device("cpu")).reactor(0.1)
+
+    def inputs(f_a, f_b, f_c):
+        shape = (2, 5)
+        values = {"f_a": f_a, "f_b": f_b, "f_c": f_c, "t_gas": 0.6}
+        reactor_inputs = {"t_wall": torch.full(shape, 0.55)}
+        for name, value in values.items():
+            for key in (name, f"{name}>>x::1", f"{name}>>x::-1"):
+                reactor_inputs[key] = torch.full(shape, value)
+        for name, value in (
+            ("inlet_concentration_a", 0.075), ("inlet_temperature", 390.0),
+            ("volumetric_heat_transfer", 4000.0),
+        ):
+            reactor_inputs[name] = torch.full((2, 1), value)
+        return reactor_inputs
+
+    physical = inputs(0.3, 0.05, 0.05)
+    expected = plain.forward(physical)
+    for name, residual in floored.forward(physical).items():
+        assert torch.equal(residual, expected[name]), name
+
+    no_flow = inputs(0.0, 0.0, 0.0)
+    assert not torch.isfinite(plain.forward(no_flow)["gas_energy"]).all()
+    for name, residual in floored.forward(no_flow).items():
+        assert torch.isfinite(residual).all(), name
+
+
+def test_physics_losses_stay_finite_for_gas_below_zero_kelvin(tmp_path) -> None:
+    """A predicted gas temperature below 0 K can't overflow the reaction rates."""
+    simulator = PFRHeatSim()
+    generator = SimulationDatasetGenerator(simulator, tmp_path)
+    generator.save_split("train", [_small_case(simulator)])
+    raw = raw_dataset(tmp_path, "train")
+    try:
+        pfr_normalizer, wall_normalizer, shape = fit_normalizers(raw)
+        sample = CoupledPFRHeatDataset(
+            raw, pfr_normalizer, wall_normalizer, shape
+        )[0]
+        batch = {name: value[None] for name, value in sample.items()}
+        pfr = batch["pfr_y"].clone()
+        pfr[:, 3] = pfr_normalizer.normalize(
+            torch.full_like(pfr[:, 3], -50.0), "T_gas"
+        )
+        pfr.requires_grad_(True)
+        losses = physics_losses(
+            {"pfr": pfr, "wall": batch["wall_y"]},
+            batch,
+            pfr_normalizer,
+            wall_normalizer,
+            InformerCache(torch.device("cpu")),
+        )
+        torch.stack(list(losses.values())).sum().backward()
+        assert all(torch.isfinite(value) for value in losses.values()), losses
+        assert torch.isfinite(pfr.grad).all()
     finally:
         raw.close()
 

@@ -19,6 +19,7 @@ from chem_operator.plotting import (
     plot_operator_fields,
     plot_selected_runs,
     print_plot_paths,
+    save_figure,
     select_plot_runs,
     use_publication_style,
 )
@@ -38,7 +39,7 @@ def plot_tolerance_superresolution(
 ) -> None:
     """Compare coarse interpolation and FNO against the 1e-6 fine solution.
 
-    The comparison grid keeps the coarse file's axial cell centres (the
+    The comparison grid keeps the coarse file's axial cell centers (the
     solver spaces them by ``L / (n_z - 1)``) and refines only the radial
     axis, so the FNO's axial pixels keep the meaning they had in training.
     """
@@ -159,7 +160,7 @@ def plot_tolerance_superresolution(
         "(20×10, rtol=1e-6 reference)"
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(path)
+    save_figure(figure, path)
     # import matplotlib
     # matplotlib.use('Qt5Agg')
     # plt.show()
@@ -247,7 +248,7 @@ def plot_cumulative_break_even(
         "Cumulative cost and FNO break-even "
         f"(offline cost = {offline_seconds:.1f} s)"
     )
-    figure.savefig(path)
+    save_figure(figure, path)
     plt.close(figure)
 
 
@@ -329,7 +330,7 @@ def plot_amortized_pareto(
     axes[0].set_ylabel("Requested resolution [mesh points]")
     axes[-1].legend()
     figure.suptitle("Amortized cost-resolution Pareto frontiers")
-    figure.savefig(path)
+    save_figure(figure, path)
     plt.close(figure)
 
 
@@ -377,6 +378,7 @@ def plot_break_even_map(
         shading="nearest",
         cmap="coolwarm",
         norm=LogNorm(vmin=positive_minimum, vmax=maximum),
+        rasterized=True,
     )
     if positive_minimum <= 1.0 <= maximum:
         contour = axis.contour(
@@ -415,7 +417,7 @@ def plot_break_even_map(
     axis.set_ylabel("Number of new evaluations, N")
     axis.set_title("FNO-to-numerical cumulative-cost speedup")
     figure.colorbar(image, ax=axis, label="Speedup")
-    figure.savefig(path)
+    save_figure(figure, path)
     plt.close(figure)
 
 
@@ -513,7 +515,7 @@ def plot_mesh_l2(
     _mark_training_resolution(axis, summary, training_shape)
     axis.grid(alpha=0.28)
     axis.legend(ncols=3, loc="upper left")
-    figure.savefig(path)
+    save_figure(figure, path)
     plt.close(figure)
 
 
@@ -626,7 +628,7 @@ def plot_mesh_wall_time(
     offline_axis.set_title("One-time offline cost components")
     offline_axis.grid(axis="y", alpha=0.28)
     offline_axis.tick_params(axis="y", labelleft=False)
-    figure.savefig(path)
+    save_figure(figure, path)
     plt.close(figure)
 
 def main():
@@ -637,7 +639,7 @@ def main():
                         help="For FNO runs only: plot coarse interpolation and FNO error versus wall time.")
     parser.add_argument("--data-dir", type=Path, default=PATHS.data)
     args = parser.parse_args()
-    use_publication_style(use_tex=args.use_tex)
+    use_publication_style(use_tex=args.use_tex, formats=args.format)
     runs = select_plot_runs(args, parser, problem_id=PROBLEM_ID)
     if args.tolerance_comparison:
         for run in runs:

@@ -86,7 +86,7 @@ def search_space(variant: str = "physics") -> dict[str, Any]:
     space.update({
         "modes": tune.choice([8, 16, 32]),
         "latent_channels": tune.choice([16, 32]),
-        "n_layers": tune.choice([3, 4, 5]),
+        "n_layers": tune.choice([3, 4]),
         "padding": tune.choice([0, 4, 8]),
         "decoder_layers": tune.choice([1, 2]),
         "decoder_layer_size": tune.choice([16, 32]),

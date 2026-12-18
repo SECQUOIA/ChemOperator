@@ -154,7 +154,7 @@ def test_shared_residuals_score_the_dimensionless_equation(gradient) -> None:
         assert float(value) == pytest.approx(0.0, abs=1.0e-20)
 
     # Scaled, 2(1 - x^2) leaves -x u'' - u' - 4x = 4x at the interior nodes
-    # and puts velocity 2 at the centreline, so only the wall stays satisfied.
+    # and puts velocity 2 at the centerline, so only the wall stays satisfied.
     doubled = steady_pipe_shared_residuals(2.0 * exact, radial, *constants)
     x = radial[0, 1:-1] / radius
     assert float(doubled["shared_pde_residual_mse_v2"]) == pytest.approx(float((4.0 * x).square().mean()), rel=1e-10)

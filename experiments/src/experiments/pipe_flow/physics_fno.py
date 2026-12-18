@@ -2,7 +2,7 @@
 
 The profiles, trainer, PhysicsInformer finite-difference physics losses and
 evaluation are the ones the NeuralOperator ``fno.py`` uses (``physics_data.py``),
-with PhysicsNeMo's one-dimensional FNO as the model. Nothing in the model enforces the centreline
+with PhysicsNeMo's one-dimensional FNO as the model. Nothing in the model enforces the centerline
 and wall conditions, so the physics variant tunes both residual weights.
 """
 

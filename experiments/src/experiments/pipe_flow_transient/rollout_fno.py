@@ -81,7 +81,7 @@ def search_space() -> dict[str, Any]:
     space.update({
         "modes": tune.choice([8, 16, 32]),
         "hidden_channels": tune.choice([16, 32]),
-        "n_layers": tune.choice([3, 4, 5]),
+        "n_layers": tune.choice([3, 4]),
     })
     return space
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 from pathlib import Path
 
 import matplotlib.figure
@@ -17,8 +18,10 @@ from chem_operator.plotting import (
     comparison_groups,
     plot_operator_fields,
     plot_selected_runs,
+    print_plot_paths,
     select_plot_runs,
     set_log_xscale,
+    use_publication_style,
 )
 
 
@@ -93,6 +96,80 @@ def test_shared_arguments_reject_invalid_combinations(
         assert "--cases" in stderr
     else:
         assert "--run" in stderr and "--recent" in stderr
+
+
+def test_shared_format_argument_takes_one_or_more_formats(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _parser(tmp_path).parse_args(["--recent"]).format == ["png"]
+    args = _parser(tmp_path).parse_args(["--recent", "--format", "pdf", "svg"])
+    assert args.format == ["pdf", "svg"]
+    with pytest.raises(SystemExit):
+        _parser(tmp_path).parse_args(["--recent", "--format", "jpg"])
+    assert "--format" in capsys.readouterr().err
+
+
+@pytest.fixture
+def restore_style(monkeypatch):
+    """Undo the formats and rcParams that use_publication_style sets."""
+    import matplotlib.pyplot as plt
+
+    from chem_operator._plotting import plots
+
+    monkeypatch.setattr(plots, "_formats", plots._formats)
+    with plt.rc_context():
+        yield
+
+
+@pytest.mark.parametrize("formats", [(), ("jpg",), ("png", "eps")])
+def test_publication_style_rejects_unknown_formats(formats, restore_style) -> None:
+    with pytest.raises(ValueError, match="png, pdf, svg"):
+        use_publication_style(formats=formats)
+
+
+def test_selected_runs_save_and_report_every_format(
+    tmp_path: Path, restore_style, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "runs"
+    stamp = "2025-01-01T00:00:00+00:00"
+    a = _run(root, "model_a", "a", stamp=stamp)
+    b = _run(root, "model_b", "b", stamp=stamp)
+    parser = _parser(root)
+    runs = select_plot_runs(parser.parse_args(["--run", str(a), "--run", str(b)]),
+                            parser, problem_id="synthetic")
+    use_publication_style(formats=("pdf", "svg"))
+    output = tmp_path / "plots"
+
+    saved = plot_selected_runs(runs, output, cases=1)
+    print_plot_paths(saved)
+
+    written = sorted(path for path in output.rglob("*") if path.is_file())
+    assert output / "comparisons" / "group_1" / "reconstruction_overlay.svg" in written
+    assert {path.suffix for path in written} == {".pdf", ".svg"}
+    # Plot functions return the first selected format; the report lists every file.
+    assert {path.suffix for path in saved} == {".pdf"}
+    assert sorted(Path(line) for line in capsys.readouterr().out.splitlines()[1:]) == written
+
+
+def test_vector_figures_are_reproducible_with_embedded_fonts_and_raster_fields(
+    tmp_path: Path, restore_style,
+) -> None:
+    use_publication_style(formats=("pdf", "svg"))
+    reference = np.random.default_rng(0).random((1, 6, 5))
+    contents = []
+    for _ in range(2):
+        path = plot_operator_fields(
+            tmp_path / "fields.png", reference, reference * 1.1, ["T"],
+            [np.linspace(0, 1, 6), np.linspace(0, 1, 5)], ["z", "r"],
+        )
+        contents.append({suffix: path.with_suffix(suffix).read_bytes()
+                         for suffix in (".pdf", ".svg")})
+    assert path == tmp_path / "fields.pdf"
+    assert not (tmp_path / "fields.png").exists()
+    assert contents[0] == contents[1]
+    pdf = contents[0][".pdf"]
+    assert b"/FontFile2" in pdf and b"Type3" not in pdf
+    assert b"/Subtype /Image" in pdf
 
 
 def test_recent_selects_newest_completed_per_discovered_model(tmp_path: Path) -> None:
@@ -198,6 +275,7 @@ def test_comparison_groups_keep_training_fractions_apart(tmp_path: Path) -> None
 @pytest.mark.parametrize("units, expected", [
     ({"velocity": "m/s"}, ["velocity [m/s]", "velocity [m/s]", "|Error| [m/s]"]),
     ({"velocity": "-"}, ["velocity", "velocity", "|Error|"]),
+    ({"velocity": "kg/(m^2 s)"}, ["velocity [kg/(m$^{2}$ s)]"] * 2 + ["|Error| [kg/(m$^{2}$ s)]"]),
     (None, ["velocity", "velocity", "|Error|"]),
 ])
 def test_field_colorbars_show_physical_units(tmp_path, monkeypatch, units, expected):
@@ -214,6 +292,19 @@ def test_field_colorbars_show_physical_units(tmp_path, monkeypatch, units, expec
         ["t", "r"], units=units,
     )
     assert labels == expected
+
+
+@pytest.mark.skipif(shutil.which("latex") is None, reason="needs a LaTeX installation")
+def test_field_unit_exponents_typeset_with_latex(tmp_path):
+    import matplotlib.pyplot as plt
+
+    reference = np.ones((1, 5))
+    with plt.rc_context({"text.usetex": True}):
+        path = plot_operator_fields(
+            tmp_path / "fields.png", reference, reference * 1.1, ["rhou"],
+            [np.linspace(0, 1, 5)], ["z"], units={"rhou": "kg/(m^2 s)"},
+        )
+    assert path.exists()
 
 
 def test_plot_selected_runs_adds_tuning_progress_when_available(tmp_path: Path) -> None:

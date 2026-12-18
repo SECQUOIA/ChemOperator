@@ -316,6 +316,7 @@ def run_operator(args, problem: OperatorProblem, experiment: OperatorExperiment,
         config["epochs"] = final_epochs(args)
 
         def train_one(run_runner, run_context, run_config):
+            print(f"Training seed {run_context.seed}")
             trainer = experiment.make_trainer(dict(run_config, seed=run_context.seed), run_context)
             flat = run_runner is runner
             with open_splits(("train", "valid", "test")) as (train, valid, test):

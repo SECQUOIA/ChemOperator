@@ -9,12 +9,12 @@ set -e
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 
-# python "$SCRIPT_DIR/cstr/generate_dataset.py"
-# python "$SCRIPT_DIR/packed_bed_1d/generate_dataset.py"
-# python "$SCRIPT_DIR/pfr/generate_dataset.py"
-# python "$SCRIPT_DIR/pfr_heat/generate_dataset.py"
-# python "$SCRIPT_DIR/pipe_flow/generate_dataset.py"
-# python "$SCRIPT_DIR/pipe_flow_transient/generate_dataset.py"
+python "$SCRIPT_DIR/cstr/generate_dataset.py"
+python "$SCRIPT_DIR/packed_bed_1d/generate_dataset.py"
+python "$SCRIPT_DIR/pfr/generate_dataset.py"
+python "$SCRIPT_DIR/pfr_heat/generate_dataset.py"
+python "$SCRIPT_DIR/pipe_flow/generate_dataset.py"
+python "$SCRIPT_DIR/pipe_flow_transient/generate_dataset.py"
 
 python "$SCRIPT_DIR/q2d/generate_dataset.py" --suite base
 # python "$SCRIPT_DIR/q2d/generate_dataset.py" --suite resolution

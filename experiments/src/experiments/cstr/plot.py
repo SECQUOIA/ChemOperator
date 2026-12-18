@@ -13,6 +13,7 @@ from chem_operator.plotting import (
     add_plot_run_arguments,
     plot_selected_runs,
     print_plot_paths,
+    save_figure,
     select_plot_runs,
     set_log_xscale,
     use_publication_style,
@@ -59,10 +60,9 @@ def plot_co_histories(dataset: Path = DATASET, output: Path = OUTPUT) -> Path:
     )
     axis.grid(alpha=0.2)
     figure.tight_layout()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(output)
+    path = save_figure(figure, output)
     plt.close(figure)
-    return output
+    return path
 
 
 def main() -> None:
@@ -74,14 +74,13 @@ def main() -> None:
     parser.add_argument("--dataset", type=Path, default=DATASET,
                         help="Training archive for --co-histories.")
     parser.add_argument("--co-output", type=Path, default=OUTPUT,
-                        help="Output image for --co-histories.")
+                        help="Output image for --co-histories; each --format replaces its suffix.")
     args = parser.parse_args()
     if not (args.run or args.recent or args.co_histories):
         parser.error("Provide --run, --recent, or --co-histories.")
-    use_publication_style(use_tex=args.use_tex)
+    use_publication_style(use_tex=args.use_tex, formats=args.format)
     if args.co_histories:
-        path = plot_co_histories(args.dataset, args.co_output)
-        print(f"Plot written to {path}")
+        print_plot_paths((plot_co_histories(args.dataset, args.co_output),))
     if not (args.run or args.recent):
         return
     runs = select_plot_runs(args, parser, problem_id=PROBLEM_ID)

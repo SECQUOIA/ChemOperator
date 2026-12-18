@@ -159,10 +159,10 @@ def _available(monkeypatch, nbytes: int) -> None:
     )
 
 
-def test_auto_cache_compares_all_splits_with_a_quarter_of_free_ram(monkeypatch) -> None:
+def test_auto_cache_compares_all_splits_with_half_of_free_ram(monkeypatch) -> None:
     closed: list[str] = []
     factory = lambda split: _Estimated(100, closed, split)  # noqa: E731
-    _available(monkeypatch, 4 * 300)
+    _available(monkeypatch, 2 * 300)
 
     args = _args()
     assert resolve_data_cache(args, factory) is True
@@ -170,13 +170,13 @@ def test_auto_cache_compares_all_splits_with_a_quarter_of_free_ram(monkeypatch) 
     assert args.data_cache_estimate_bytes == 300
     assert closed == ["train", "valid", "test"]
 
-    _available(monkeypatch, 4 * 300 - 4)
+    _available(monkeypatch, 2 * 300 - 2)
     assert resolve_data_cache(_args(), factory) is False
 
 
 def test_auto_cache_counts_one_copy_per_worker(monkeypatch) -> None:
     factory = lambda split: _Estimated(100, [], split)  # noqa: E731
-    _available(monkeypatch, 4 * 300)
+    _available(monkeypatch, 2 * 300)
     args = _args(num_workers=2)
     assert resolve_data_cache(args, factory) is False
     assert args.data_cache_estimate_bytes == 600
@@ -185,7 +185,7 @@ def test_auto_cache_counts_one_copy_per_worker(monkeypatch) -> None:
 def test_auto_cache_counts_one_copy_per_concurrent_trial(monkeypatch) -> None:
     """Each running tuning trial opens its own datasets, on top of its workers."""
     factory = lambda split: _Estimated(100, [], split)  # noqa: E731
-    _available(monkeypatch, 4 * 1200)
+    _available(monkeypatch, 2 * 1200)
     args = _args(num_workers=2, concurrent_trials=2)
     assert resolve_data_cache(args, factory) is True
     assert args.data_cache_estimate_bytes == 1200

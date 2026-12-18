@@ -76,7 +76,7 @@ available.
 | `--time-budget SECONDS` | Tuning time limit; default: unlimited. |
 
 `--data-cache auto` caches when the estimated samples, accounting for workers
-and concurrent trials, fit within 25% of available RAM. Caching follows
+and concurrent trials, fit within 50% of available RAM. Caching follows
 resampling, normalization, and adaptation; readers close before cached splits
 are used. With `off`, samples are computed on demand. The decision is recorded
 under `provenance.data_loading` in the manifest. Start with zero loader workers
@@ -269,7 +269,7 @@ values show the discretization floor on the same held-out grid; they need not
 be zero. Residual calculations are excluded from model inference timing.
 
 Steady-pipe predictions are scored on the dimensionless equation
-`-x u'' - u' - 4x = 0` (`x = r / R`, velocity divided by its centreline value),
+`-x u'' - u' - 4x = 0` (`x = r / R`, velocity divided by its centerline value),
 the transient equation at steady state. PhysicsInformer's meshless radial
 differences give the PDE residual, and a second-order one-sided derivative
 gives the centerline condition. The same stencil is the training loss of every

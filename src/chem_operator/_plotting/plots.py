@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -41,10 +42,48 @@ MODEL_STYLES = {
 
 STYLE_PATH = Path(__file__).parent / "styles" / "publication.mplstyle"
 
-def use_publication_style(*, use_tex: bool = False) -> None:
-    """Apply the bundled style, optionally using an external LaTeX installation."""
+FIGURE_FORMATS = ("png", "pdf", "svg")
+# Dropping the creation date makes re-plotting unchanged data rewrite identical files.
+_FORMAT_METADATA = {"pdf": {"CreationDate": None}, "svg": {"Date": None}}
+_formats: tuple[str, ...] = ("png",)
+
+
+def use_publication_style(*, use_tex: bool = False,
+                          formats: Sequence[str] = ("png",)) -> None:
+    """Apply the bundled style, optionally using an external LaTeX installation.
+
+    ``formats`` selects the file types every later plot is saved in (see
+    :func:`save_figure`); plot functions return the path in the first one.
+    """
+    global _formats
+    chosen = tuple(dict.fromkeys(formats))
+    unknown = sorted(set(chosen) - set(FIGURE_FORMATS))
+    if not chosen or unknown:
+        raise ValueError(f"formats must be one or more of {', '.join(FIGURE_FORMATS)}; "
+                         f"got {', '.join(chosen) or 'none'}.")
     plt.style.use(STYLE_PATH)
     plt.rcParams["text.usetex"] = use_tex
+    _formats = chosen
+
+
+def figure_paths(path: str | Path) -> tuple[Path, ...]:
+    """The files :func:`save_figure` writes for ``path``, one per selected format."""
+    path = Path(path)
+    return tuple(path.with_suffix(f".{fmt}") for fmt in _formats)
+
+
+def save_figure(figure, path: str | Path, **savefig_kwargs) -> Path:
+    """Save ``figure`` once per selected format, replacing the suffix of ``path``.
+
+    Formats are set by :func:`use_publication_style` and default to PNG only.
+    Returns the path written in the first selected format.
+    """
+    paths = figure_paths(path)
+    paths[0].parent.mkdir(parents=True, exist_ok=True)
+    for target in paths:
+        figure.savefig(target, metadata=_FORMAT_METADATA.get(target.suffix[1:]),
+                       **savefig_kwargs)
+    return paths[0]
 
 @dataclass(frozen=True, slots=True)
 class HistoryPanel:
@@ -138,8 +177,7 @@ def _plot_history(artifact_dir: Path, output_dir: Path) -> Path:
     axis.grid(alpha=0.25)
     axis.legend(fontsize=8, ncol=2)
     figure.tight_layout()
-    path = output_dir / "training_validation_loss.png"
-    figure.savefig(path, dpi=200)
+    path = save_figure(figure, output_dir / "training_validation_loss.png", dpi=200)
     plt.close(figure)
     return path
 
@@ -234,8 +272,7 @@ def _plot_reconstructions(
             if row == 0 and column == 0:
                 axis.legend(fontsize=8)
     figure.tight_layout()
-    path = output_dir / "test_reconstructions.png"
-    figure.savefig(path, dpi=200)
+    path = save_figure(figure, output_dir / "test_reconstructions.png", dpi=200)
     plt.close(figure)
     return path
 
@@ -369,8 +406,7 @@ def _plot_deeponet_run_reconstructions(
             if row == 0 and column == 0:
                 axis.legend(fontsize=8)
     figure.tight_layout()
-    path = output / "test_reconstructions.png"
-    figure.savefig(path, dpi=200)
+    path = save_figure(figure, output / "test_reconstructions.png", dpi=200)
     plt.close(figure)
     return path
 
@@ -586,9 +622,7 @@ def plot_experiment_histories(
         plt.close(figure)
         raise ValueError("No history values matched the requested panels.")
     figure.tight_layout()
-    destination = Path(output)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(destination, dpi=200)
+    destination = save_figure(figure, output, dpi=200)
     plt.close(figure)
     return destination
 
@@ -665,9 +699,7 @@ def plot_experiment_matrix(
     axis.grid(axis="y", alpha=0.25)
     axis.legend(fontsize=8)
     figure.tight_layout()
-    destination = Path(output)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(destination, dpi=200)
+    destination = save_figure(figure, output, dpi=200)
     plt.close(figure)
     return destination
 
@@ -697,6 +729,10 @@ def _format_unit_label(label: str, units: Mapping[str, str] | None, *, prefix: s
     text = label if prefix is None else prefix
     if unit.lower() in {"", "-", "1", "unknown", "none", "dimensionless"}:
         return text
+    if "$" not in unit:
+        # A bare caret is a LaTeX error under text.usetex; math-mode exponents
+        # render as superscripts with and without usetex.
+        unit = re.sub(r"\^(-?\d+)", r"$^{\1}$", unit)
     return f"{text} [{unit}]"
 
 
@@ -735,7 +771,9 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
             for j, (title, field) in enumerate((("Reference", reference[i]), ("Prediction", prediction[i]),
                                                ("Absolute error", np.abs(prediction[i] - reference[i])))):
                 options = {"vmin": low, "vmax": high} if j < 2 else {"cmap": "magma"}
-                artist = axes[i, j].pcolormesh(coordinates[0], coordinates[1], field.T, shading="auto", **options)
+                # Rasterized meshes keep PDF/SVG files small; axes and text stay vector.
+                artist = axes[i, j].pcolormesh(coordinates[0], coordinates[1], field.T, shading="auto",
+                                               rasterized=True, **options)
                 axes[i, j].set(title=f"{label}: {title}", xlabel=str(coordinate_names[0]), ylabel=str(coordinate_names[1]))
                 fig.colorbar(artist, ax=axes[i, j]).set_label(
                     _format_unit_label(str(label), units, prefix="|Error|" if j == 2 else None))
@@ -743,9 +781,7 @@ def plot_operator_fields(path, reference, prediction, labels, coordinates, coord
         for axis in axes.flat:
             set_log_xscale(axis, coordinates[0])
     fig.tight_layout()
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=160)
+    path = save_figure(fig, path, dpi=160)
     plt.close(fig)
     return path
 
@@ -808,10 +844,9 @@ def plot_operator_runs(run_paths, output_dir, *, cases=2, labels=None, xlog=Fals
     for run in runs:
         destination = output if len(runs) == 1 else output / run.manifest["model_id"] / run.path.name
         destination.mkdir(parents=True, exist_ok=True)
-        path = destination / "training_validation_loss.png"
-        plot_experiment_histories(
+        path = plot_experiment_histories(
             (run,),
-            output=path,
+            output=destination / "training_validation_loss.png",
             panels=(
                 HistoryPanel(("relative_l2", "normalized_relative_l2", "rollout_normalized_relative_l2"),
                              "Relative L2", yscale="auto"),
@@ -835,8 +870,7 @@ def plot_operator_runs(run_paths, output_dir, *, cases=2, labels=None, xlog=Fals
         axis.set_xticks(range(len(values)), list(values), rotation=15, ha="right", fontsize=7)
         axis.set(ylabel="Test relative L2 (physical units)")
         fig.tight_layout()
-        path = output / "comparison.png"
-        fig.savefig(path, dpi=160)
+        path = save_figure(fig, output / "comparison.png", dpi=160)
         plt.close(fig)
         saved.append(path)
     return tuple(saved)
@@ -1005,9 +1039,7 @@ def plot_tuning_comparison(
              ylabel=TUNING_METRIC_LABELS.get(metric, metric.replace("_", " ")))
     axis.legend(fontsize=8)
     figure.tight_layout()
-    destination = Path(output)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(destination, dpi=200)
+    destination = save_figure(figure, output, dpi=200)
     plt.close(figure)
     return destination
 
@@ -1057,8 +1089,6 @@ def plot_tuning_progress(
     axis.set(xlabel=f"Wall time ({tick_label})",
              ylabel=TUNING_METRIC_LABELS.get(metric, metric.replace("_", " ")))
     figure.tight_layout()
-    destination = Path(output)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(destination, dpi=200)
+    destination = save_figure(figure, output, dpi=200)
     plt.close(figure)
     return destination

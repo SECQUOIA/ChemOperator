@@ -1,6 +1,7 @@
 """Public interface for plotting saved experiment artifacts and runs."""
 
 from chem_operator._plotting.plots import (
+    FIGURE_FORMATS,
     HistoryPanel,
     member_plot_dirs,
     plot_deeponet_artifacts,
@@ -12,6 +13,7 @@ from chem_operator._plotting.plots import (
     plot_operator_runs,
     plot_tuning_comparison,
     plot_tuning_progress,
+    save_figure,
     set_log_xscale,
     use_publication_style,
 )
@@ -24,6 +26,7 @@ from chem_operator._plotting.runs import (
 )
 
 __all__ = [
+    "FIGURE_FORMATS",
     "HistoryPanel",
     "add_plot_run_arguments",
     "comparison_groups",
@@ -39,6 +42,7 @@ __all__ = [
     "plot_tuning_comparison",
     "plot_tuning_progress",
     "print_plot_paths",
+    "save_figure",
     "select_plot_runs",
     "set_log_xscale",
     "use_publication_style",

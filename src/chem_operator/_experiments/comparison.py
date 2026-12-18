@@ -107,7 +107,7 @@ class RunArtifacts:
 
     @property
     def best_member(self) -> RunArtifacts:
-        """The seed member with the lowest final validation loss.
+        """The seed member whose kept checkpoint scored lowest on validation.
 
         See :func:`best_validation_member`; plots that show one seed's
         predictions use this member rather than :attr:`representative`.
@@ -185,7 +185,8 @@ def _split_aliases(split: str) -> frozenset[str]:
     return frozenset({split})
 
 
-# Validation metrics tried in order when choosing a run's best seed member.
+# Validation metrics tried in order when choosing a run's best seed member
+# from runs that predate a recorded checkpoint metric or best epoch.
 SEED_SELECTION_METRICS = ("objective", "relative_l2")
 
 
@@ -199,18 +200,53 @@ def final_validation_value(member: RunArtifacts, metric: str) -> float | None:
     return max(events, key=lambda event: event.epoch).value
 
 
-def best_validation_member(run: RunArtifacts) -> RunArtifacts:
-    """Pick the seed member with the lowest final validation loss.
+def _validation_value_at(member: RunArtifacts, metric: str, epoch: int) -> float | None:
+    aliases = _split_aliases("val")
+    for event in member.history:
+        if event.metric == metric and event.split in aliases and event.epoch == epoch:
+            return event.value
+    return None
 
-    Uses the first of :data:`SEED_SELECTION_METRICS` that every member
-    recorded (validation ``objective``, else ``relative_l2``), taken at each
-    member's last epoch; test metrics are never consulted. Ties keep the
-    earlier member. Falls back to
-    :attr:`RunArtifacts.representative` when no metric is shared.
+
+def kept_validation_value(member: RunArtifacts) -> tuple[str, float] | None:
+    """Return the checkpoint metric and its validation value at the kept epoch.
+
+    Reads ``checkpoint_metric`` and ``best_epoch`` from the manifest's
+    ``training_metadata``. The DeepONet trainer names its checkpoint metric
+    after the trained loss but records that loss as ``objective``, so
+    ``objective`` stands in when the named metric is not in the history.
+    Returns ``None`` when either field is missing or no value was recorded.
+    """
+    metadata = member.manifest.get("training_metadata") or {}
+    metric = metadata.get("checkpoint_metric")
+    epoch = metadata.get("best_epoch")
+    if not metric or epoch is None:
+        return None
+    for name in (metric, "objective"):
+        value = _validation_value_at(member, name, int(epoch))
+        if value is not None:
+            return metric, value
+    return None
+
+
+def best_validation_member(run: RunArtifacts) -> RunArtifacts:
+    """Pick the seed member whose kept checkpoint scored lowest on validation.
+
+    Each member is scored by its checkpoint metric at its kept epoch (see
+    :func:`kept_validation_value`), when every member records the same
+    checkpoint metric. Otherwise, for older runs, it uses the first of
+    :data:`SEED_SELECTION_METRICS` that every member recorded, taken at each
+    member's last epoch. Test metrics are never consulted. Ties keep the
+    earlier member. Falls back to :attr:`RunArtifacts.representative` when
+    no metric is shared.
     """
     members = run.seed_members
     if len(members) == 1:
         return members[0]
+    kept = [kept_validation_value(member) for member in members]
+    if all(item is not None for item in kept) and len({item[0] for item in kept}) == 1:  # type: ignore[index]
+        values = [item[1] for item in kept]  # type: ignore[index]
+        return members[values.index(min(values))]
     for metric in SEED_SELECTION_METRICS:
         values = [final_validation_value(member, metric) for member in members]
         if any(value is None for value in values):

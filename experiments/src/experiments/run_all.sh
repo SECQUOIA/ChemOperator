@@ -15,9 +15,9 @@ set -- --tune --train --seeds 1 2 3 4 5 "$@"
 # python "$SCRIPT_DIR/cstr/fno.py" --data-cache off "$@"
 
 # needs to be reran. last run hit time budget
-# python "$SCRIPT_DIR/cstr/deeponet.py" --data-cache on "$@"
-# python "$SCRIPT_DIR/cstr/pod_deeponet.py" --data-cache on "$@"
-# python "$SCRIPT_DIR/cstr/fno.py" --data-cache on "$@"
+# python "$SCRIPT_DIR/cstr/deeponet.py" "$@"
+# python "$SCRIPT_DIR/cstr/pod_deeponet.py" "$@"
+# python "$SCRIPT_DIR/cstr/fno.py" "$@"
 
 # python "$SCRIPT_DIR/packed_bed_1d/deeponet.py" "$@"
 # python "$SCRIPT_DIR/packed_bed_1d/pod_deeponet.py" "$@"
@@ -39,9 +39,9 @@ set -- --tune --train --seeds 1 2 3 4 5 "$@"
 # python "$SCRIPT_DIR/pipe_flow/fno.py" "$@"
 
 # pipe flow variants
-python "$SCRIPT_DIR/pipe_flow/physics_deeponet.py" "$@"
-python "$SCRIPT_DIR/pipe_flow/physics_pod_deeponet.py" "$@"
-python "$SCRIPT_DIR/pipe_flow/physics_fno.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow/physics_deeponet.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow/physics_pod_deeponet.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow/physics_fno.py" "$@"
 
 # rollout, not needed for paper results
 # python "$SCRIPT_DIR/pipe_flow_transient/rollout_deeponet.py" "$@"
@@ -49,17 +49,17 @@ python "$SCRIPT_DIR/pipe_flow/physics_fno.py" "$@"
 # python "$SCRIPT_DIR/pipe_flow_transient/rollout_fno.py" "$@"
 
 # rollout variants
-python "$SCRIPT_DIR/pipe_flow_transient/rollout_physics_deeponet.py" "$@"
-python "$SCRIPT_DIR/pipe_flow_transient/rollout_physics_pod_deeponet.py" "$@"
-python "$SCRIPT_DIR/pipe_flow_transient/rollout_physics_fno.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow_transient/rollout_physics_deeponet.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow_transient/rollout_physics_pod_deeponet.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow_transient/rollout_physics_fno.py" "$@"
 
 # neuralop field fno, not needed for paper results
 # python "$SCRIPT_DIR/pipe_flow_transient/field_fno.py" "$@"
 
 # field
-python "$SCRIPT_DIR/pipe_flow_transient/field_physics_deeponet.py" "$@"
-python "$SCRIPT_DIR/pipe_flow_transient/field_physics_pod_deeponet.py" "$@"
-python "$SCRIPT_DIR/pipe_flow_transient/field_physics_fno.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow_transient/field_physics_deeponet.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow_transient/field_physics_pod_deeponet.py" "$@"
+# python "$SCRIPT_DIR/pipe_flow_transient/field_physics_fno.py" "$@"
 
 # python "$SCRIPT_DIR/q2d/deeponet.py" "$@"
 # python "$SCRIPT_DIR/q2d/pod_deeponet.py" "$@"

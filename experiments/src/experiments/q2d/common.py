@@ -300,11 +300,11 @@ def interpolate_fields(
     target_z: np.ndarray,
     target_r: np.ndarray,
 ) -> np.ndarray:
-    """Interpolate channel-first cell-centre fields on physical coordinates.
+    """Interpolate channel-first cell-center fields on physical coordinates.
 
-    Q2D meshes store cell centres whose axial extent depends on the mesh
+    Q2D meshes store cell centers whose axial extent depends on the mesh
     size, so resampling must use the stored coordinates rather than array
-    indices. Target points just outside the source centres hold the nearest
+    indices. Target points just outside the source centers hold the nearest
     value instead of extrapolating.
     """
     z, r = np.meshgrid(target_z, target_r, indexing="ij")
