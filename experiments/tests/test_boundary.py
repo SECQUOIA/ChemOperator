@@ -10,10 +10,6 @@ import experiments
 PACKAGE = Path(experiments.__file__).resolve().parent
 TESTS = Path(__file__).resolve().parent
 
-# (file, private name) pairs that experiments may still import until chem_operator
-# exposes a public equivalent; remove an entry once it is fixed.
-ALLOWED: set[tuple[str, str]] = set()
-
 
 def _is_private(dotted: str) -> bool:
     parts = dotted.split(".")
@@ -38,9 +34,5 @@ def _private_imports() -> set[tuple[str, str]]:
 
 
 def test_experiments_import_only_public_chem_operator_modules() -> None:
-    found = _private_imports()
-    unexpected = sorted(found - ALLOWED)
-    assert not unexpected, "\n".join(f"{label} imports {name}" for label, name in unexpected)
-    fixed = sorted(ALLOWED - found)
-    assert not fixed, "No longer imported; remove from ALLOWED:\n" + "\n".join(
-        f"{label} {name}" for label, name in fixed)
+    found = sorted(_private_imports())
+    assert not found, "\n".join(f"{label} imports {name}" for label, name in found)
