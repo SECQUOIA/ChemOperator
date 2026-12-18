@@ -622,6 +622,34 @@ def test_best_member_uses_final_validation_loss_not_test(tmp_path: Path) -> None
     assert load_run(parent).best_member.path == seeds / "2"
 
 
+def _set_kept(member_dir: Path, metric: str, best_epoch: int) -> None:
+    store = ArtifactStore(member_dir)
+    metadata = dict(store.read_manifest()["training_metadata"])
+    store.update_manifest(training_metadata={**metadata, "checkpoint_metric": metric,
+                                             "best_epoch": best_epoch})
+
+
+def test_best_member_uses_checkpoint_metric_at_kept_epoch(tmp_path: Path) -> None:
+    parent = _seed_group(tmp_path, "model_a", "group", stamp="2025-02-01T00:00:00+00:00")
+    seeds = parent / "seeds"
+    # Last-epoch objective favours seed 1; the kept epochs' checkpoint metric favours seed 3.
+    for seed, objective, kept in ((1, [1.0, 0.1], [0.3, 0.9]), (2, [1.0, 0.5], [0.2, 0.9]),
+                                  (3, [1.0, 0.9], [0.5, 0.1])):
+        _rewrite_validation(seeds / str(seed), "objective", objective)
+        _rewrite_validation(seeds / str(seed), "normalized_relative_l2", kept)
+        _set_kept(seeds / str(seed), "normalized_relative_l2", 1 if seed != 3 else 2)
+    assert load_run(parent).best_member.path == seeds / "3"
+
+    # A DeepONet's checkpoint metric is its loss term, recorded as objective.
+    for seed, best_epoch in ((1, 1), (2, 2), (3, 1)):
+        _set_kept(seeds / str(seed), "normalized_relative_l2_loss", best_epoch)
+    assert load_run(parent).best_member.path == seeds / "2"
+
+    # Members kept by different metrics fall back to the last-epoch objective.
+    _set_kept(seeds / "3", "normalized_relative_l2", 2)
+    assert load_run(parent).best_member.path == seeds / "1"
+
+
 def test_best_member_falls_back_without_shared_validation(tmp_path: Path) -> None:
     parent = _seed_group(tmp_path, "model_a", "group", stamp="2025-02-01T00:00:00+00:00")
     _rewrite_validation(parent / "seeds" / "2", "relative_l2", [])
