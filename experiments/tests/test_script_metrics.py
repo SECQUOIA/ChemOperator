@@ -3,7 +3,7 @@
 import math
 
 import torch
-from experiments.q2d.common import relative_l2_per_case
+from experiments.cmr.common import relative_l2_per_case
 
 from chem_operator.experiments import relative_l2_loss_term
 

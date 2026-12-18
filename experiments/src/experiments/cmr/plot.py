@@ -47,13 +47,13 @@ def plot_tolerance_superresolution(
 
     from chem_operator.experiments import OperatorTrainer, RunContext
     from chem_operator.normalization import normalizer_from_state_dict
-    from experiments.q2d.common import (
+    from experiments.cmr.common import (
         OUTPUT_CHANNELS,
         interpolate_fields,
         make_adapter,
         relative_l2_per_case,
     )
-    from experiments.q2d.fno import (
+    from experiments.cmr.fno import (
         complete_fno_evaluation,
         inference_latency,
         model_from_config,

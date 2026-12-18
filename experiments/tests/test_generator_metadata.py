@@ -11,6 +11,7 @@ from pathlib import Path
 import cantera as ct
 import h5py
 import numpy as np
+from experiments.cmr.dataset_generator import CMRSim, parse_q2d_grid_csv
 from experiments.cstr.dataset_generator import CSTRSim, NonIsothermalCSTRSim
 from experiments.pfr.dataset_generator import (
     PFRChainOfReactorsSim,
@@ -22,7 +23,6 @@ from experiments.pipe_flow.dataset_generator import HagenPoiseuillePipeFlowSim
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
-from experiments.q2d.dataset_generator import CMRSim, parse_q2d_grid_csv
 
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.utils import get_mechanism_file

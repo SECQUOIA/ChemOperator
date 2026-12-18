@@ -11,7 +11,7 @@ from chem_operator.experiments import (
     parse_operator_args,
     split_max_cases,
 )
-from experiments.q2d.common import (
+from experiments.cmr.common import (
     PROBLEM,
     deeponet_search_space,
     prepare_deeponet_data,

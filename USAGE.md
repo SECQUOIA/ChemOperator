@@ -32,7 +32,7 @@ for its case count and parameter ranges before running it.
 | [pipe_flow](experiments/src/experiments/pipe_flow/generate_dataset.py) | `deeponet`, `pod_deeponet`, `fno`, `physics_deeponet`, `physics_pod_deeponet`, `physics_fno` | `pipe_flow` |
 | [pipe_flow_transient](experiments/src/experiments/pipe_flow_transient/generate_dataset.py) | `field_fno`, `field_physics_fno`, `field_physics_deeponet`, `field_physics_pod_deeponet`, `rollout_deeponet`, `rollout_pod_deeponet`, `rollout_fno`, `rollout_physics_deeponet`, `rollout_physics_pod_deeponet`, `rollout_physics_fno` | `pipe_flow_transient` |
 | [pfr_heat](experiments/src/experiments/pfr_heat/generate_dataset.py) | `fno`, `deeponet_fno`, `pod_deeponet_fno` | `pfr_heat` |
-| [q2d](experiments/src/experiments/q2d/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
+| [q2d](experiments/src/experiments/cmr/generate_dataset.py) | `fno`, `tfno`, `uno`, `deeponet`, `pod_deeponet` | `q2d_cmr` |
 
 Defaults put data under `datasets/`, runs under
 `artifacts/runs/<problem_id>/<model_id>/<run-id>/`, and plots under
@@ -306,10 +306,10 @@ The resolution sweep uses the six meshes formed by axial sizes 14, 16, 18 and
 radial sizes 6, 8.
 
 ```bash
-uv run python experiments/src/experiments/q2d/generate_dataset.py --suite base --n-cases 100
-uv run python experiments/src/experiments/q2d/generate_dataset.py --suite resolution
-uv run python experiments/src/experiments/q2d/generate_dataset.py --suite tolerance
-uv run python experiments/src/experiments/q2d/fno.py --no-benchmark
+uv run python experiments/src/experiments/cmr/generate_dataset.py --suite base --n-cases 100
+uv run python experiments/src/experiments/cmr/generate_dataset.py --suite resolution
+uv run python experiments/src/experiments/cmr/generate_dataset.py --suite tolerance
+uv run python experiments/src/experiments/cmr/fno.py --no-benchmark
 ```
 
 Only FNO offers `--benchmark` / `--no-benchmark` (enabled by default), producing

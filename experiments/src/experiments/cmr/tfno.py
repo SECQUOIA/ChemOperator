@@ -10,7 +10,7 @@ from neuralop.models import TFNO
 from ray import tune
 
 from chem_operator.experiments import parse_operator_args
-from experiments.q2d.common import INPUT_CHANNELS, OUTPUT_CHANNELS, PROBLEM, run_model
+from experiments.cmr.common import INPUT_CHANNELS, OUTPUT_CHANNELS, PROBLEM, run_model
 
 MODEL_ID = "tfno"
 

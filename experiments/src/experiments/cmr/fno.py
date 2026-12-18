@@ -23,7 +23,7 @@ from chem_operator.experiments import (
 )
 from chem_operator.models import FNOAdapter
 from chem_operator.normalization import ZScoreNormalizer
-from experiments.q2d.common import (
+from experiments.cmr.common import (
     AMORTIZED_EVALUATION_COUNTS,
     INPUT_CHANNELS,
     LATENCY_REPEATS,

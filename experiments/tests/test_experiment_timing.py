@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from experiments.cmr import dataset_generator as q2d_generator
+from experiments.cmr.fno import offline_timings
 from experiments.cstr.dataset_generator import CSTRSim
 from experiments.pfr.dataset_generator import (
     PFRChainOfReactorsSim,
@@ -26,8 +28,6 @@ from experiments.pipe_flow_transient import common as transient
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
-from experiments.q2d import dataset_generator as q2d_generator
-from experiments.q2d.fno import offline_timings
 from torch import nn
 from torch.utils.data import Dataset
 
@@ -84,7 +84,7 @@ def test_simulators_keep_wall_time_as_solver_time_and_add_case_time(monkeypatch,
 
 
 def test_q2d_keeps_wall_time_end_to_end_and_adds_subprocess_time(monkeypatch, tmp_path):
-    tick_clock(monkeypatch, "q2d")
+    tick_clock(monkeypatch, "cmr")
     tutorial = q2d_generator.CMRSim().run_case(q2d_generator.CMRSim().make_case({})).metadata
     assert "solver_wall_time" not in tutorial
 
@@ -97,7 +97,7 @@ def test_q2d_keeps_wall_time_end_to_end_and_adds_subprocess_time(monkeypatch, tm
         )
         return subprocess.CompletedProcess(args=command, returncode=0, stdout="", stderr="")
 
-    tick_clock(monkeypatch, "q2d")
+    tick_clock(monkeypatch, "cmr")
     monkeypatch.setattr(q2d_generator.subprocess, "run", solver)
     sim = q2d_generator.CMRSim(solver_command=["solver"], work_root=tmp_path)
     metadata = sim.run_case(sim.make_case({})).metadata

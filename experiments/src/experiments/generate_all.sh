@@ -16,6 +16,6 @@ python "$SCRIPT_DIR/pfr_heat/generate_dataset.py"
 python "$SCRIPT_DIR/pipe_flow/generate_dataset.py"
 python "$SCRIPT_DIR/pipe_flow_transient/generate_dataset.py"
 
-python "$SCRIPT_DIR/q2d/generate_dataset.py" --suite base
-# python "$SCRIPT_DIR/q2d/generate_dataset.py" --suite resolution
-# python "$SCRIPT_DIR/q2d/generate_dataset.py" --suite tolerance
+python "$SCRIPT_DIR/cmr/generate_dataset.py" --suite base
+# python "$SCRIPT_DIR/cmr/generate_dataset.py" --suite resolution
+# python "$SCRIPT_DIR/cmr/generate_dataset.py" --suite tolerance

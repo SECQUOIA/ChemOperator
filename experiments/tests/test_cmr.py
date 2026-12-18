@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
-from experiments.q2d.dataset_generator import (
+from experiments.cmr.dataset_generator import (
     DEFAULT_TUTORIAL_CASES,
     CMRSim,
     compare_record_to_legacy_csv,
@@ -77,7 +77,7 @@ def test_grid_csv_parser_builds_coordinate_and_species_axes(tmp_path) -> None:
 def test_q2d_tolerance_interpolation_uses_physical_coordinates() -> None:
     """A linear field remains exact on a different cell-center mesh."""
     import torch
-    from experiments.q2d.common import interpolate_fields, relative_l2_per_case
+    from experiments.cmr.common import interpolate_fields, relative_l2_per_case
 
     z = np.array([0.5, 1.5, 2.5])
     r = np.array([0.25, 0.75, 1.25])

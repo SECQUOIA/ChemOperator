@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from chem_operator.datasets import SimulationDatasetGenerator
 from chem_operator.sampling import Constant, Grid, ParameterSpec, Uniform
 from experiments.paths import example_paths
-from experiments.q2d.dataset_generator import (
+from experiments.cmr.dataset_generator import (
     CMRSim,
     default_docker_solver_command,
 )

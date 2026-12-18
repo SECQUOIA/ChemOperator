@@ -532,7 +532,7 @@ docker build \
 Then configure the simulator:
 
 ```python
-from experiments.q2d.dataset_generator import (
+from experiments.cmr.dataset_generator import (
     CMRSim,
     default_docker_solver_command,
 )
@@ -552,8 +552,8 @@ Bundled tutorial outputs can be checked without Docker; pass `--radial-grid`
 to run the Docker-backed validation cases instead:
 
 ```bash
-uv run python experiments/src/experiments/q2d/validate_solver.py
-uv run python experiments/src/experiments/q2d/validate_solver.py --radial-grid --lumen-points 3
+uv run python experiments/src/experiments/cmr/validate_solver.py
+uv run python experiments/src/experiments/cmr/validate_solver.py --radial-grid --lumen-points 3
 ```
 
 Alternatively, set `CHEM_OPERATOR_Q2D_SOLVER_COMMAND`. The command may contain
@@ -649,4 +649,4 @@ Test, static-analysis, and code-style instructions are in
   solved at multiple resolutions.
 
 Q2D-specific work is tracked in
-[`experiments/src/experiments/q2d/TODO_fno.md`](experiments/src/experiments/q2d/TODO_fno.md).
+[`experiments/src/experiments/cmr/TODO_fno.md`](experiments/src/experiments/cmr/TODO_fno.md).

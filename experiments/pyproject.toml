@@ -16,7 +16,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"experiments.q2d" = ["q2d_input_schema.tsv"]
+"experiments.cmr" = ["q2d_input_schema.tsv"]
 
 [tool.pytest.ini_options]
 # Script and dataset-generator tests. The library's tests live in tests/ and use the

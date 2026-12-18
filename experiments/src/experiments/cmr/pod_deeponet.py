@@ -14,7 +14,7 @@ from chem_operator.experiments import (
 )
 from chem_operator.models import PODTransform, fit_incremental_pod_dataset
 from chem_operator.normalization import ZScoreNormalizer
-from experiments.q2d.common import (
+from experiments.cmr.common import (
     PROBLEM,
     deeponet_data,
     deeponet_search_space,

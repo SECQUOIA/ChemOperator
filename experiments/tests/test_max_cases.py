@@ -11,11 +11,11 @@ import sys
 
 import pytest
 import torch
+from experiments.cmr import common as q2d
 from experiments.pfr_heat import common as pfr_heat
 from experiments.pipe_flow import common as pipe_flow
 from experiments.pipe_flow import physics_data
 from experiments.pipe_flow_transient import common as transient
-from experiments.q2d import common as q2d
 from torch.utils.data import Subset
 
 from chem_operator.experiments import (
@@ -55,7 +55,7 @@ def _differs(first, second) -> bool:
 
 
 def test_q2d_normalizer_fits_the_selected_training_cases(operator_data_dir) -> None:
-    path = operator_data_dir("q2d") / f"{q2d.PROBLEM_ID}_train.h5"
+    path = operator_data_dir("cmr") / f"{q2d.PROBLEM_ID}_train.h5"
     normalizer, _, _ = q2d.fit_normalizer(path, SELECTED)
     full = q2d.raw_dataset(path)
     try:

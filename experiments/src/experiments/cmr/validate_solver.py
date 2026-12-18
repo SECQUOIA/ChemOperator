@@ -15,7 +15,7 @@ from chem_operator.datasets import SimulationRecord
 # pylint: disable=too-many-locals
 # Import experiments before Matplotlib: the package sets MPLBACKEND/MPLCONFIGDIR.
 from experiments.paths import example_paths
-from experiments.q2d.dataset_generator import (
+from experiments.cmr.dataset_generator import (
     CMRSim,
     compare_record_to_legacy_csv,
     default_docker_solver_command,

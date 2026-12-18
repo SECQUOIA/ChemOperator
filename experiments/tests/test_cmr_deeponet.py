@@ -10,8 +10,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import torch
-from experiments.q2d import common, deeponet, fno, plot, pod_deeponet
-from experiments.q2d.dataset_generator import CMRSim
+from experiments.cmr import common, deeponet, fno, plot, pod_deeponet
+from experiments.cmr.dataset_generator import CMRSim
 
 from chem_operator.datasets import SimulationDatasetGenerator, SimulationRecord
 from chem_operator.experiments import (
