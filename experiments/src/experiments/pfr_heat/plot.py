@@ -129,7 +129,7 @@ def plot_wall_field_profiles(run_path, output_dir, cases=2):
         axes[1, 0].set_ylim(low, high)
         axes[1, 0].set_xlim(z[0], z[-1])
 
-        axes[0, 0].set_ylabel("$r/R_i$")
+        axes[0, 0].set_ylabel(r"$\eta = r/R_i$")
         axes[1, 0].set_ylabel("$F_i$ [mol/s]")
         axes[1, 0].legend(fontsize=8)
 
