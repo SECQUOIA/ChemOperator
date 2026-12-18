@@ -73,6 +73,35 @@ def test_steady_table_requires_current_residual_scale(tmp_path: Path, records) -
         assert exporter["run_residual"](tmp_path / "manifest.json", metrics) == pytest.approx(0.578125)
 
 
+def test_reference_residual_table_has_one_row_per_group() -> None:
+    """Each problem and residual group gets one reference residual, which its runs must agree on."""
+    import runpy
+
+    import pandas as pd
+
+    exporter = runpy.run_path(str(Path(__file__).resolve().parents[2] / "paper/export_model_tables.py"))
+    reference_metric = exporter["reference_metric"]
+    assert reference_metric("recursive_shared_pde_residual_mse") == "reference_shared_pde_residual_mse"
+    assert reference_metric("shared_pde_residual_mse_v2") == "reference_shared_pde_residual_mse_v2"
+    assert reference_metric("species_pde_loss") == "reference_species_pde_loss"
+    residual, reference = exporter["RESIDUAL"], exporter["REFERENCE_RESIDUAL"]
+    frame = pd.DataFrame.from_records([
+        ("pipe_flow_transient", "field_physics_fno_data", 0.5, 2e-4),
+        ("pipe_flow_transient", "field_physics_deeponet_physics", 0.03, 2e-4),
+        ("pipe_flow_transient", "rollout_physics_fno_data", 40.0, 1.9e-4),
+        ("pfr_heat", "fno_physics", 0.025, 0.0375),
+    ], columns=["problem_id", "model_id", residual, reference])
+    table = exporter["render_physics_reference_table"](frame)
+    assert r"Steady pipe & All & - & - \\" in table
+    assert r"Field models & $2.00\times10^{-4}$ & $3.00\times10^{-2}$ -- $5.00\times10^{-1}$ \\" in table
+    assert r"Rollouts & $1.90\times10^{-4}$ & $4.00\times10^{1}$ \\" in table
+    assert r"PFR with wall & All & $3.75\times10^{-2}$ & $2.50\times10^{-2}$ \\" in table
+
+    frame.loc[1, reference] = 3e-4
+    with pytest.raises(ValueError, match="differ between runs"):
+        exporter["render_physics_reference_table"](frame)
+
+
 def test_steady_pipe_shared_residuals_and_evaluators(tmp_path: Path) -> None:
     """The steady pipe stencil scores the dimensionless equation and reports reference baselines."""
     sim = HagenPoiseuillePipeFlowSim()

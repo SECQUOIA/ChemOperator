@@ -28,12 +28,15 @@ the run picks to reach the script's variance threshold, so the search-space
 tables label it "auto". The test residual of a data/physics model pair
 is the unweighted sum of a run's physics loss terms on the test split,
 averaged over its seed members, and is left blank when a run does not record
-them.
+them. The reference residual is the same sum for the reference solution on the
+same stencil. It does not depend on the model, so the reference table has one
+row per problem and residual group, next to the range of the models' residuals.
 """
 from __future__ import annotations
 
 import argparse
 import ast
+import collections
 import csv
 import dataclasses
 import itertools
@@ -763,6 +766,23 @@ RESIDUAL_METRICS = {
     for problem, stem, _, metrics in PHYSICS_COMPARISONS
     for variant in ("data", "physics")
 }
+REFERENCE_RESIDUAL = "Reference residual on test set"
+# Row label of a residual group, used when a problem has more than one. The
+# transient field models and rollouts don't score the same time steps, so
+# their reference residuals differ slightly.
+RESIDUAL_GROUP_LABELS = {SHARED_RESIDUALS: "Field models", RECURSIVE_SHARED_RESIDUALS: "Rollouts"}
+# Runs of one problem and group score the same reference solution; they may
+# differ only by float32 summation order.
+REFERENCE_RESIDUAL_RTOL = 1e-4
+
+
+def reference_metric(metric: str) -> str:
+    """Name the reference solution's counterpart of a model residual metric.
+
+    Rollouts score their recursive trajectories, but the reference has only one
+    trajectory, so ``recursive_shared_*`` maps to ``reference_shared_*``.
+    """
+    return "reference_" + metric.removeprefix("recursive_")
 
 
 def _case_wall_times(path: Path) -> list[float]:
@@ -1121,7 +1141,11 @@ def build_model_dataframe(
         if (problem, model) in runs:
             record.update(run_metrics(runs[(problem, model)]))
             if (problem, model) in RESIDUAL_METRICS:
-                record[RESIDUAL] = run_residual(runs[(problem, model)], RESIDUAL_METRICS[(problem, model)])
+                metrics = RESIDUAL_METRICS[(problem, model)]
+                record[RESIDUAL] = run_residual(runs[(problem, model)], metrics)
+                record[REFERENCE_RESIDUAL] = run_residual(
+                    runs[(problem, model)], tuple(map(reference_metric, metrics))
+                )
             for name, value in run_best_config(runs[(problem, model)]).items():
                 config_variables.setdefault(best_config_column(name))
                 record[best_config_column(name)] = value
@@ -1134,7 +1158,8 @@ def build_model_dataframe(
     columns = ["problem_id", "model_id", "Problem", "Dimension", "Task", "Model",
                "Model Library", ERROR, ERROR_STD, NORMALIZED_ERROR, NORMALIZED_ERROR_STD,
                ONE_STEP_ERROR, ONE_STEP_ERROR_STD, SEEDS, PARAMETERS, MAX_PARAMETERS,
-               TUNE_EPOCHS, TRAIN_EPOCHS, EPOCH_TIME, RESIDUAL, DATA_TIME, PREP_TIME,
+               TUNE_EPOCHS, TRAIN_EPOCHS, EPOCH_TIME, RESIDUAL, REFERENCE_RESIDUAL,
+               DATA_TIME, PREP_TIME,
                TUNE_TIME, TRAIN_TIME, TUNE_TRAIN_TIME, PREP_TUNE_TRAIN_TIME, OFFLINE_TIME,
                REFERENCE_TIME, BREAKEVEN, INFERENCE_TIME, *variables, *config_variables]
     frame = pd.DataFrame.from_records(records, columns=columns)
@@ -1413,6 +1438,55 @@ def render_physics_residual_table(frame: pd.DataFrame) -> str:
     )
 
 
+def render_physics_reference_table(frame: pd.DataFrame) -> str:
+    """Render the reference solution's test residual next to the models' range.
+
+    The reference is summed over the same terms as the model residuals in
+    ``physics_comparison_residual.tex``. It doesn't depend on the model, so
+    there is one row per problem and residual group: the mean over the runs
+    that record it, which must agree to ``REFERENCE_RESIDUAL_RTOL``. The range
+    covers the data and physics variants of the group's models. Cells without
+    runs show ``-``.
+    """
+    rows = frame.set_index(["problem_id", "model_id"])
+    groups: dict[tuple[str, tuple[str, ...]], list[tuple[str, str]]] = {}
+    for problem, stem, _, metrics in PHYSICS_COMPARISONS:
+        groups.setdefault((problem, metrics), []).extend(
+            (problem, f"{stem}_{variant}") for variant in ("data", "physics")
+        )
+    group_counts = collections.Counter(problem for problem, _ in groups)
+    lines = [
+        r"\begin{tabular}{@{}llrr@{}}",
+        r"\toprule",
+        r"Problem & Models & Reference residual & Model residual range \\",
+    ]
+    previous = None
+    for (problem, metrics), keys in groups.items():
+        selected = rows.reindex(keys)
+        references = selected[REFERENCE_RESIDUAL].dropna()
+        if len(references) and not math.isclose(
+            references.min(), references.max(), rel_tol=REFERENCE_RESIDUAL_RTOL
+        ):
+            raise ValueError(
+                f"{problem}: reference residuals {references.min()!r} to {references.max()!r} "
+                "differ between runs; were they evaluated on different test data?"
+            )
+        low, high = selected[RESIDUAL].min(), selected[RESIDUAL].max()
+        span = (format_scientific(low) if pd.isna(low) or low == high else
+                f"{format_scientific(low)} -- {format_scientific(high)}")
+        if problem != previous:
+            lines.append(r"\midrule")
+        lines.append(" & ".join([
+            latex_text(PROBLEM_NAMES[problem]) if problem != previous else "",
+            RESIDUAL_GROUP_LABELS[metrics] if group_counts[problem] > 1 else "All",
+            format_scientific(references.mean() if len(references) else math.nan),
+            span,
+        ]) + r" \\")
+        previous = problem
+    lines.extend([r"\bottomrule", r"\end{tabular}", ""])
+    return "\n".join(lines)
+
+
 def render_rollout_table(frame: pd.DataFrame) -> str:
     """Render each rollout model's one-step and full-rollout test errors.
 
@@ -1641,6 +1715,7 @@ def export_tables(
         (model_dir / "inference_latency_comparison.tex", render_latency_table(frame)),
         (model_dir / "physics_comparison.tex", render_physics_table(frame)),
         (model_dir / "physics_comparison_residual.tex", render_physics_residual_table(frame)),
+        (model_dir / "physics_reference_residual.tex", render_physics_reference_table(frame)),
         (model_dir / "rollout_errors.tex", render_rollout_table(frame)),
         (model_dir / "breakeven_evaluations.tex", render_comparison_table(frame, BREAKEVEN)),
         (search_dir / "deeponet_architecture_search.tex",
@@ -1652,7 +1727,7 @@ def export_tables(
         paths.append(path)
     # One-step errors exist only for rollouts, which the model comparison does not select.
     excluded = {"problem_id", "model_id", "Problem", "Dimension", "Model", *ERROR_STDS.values(),
-                ONE_STEP_ERROR, SEEDS, REFERENCE_TIME, BREAKEVEN, RESIDUAL}
+                ONE_STEP_ERROR, SEEDS, REFERENCE_TIME, BREAKEVEN, RESIDUAL, REFERENCE_RESIDUAL}
     for column in frame.columns:
         if column in excluded:
             continue
