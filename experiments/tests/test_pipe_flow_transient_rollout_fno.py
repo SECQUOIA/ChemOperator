@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from contextlib import ExitStack
 from pathlib import Path
@@ -58,9 +59,16 @@ def config():
     }
 
 
-def test_search_space_includes_fno_architecture_keys():
+def test_every_searched_architecture_builds_and_runs():
+    """Each FNO architecture the tuner can sample builds a model that maps a batch."""
     space = search_space()
-    assert {"modes", "hidden_channels", "n_layers"} <= set(space)
+    sampled = {key: value.sample() if hasattr(value, "sample") else value
+               for key, value in space.items()}
+    architectures = [space[key].categories for key in ("modes", "hidden_channels", "n_layers")]
+    for modes, hidden_channels, n_layers in itertools.product(*architectures):
+        model = RolloutFNO({**sampled, "modes": modes, "hidden_channels": hidden_channels,
+                            "n_layers": n_layers}, 8)
+        assert model(torch.zeros(2, 15), torch.zeros(2, 8)).shape == (2, 8)
 
 
 def test_forward_maps_branch_features_to_next_profile(data_dir):
