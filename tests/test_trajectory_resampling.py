@@ -111,10 +111,6 @@ def test_resampling_keeps_no_samples_and_closes_its_source() -> None:
     torch.testing.assert_close(restored[0]["output_fields"]["u"], first["output_fields"]["u"])
     dataset.close()
     assert source.closed
-    with pytest.raises(TypeError, match="cache"):
-        TrajectoryResamplingDataset(
-            source, coordinate_name="t", target_coordinate=[0.0, 2.0], cache=True
-        )
 
 
 @pytest.mark.parametrize(

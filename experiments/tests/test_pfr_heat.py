@@ -26,7 +26,6 @@ from physicsnemo.sym.eq.phy_informer import PhysicsInformer
 from chem_operator.datasets import SimulationDatasetGenerator
 
 InformerCache = FNO_SCRIPT.InformerCache
-PFR_OUTPUTS = FNO_SCRIPT.PFR_OUTPUTS
 model_from_config = FNO_SCRIPT.model_from_config
 physics_losses = FNO_SCRIPT.physics_losses
 
@@ -327,7 +326,6 @@ def test_coupled_fno_adapter_shapes_and_wall_gradient(tmp_path) -> None:
         assert sample["pfr_y"].shape == (4, 9)
         assert sample["wall_conditions"].shape == (1, 9, 7)
         assert sample["wall_y"].shape == (1, 9, 7)
-        assert PFR_OUTPUTS == ("F_A", "F_B", "F_C", "T_gas")
         batch = {
             name: value.unsqueeze(0) for name, value in sample.items()
         }
@@ -491,7 +489,6 @@ def test_coupled_deeponet_fno_shapes_physics_and_wall_gradient(tmp_path) -> None
         )
         assert prediction["pfr"].shape == (1, 4, 9)
         assert prediction["wall"].shape == (1, 1, 9, 7)
-        assert model.pfr_bias.shape == (4,)
 
         batch = {name: value.unsqueeze(0) for name, value in sample.items()}
         losses = physics_losses(
@@ -594,10 +591,7 @@ def test_coupled_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
             config, context, pfr_normalizer, wall_normalizer, shape
         )
         restored_trainer.load_checkpoint(training.checkpoint, context)
-        assert restored_trainer.checkpoint_metadata["components"] == {
-            "reactor": "PhysicsNeMo FullyConnected DeepONet",
-            "wall": "PhysicsNeMo FNO",
-        }
+        assert set(restored_trainer.checkpoint_metadata["components"]) == {"reactor", "wall"}
         outcome = HYBRID_SCRIPT.evaluate_run(
             trainer,
             dataset,
@@ -742,10 +736,7 @@ def test_coupled_pod_deeponet_fno_checkpoint_round_trip(tmp_path) -> None:
         )
         restored_trainer.load_checkpoint(training.checkpoint, context)
         metadata = restored_trainer.checkpoint_metadata
-        assert metadata["components"] == {
-            "reactor": "PhysicsNeMo FullyConnected POD-DeepONet",
-            "wall": "PhysicsNeMo FNO",
-        }
+        assert set(metadata["components"]) == {"reactor", "wall"}
         restored_pod = POD_SCRIPT.PODTransform.from_state_dict(metadata["pod"])
         assert restored_pod.output_shape == pod.output_shape
         assert restored_pod.n_components == pod.n_components

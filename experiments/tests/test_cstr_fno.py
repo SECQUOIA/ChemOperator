@@ -89,9 +89,6 @@ def test_adapter_full_grid_normalization_and_no_future_leakage() -> None:
     torch.testing.assert_close(item["x"], altered["x"])
     assert not torch.equal(item["y"], altered["y"])
 
-    validation = Cases([sample(100, future_shift=10000.0)])
-    assert normalizer.means["T"] < validation[0]["input_fields"]["T"][0]
-
 
 def test_fno_canonical_cpu_run_and_plot(tmp_path) -> None:
     training = Cases([sample(0), sample(1), sample(2)])

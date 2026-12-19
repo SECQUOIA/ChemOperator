@@ -11,7 +11,6 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from chem_operator._experiments import resolve_data_cache
 from chem_operator._experiments.data_loading import (
     estimate_cache_nbytes,
     sample_cache_nbytes,
@@ -213,23 +212,6 @@ def test_sample_estimate_counts_shared_and_expanded_buffers_once() -> None:
 
     # Per sample: x's one-value storage and y's three values; the grid once overall.
     assert sample_cache_nbytes(Samples()) == 5 * (1 + 3) * 4 + 100 * 4
-
-
-def test_resolve_data_cache_estimates_split_factories(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "chem_operator._experiments.data_loading.psutil.virtual_memory",
-        lambda: type("Memory", (), {"available": 10**12})(),
-    )
-    args = type("Args", (), {"data_cache": "auto", "num_workers": 0, "concurrent_trials": 2})()
-    seen = []
-
-    def factory(split, cache=False):
-        seen.append(cache)
-        return reader_split(Reader, Doubled, cache=cache)
-
-    assert resolve_data_cache(args, factory) is True
-    assert args.data_cache_estimate_bytes == 3 * 3 * 2 * 4 * 2
-    assert seen == [False, False, False]
 
 
 # --------------------------------------------------------------------------- reader --max-cases

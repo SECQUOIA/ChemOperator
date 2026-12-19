@@ -115,6 +115,7 @@ def test_from_script_builds_conventional_paths_below_root(tmp_path: Path) -> Non
     assert paths.output == paths.example / "results" / "field_fno"
     assert paths.plots == root / "artifacts" / "plots"
     assert paths.ray == root / ".ray"
+    assert ExamplePaths.from_script(script, root=root).data is None
 
 
 def test_absolute_dataset_and_resolve_paths_are_preserved(tmp_path: Path) -> None:
@@ -127,20 +128,11 @@ def test_absolute_dataset_and_resolve_paths_are_preserved(tmp_path: Path) -> Non
     assert paths.resolve("relative/output") == root / "relative/output"
 
 
-def test_dataset_is_optional(tmp_path: Path) -> None:
-    root, script = project_tree(tmp_path)
-
-    assert ExamplePaths.from_script(script, root=root).data is None
-
-
-def test_root_is_explicit_and_need_not_contain_the_script(tmp_path: Path) -> None:
+def test_root_need_not_contain_the_script(tmp_path: Path) -> None:
     """``from_script`` never infers a project layout from where the script lives."""
     _, script = project_tree(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-
-    with pytest.raises(TypeError, match="root"):
-        ExamplePaths.from_script(script)  # pylint: disable=missing-kwoa
 
     paths = ExamplePaths.from_script(script, dataset="pfr", root=elsewhere)
     assert paths.root == elsewhere

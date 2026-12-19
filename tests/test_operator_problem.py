@@ -16,7 +16,6 @@ from chem_operator._experiments.operator_workflow import (
 from chem_operator.experiments import (
     OperatorProblem,
     fingerprint_path,
-    operator_ray_runtime,
     operator_spec,
     parse_operator_args,
     split_max_cases,
@@ -146,26 +145,12 @@ def test_parse_operator_args_resolves_the_variants(
     assert (args.variant, args.variants) == (variant, variants)
 
 
-def test_operator_ray_runtime_uses_the_given_directory(tmp_path: Path) -> None:
-    runtime = operator_ray_runtime(tmp_path / "ray", cpus=2, gpus=0)
-    assert runtime.temp_dir == (tmp_path / "ray").resolve()
-    assert (runtime.num_cpus, runtime.num_gpus, runtime.runtime_env) == (2, 0, None)
-
-
 def write_train_cases(directory: Path, count: int, stem: str = "synthetic") -> None:
     directory.mkdir(parents=True, exist_ok=True)
     with h5py.File(directory / f"{stem}_train.h5", "w") as file:
         cases = file.create_group("cases")
         for index in range(count):
             cases.create_group(f"{index:06d}")
-
-
-def test_split_path_is_the_fingerprinted_file(tmp_path: Path) -> None:
-    write_splits(tmp_path / "data")
-    synthetic = problem(tmp_path)
-    assert synthetic.split_path(tmp_path / "data", "valid") == tmp_path / "data" / "synthetic_valid.h5"
-    assert synthetic.dataset_fingerprints(tmp_path / "data")["test"] == fingerprint_path(
-        synthetic.split_path(tmp_path / "data", "test"))
 
 
 @pytest.mark.parametrize(

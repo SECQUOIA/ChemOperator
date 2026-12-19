@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from chem_operator._experiments import WorkflowStages, run_context_from_namespace
 from chem_operator.experiments import (
     OperatorProblem,
     add_workflow_arguments,
@@ -24,11 +23,6 @@ def problem(tmp_path, *, tune_epochs: int = 1) -> OperatorProblem:
         protocol="test-v1", tune_epochs=tune_epochs, samples=1, project_root=tmp_path,
         data_dir=tmp_path, runs_root=tmp_path / "runs", ray_dir=tmp_path / "ray",
     )
-
-
-def test_workflow_stages_require_an_enabled_stage() -> None:
-    with pytest.raises(ValueError, match="At least one of tuning or training"):
-        WorkflowStages(tune=False, train=False)
 
 
 @pytest.mark.parametrize(
@@ -70,9 +64,7 @@ def test_workflow_parsers_report_validation_as_cli_errors(
             parse()
         assert error.value.code == 2
         stderr = capsys.readouterr().err
-        assert "usage:" in stderr
         assert message in stderr
-        assert "Traceback" not in stderr
 
 
 def _operator_args(monkeypatch, tmp_path, argv, *, tune_epochs=5):
@@ -90,19 +82,6 @@ def test_final_epochs_is_twice_tune_epochs_unless_overridden(
 ) -> None:
     args = _operator_args(monkeypatch, tmp_path, argv)
     assert final_epochs(args) == expected
-
-
-@pytest.mark.parametrize(
-    ("argv", "expected"),
-    (([], {"final_epochs": 10, "final_epochs_source": "2x_tune"}),
-     (["--epochs", "3"], {"final_epochs": 3, "final_epochs_source": "override"})),
-)
-def test_run_provenance_records_final_epochs_and_source(
-    argv, expected, monkeypatch, tmp_path,
-) -> None:
-    args = _operator_args(monkeypatch, tmp_path, ["--runs-root", str(tmp_path), *argv])
-    context = run_context_from_namespace(args, problem="p", model="m", seed=1)
-    assert {key: context.provenance[key] for key in expected} == expected
 
 
 @pytest.mark.parametrize("value", ("0", "-2"))

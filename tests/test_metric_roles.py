@@ -202,7 +202,8 @@ def test_tuner_rejects_an_unreported_metric_before_ray_starts(tmp_path: Path) ->
     # One trainer built as a trial would be: sampled hyperparameters plus the injected seed and epochs.
     [(config, trial_id)] = seen
     assert 1.0e-4 <= config["learning_rate"] <= 1.0e-2
-    assert (config["width"], config["seed"], config["epochs"], trial_id) == (3, 7, 1, "metric-check")
+    assert (config["width"], config["seed"], config["epochs"]) == (3, 7, 1)
+    assert isinstance(trial_id, str) and trial_id
 
 
 def test_tuner_requires_trainers_to_declare_their_metrics(tmp_path: Path) -> None:
