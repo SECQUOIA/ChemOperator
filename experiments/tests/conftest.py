@@ -38,8 +38,8 @@ def _records(problem, start):
                                else module.sample(index))
             for index in range(start, start + 3)
         ]
-    if problem == "q2d":
-        from test_q2d_deeponet import record
+    if problem == "cmr":
+        from test_cmr_deeponet import record
 
         return [record(0.1 * index) for index in range(start, start + 3)]
     if problem == "pfr_heat":

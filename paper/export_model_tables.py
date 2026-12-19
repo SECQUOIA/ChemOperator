@@ -265,11 +265,11 @@ SEARCH_SPACE_SPECS: tuple[SearchSpaceSpec, ...] = (
         "pfr_heat/pod_deeponet_fno.py",
         ("physics", SimpleNamespace(n_components=0)),
     ),
-    ("q2d_cmr", "fno", "q2d/fno.py", ()),
-    # ("q2d_cmr", "tfno", "q2d/tfno.py", ()),
-    # ("q2d_cmr", "uno", "q2d/uno.py", ()),
-    ("q2d_cmr", "deeponet", "q2d/deeponet.py", ()),
-    ("q2d_cmr", "pod_deeponet", "q2d/pod_deeponet.py", (0,)),
+    ("q2d_cmr", "fno", "cmr/fno.py", ()),
+    # ("q2d_cmr", "tfno", "cmr/tfno.py", ()),
+    # ("q2d_cmr", "uno", "cmr/uno.py", ()),
+    ("q2d_cmr", "deeponet", "cmr/deeponet.py", ()),
+    ("q2d_cmr", "pod_deeponet", "cmr/pod_deeponet.py", (0,)),
     ("packed_bed_1d", "deeponet", "packed_bed_1d/deeponet.py", ()),
     ("packed_bed_1d", "pod_deeponet", "packed_bed_1d/pod_deeponet.py", (0,)),
     ("packed_bed_1d", "fno", "packed_bed_1d/fno.py", ()),
@@ -477,9 +477,9 @@ MODEL_BUILDERS = {
             "pipe_flow.physics_pod_deeponet").model_from_config(c, _checkpoint_pod(p), d)
         for variant in ("data", "physics")
     },
-    ("q2d_cmr", "fno"): lambda c, p, d: _script("q2d.fno").model_from_config(c, d),
-    # ("q2d_cmr", "tfno"): lambda c, p, d: _script("q2d.tfno").model_from_config(c, d),
-    # ("q2d_cmr", "uno"): lambda c, p, d: _script("q2d.uno").model_from_config(c, d),
+    ("q2d_cmr", "fno"): lambda c, p, d: _script("cmr.fno").model_from_config(c, d),
+    # ("q2d_cmr", "tfno"): lambda c, p, d: _script("cmr.tfno").model_from_config(c, d),
+    # ("q2d_cmr", "uno"): lambda c, p, d: _script("cmr.uno").model_from_config(c, d),
     **{
         ("pipe_flow_transient", f"field_physics_fno_{variant}"): lambda c, p, d: _script(
             "pipe_flow_transient.field_physics_fno").model_from_config(c, d)

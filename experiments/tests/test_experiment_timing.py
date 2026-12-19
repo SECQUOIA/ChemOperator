@@ -1,4 +1,4 @@
-"""Generator wall times, rollout and pfr_heat inference timing, and the Q2D cost model's shared costs."""
+"""Generator wall times, rollout and pfr_heat inference timing, and the CMR cost model's shared costs."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from experiments.cmr import dataset_generator as cmr_generator
+from experiments.cmr.fno import offline_timings
 from experiments.cstr.dataset_generator import CSTRSim
 from experiments.pfr.dataset_generator import (
     PFRChainOfReactorsSim,
@@ -26,8 +28,6 @@ from experiments.pipe_flow_transient import common as transient
 from experiments.pipe_flow_transient.dataset_generator import (
     TransientHagenPoiseuillePipeFlowSim,
 )
-from experiments.q2d import dataset_generator as q2d_generator
-from experiments.q2d.fno import offline_timings
 from torch import nn
 from torch.utils.data import Dataset
 
@@ -84,8 +84,8 @@ def test_simulators_keep_wall_time_as_solver_time_and_add_case_time(monkeypatch,
 
 
 def test_q2d_keeps_wall_time_end_to_end_and_adds_subprocess_time(monkeypatch, tmp_path):
-    tick_clock(monkeypatch, "q2d")
-    tutorial = q2d_generator.CMRSim().run_case(q2d_generator.CMRSim().make_case({})).metadata
+    tick_clock(monkeypatch, "cmr")
+    tutorial = cmr_generator.CMRSim().run_case(cmr_generator.CMRSim().make_case({})).metadata
     assert "solver_wall_time" not in tutorial
 
     def solver(command, cwd, **kwargs):
@@ -97,9 +97,9 @@ def test_q2d_keeps_wall_time_end_to_end_and_adds_subprocess_time(monkeypatch, tm
         )
         return subprocess.CompletedProcess(args=command, returncode=0, stdout="", stderr="")
 
-    tick_clock(monkeypatch, "q2d")
-    monkeypatch.setattr(q2d_generator.subprocess, "run", solver)
-    sim = q2d_generator.CMRSim(solver_command=["solver"], work_root=tmp_path)
+    tick_clock(monkeypatch, "cmr")
+    monkeypatch.setattr(cmr_generator.subprocess, "run", solver)
+    sim = cmr_generator.CMRSim(solver_command=["solver"], work_root=tmp_path)
     metadata = sim.run_case(sim.make_case({})).metadata
     assert metadata["wall_time"] == metadata["case_wall_time"] == 10.0
     assert metadata["solver_wall_time"] == 3.0
@@ -236,7 +236,7 @@ def test_pfr_heat_inference_time_covers_eval_mode_model_calls_at_the_fixed_batch
     assert outcome.metrics["reference_shared_pde_residual_mse"] == 0.25
 
 
-def test_q2d_seed_member_costs_use_the_parent_tuning_and_preprocessing(tmp_path):
+def test_cmr_seed_member_costs_use_the_parent_tuning_and_preprocessing(tmp_path):
     spec = ExperimentSpec(
         problem_id="q2d_cmr", model_id="fno", benchmark_protocol_id="q2d-v1",
         dataset_fingerprints={"train": "a", "validation": "b", "test": "c"}, fields=("T",), channels=("T",),

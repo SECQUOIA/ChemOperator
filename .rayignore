@@ -7,7 +7,7 @@ artifacts/
 paper/
 
 experiments/src/experiments/**/results/
-experiments/src/experiments/q2d/runs/
+experiments/src/experiments/cmr/runs/
 
 .coverage
 
