@@ -36,7 +36,6 @@ UNITS = {"velocity": "m/s"}
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
 TUNE_EPOCHS = 20
 TUNE_SAMPLES = 15
-PIN_MEMORY = torch.cuda.is_available()
 
 PROBLEM = OperatorProblem(
     problem_id=PROBLEM_ID,

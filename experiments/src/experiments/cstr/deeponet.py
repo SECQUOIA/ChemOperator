@@ -14,7 +14,6 @@ from chem_operator.experiments import (
     run_operator,
 )
 from experiments.cstr.common import (
-    PIN_MEMORY,
     PROBLEM,
     prepare_normalizer,
     split_factory,
@@ -45,10 +44,9 @@ def main() -> None:
 
     def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
-        del context
         return DeepONetTrainer(
             deeponet_training_config(config),
-            pin_memory=PIN_MEMORY,
+            pin_memory=context.device.type == "cuda",
             checkpoint_metadata={"normalizer": normalizer.state_dict()},
         )
 
