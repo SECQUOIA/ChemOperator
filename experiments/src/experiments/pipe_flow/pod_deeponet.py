@@ -2,7 +2,6 @@
 
 import argparse
 import gc
-from functools import partial
 from typing import Any
 
 from ray import tune
@@ -79,12 +78,17 @@ def main() -> None:
             checkpoint_metadata={"normalizer": normalizer.state_dict()},
         )
 
+    def evaluate_run(trainer, data, context):
+        return evaluate_deeponet(
+            trainer, data, context, normalizer=normalizer, reconstruction_cases=args.plot_cases
+        )
+
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=MODEL_ID,
         open_split=split_factory(args, normalizer),
         make_trainer=make_trainer,
         search_space=search_space(pod.n_components),
-        evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
+        evaluate=evaluate_run,
         tune_metric="best_valid_normalized_relative_l2",
     ), prep_timings=prep.timings)
 

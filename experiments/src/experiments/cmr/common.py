@@ -8,7 +8,6 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -493,6 +492,12 @@ def run_model(
             cases=args.plot_cases, batch_size=EVALUATION_BATCH_SIZE, normalized_relative_l2=True,
         )
 
+    def after_each_run(trainer: OperatorTrainer, result: Any) -> None:
+        after_run(
+            trainer, result, data_dir=args.data_dir, normalizer=normalizer,
+            geometry=geometry, shape=shape,
+        )
+
     run_operator(args, PROBLEM, OperatorExperiment(
         model_id=model_id,
         open_split=dataset_factory,
@@ -502,10 +507,7 @@ def run_model(
         search_space=search_space,
         evaluate=evaluate_run,
         tune_metric="best_valid_normalized_relative_l2",
-        after_run=partial(
-            after_run, data_dir=args.data_dir, normalizer=normalizer,
-            geometry=geometry, shape=shape,
-        ) if after_run is not None else None,
+        after_run=after_each_run if after_run is not None else None,
     ), prep_timings=prep.timings)
 
 
@@ -713,11 +715,16 @@ def run_deeponet(
             pin_memory=context.device.type == "cuda", checkpoint_metadata=metadata,
         )
 
+    def evaluate_run(
+        trainer: DeepONetTrainer, data: CMRDeepONetAdapter, context: RunContext
+    ) -> EvaluationOutcome:
+        return evaluate_cmr_deeponet(trainer, data, context, cases=args.plot_cases)
+
     return run_operator(args, PROBLEM, OperatorExperiment(
         model_id=model_id,
         open_split=dataset_factory,
         make_trainer=trainer_factory,
         search_space=search_space,
-        evaluate=partial(evaluate_cmr_deeponet, cases=args.plot_cases),
+        evaluate=evaluate_run,
         tune_metric="best_valid_normalized_relative_l2",
     ), prep_timings=prep_timings)
