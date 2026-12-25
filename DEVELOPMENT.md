@@ -1,5 +1,39 @@
 # Development
 
+## Repository layout
+
+The project uses a `src/` package layout. `uv sync` installs the working tree
+and the unpublished `experiments` workspace member in editable form. Library
+imports resolve to `src/chem_operator`; simulator and model examples resolve to
+`experiments/src/experiments`. Keep the default development dependency group
+enabled when running the examples.
+
+```text
+.
+├── src/chem_operator/
+│   ├── datasets.py              # Public dataset compatibility facade
+│   ├── dataset_processing.py    # Public preprocessing compatibility facade
+│   ├── normalization.py         # Public normalization compatibility facade
+│   ├── models.py                # Public model compatibility facade
+│   ├── experiments.py           # Public experiment workflow facade
+│   ├── plotting.py              # Public plotting facade
+│   ├── _datasets/               # Dataset records, generation, and HDF5 reader
+│   ├── _dataset_processing/     # Packing and reversible target transforms
+│   ├── _normalization/          # Tensor normalizer implementations
+│   ├── _models/                 # Adapters, POD, and training implementations
+│   ├── _experiments/            # Tuning, training, seeds, metrics, and run artifacts
+│   ├── _plotting/               # Plot functions, run loading, and styles
+│   ├── sampling.py              # Parameter specifications
+│   └── external/example_data/   # Packaged Cantera mechanisms
+├── tests/                       # Library unit and integration tests
+├── experiments/                 # Unpublished uv workspace member
+│   ├── src/experiments/          # Simulators, dataset/model/plot entry points
+│   └── tests/                    # Experiment tests, run in a separate session
+├── datasets/                    # Local generated datasets
+├── artifacts/                   # Benchmark artifacts
+└── Quasi-2D-packbed-experiement/ # External Q2D solver integration
+```
+
 ## Tests
 
 Run the library and experiment suites in separate sessions. The library suite
@@ -65,6 +99,32 @@ uv run pyreverse -o png -p ChemOperator src/chem_operator
 - Prefer named functions for callbacks in user-facing scripts. Use names that describe the action, such as `open_split` or `make_trainer`, and keep signatures simple.
 - Use keyword-only separator `*` in function arguments only where needed in experiments. Use is not preferred.
 
+New model entry points use `OperatorProblem`, `OperatorExperiment`,
+`parse_operator_args`, and `run_operator` from `chem_operator.experiments`.
+`OperatorProblem` holds shared problem metadata, paths, and budget defaults;
+`OperatorExperiment` supplies a model's split opener, trainer factory, search
+space, evaluator, and tuning metric. `run_operator(args, problem, experiment)`
+owns tuning, final training, seeds, caching, and run artifacts. See
+[`experiments.pfr.deeponet`](experiments/src/experiments/pfr/deeponet.py) for an
+entry point and its [`common` module](experiments/src/experiments/pfr/common.py)
+for the shared problem and dataset setup.
+
+Split openers return context managers built with `reader_split`, apply
+`max_cases` at the underlying reader, and pass through the workflow's `cache`
+choice. The public facade exposes these building blocks; orchestration helpers
+such as `Tuner`, `build_tuning_config`, and `resolve_data_cache` are internal to
+`chem_operator._experiments`.
+
 ## Commands in documentation
 
 - Prefer repo-relative `.py` paths in the docs where direct execution has been verified. Keep `python -m` for commands that require package context.
+
+## Roadmap
+
+- FNO physics-informed loss and superresolution comparisons remain active
+  research areas.
+- Accuracy-constrained break-even analysis still needs matched tutorial cases
+  solved at multiple resolutions.
+
+CMR-specific work is tracked in
+[`experiments/src/experiments/cmr/TODO_fno.md`](experiments/src/experiments/cmr/TODO_fno.md).
