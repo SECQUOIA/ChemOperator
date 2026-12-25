@@ -1,0 +1,88 @@
+% README banner: the seven example problems and a slot for the reader's own, 7:1
+% Build (from the repository root):
+%   pdflatex -output-directory=/tmp assets/banner.tex
+%   pdftocairo -svg /tmp/banner.pdf assets/banner.svg
+% The icons and colours match the visual abstract drafts ("classic" theme).
+% The white background keeps the dark outlines and labels readable on dark pages.
+\documentclass[tikz,border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{helvet}
+\renewcommand\familydefault{\sfdefault}
+\usetikzlibrary{arrows.meta}
+
+\definecolor{ink}{HTML}{2B2F36}   % outlines and text
+\definecolor{gas}{HTML}{4C78A8}   % fluid
+\definecolor{hot}{HTML}{D9692B}   % catalyst, heat, permeate
+
+\tikzset{
+  line cap=round, line join=round,
+  wall/.style={draw=ink, line width=.8pt},
+  tiny flow/.style={-{Stealth[length=1.3mm,width=1.3mm]}, line width=.7pt},
+  % ---- Icons, centred on (0,0), about 14 x 9 mm ----
+  cstr/.pic={                                  % stirred tank
+    \fill[gas!35] (-4,-4.6) rectangle (4,1.6);
+    \draw[wall] (-4,3.4) -- (-4,-4.6) -- (4,-4.6) -- (4,3.4);
+    \draw[wall] (0,5) -- (0,-2.3) (-2.3,-2.3) -- (2.3,-2.3);
+  },
+  pfr/.pic={                                   % a chain of reactors
+    \foreach \i in {0,...,4} {
+      \pgfmathtruncatemacro\s{12+17*\i}
+      \draw[wall, fill=gas!\s] (-7+2.8*\i,-2.6) rectangle ++(2.8,5.2);
+    }
+  },
+  bed/.pic={                                   % catalyst particles in a tube
+    \draw[wall, fill=gas!12] (-7,-4) rectangle (7,4);
+    \foreach \x in {-5.6,-2.8,0,2.8,5.6} \foreach \y in {-2.5,0,2.5}
+      \fill[hot] (\x,\y) circle (.95);
+  },
+  membrane/.pic={                              % small molecules cross the dashed layer
+    \fill[gas!12] (-7,-4.6) rectangle (7,4.6);
+    \draw[wall] (-7,-4.6) -- (7,-4.6) (-7,4.6) -- (7,4.6);
+    \draw[wall, dash pattern=on 2.4pt off 2.2pt, line cap=butt] (-7,.9) -- (7,.9);
+    \foreach \x/\y in {-5.6/-2.9, -2/-1.2, .9/-3, 4.9/-1.6} \fill[gas] (\x,\y) circle (.95);
+    \foreach \x in {-3.8,2.6} {
+      \draw[tiny flow, hot] (\x,-.9) -- (\x,2.4);
+      \fill[hot] (\x,3.3) circle (.55);
+    }
+  },
+  wallpfr/.pic={                               % heat flows between the gas and a thick wall
+    \fill[gas!12] (-7,-4.6) rectangle (7,4.6);
+    \fill[hot!45] (-7,-4.6) rectangle (7,-2.5) (-7,2.5) rectangle (7,4.6);
+    \draw[wall] (-7,-4.6) rectangle (7,4.6) (-7,-2.5) -- (7,-2.5) (-7,2.5) -- (7,2.5);
+    \foreach \x in {-3.8,0,3.8} {
+      \draw[tiny flow, hot!80!black] (\x,.7) -- (\x,4);
+      \draw[tiny flow, hot!80!black] (\x,-.7) -- (\x,-4);
+    }
+  },
+  pipe/.pic={                                  % steady parabolic profile
+    \fill[gas!12] (-7,-4) rectangle (7,4);
+    \draw[wall] (-7,-4) -- (7,-4) (-7,4) -- (7,4);
+    \foreach \y in {-2.4,-1.2,0,1.2,2.4}
+      \draw[tiny flow, gas] (-5.2,\y) -- ++({10*(1-(\y/4)^2)},0);
+    \draw[gas, line width=.8pt] plot[domain=-4:4,samples=40] ({-5.2+10*(1-(\x/4)^2)},\x);
+  },
+  startup/.pic={                               % flat early profile grows into a parabola
+    \fill[gas!12] (-7,-4) rectangle (7,4);
+    \draw[wall] (-7,-4) -- (7,-4) (-7,4) -- (7,4);
+    \foreach \a/\n/\s in {3/6/40, 6.4/3/70, 10/2/100}
+      \draw[gas!\s, line width=1pt] plot[domain=-4:4,samples=60]
+        ({-5.2+\a*(1-abs(\x/4)^\n)},\x);
+  },
+  yours/.pic={                                 % empty slot for the reader's simulator
+    \draw[wall, fill=gas!12, dash pattern=on 2.4pt off 2.2pt, line cap=butt] (-7,-4) rectangle (7,4);
+    \node[text=ink, inner sep=0] at (0,0) {\fontsize{15}{15}\selectfont\bfseries ?};
+  },
+}
+
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=1mm]
+\useasboundingbox (0,0) rectangle (147,21);
+\fill[white, rounded corners=1.2mm] (0,0) rectangle (147,21);
+\foreach \i/\p/\t in {0/cstr/CSTR, 1/pfr/PFR, 2/bed/Packed bed, 3/membrane/Membrane,
+                      4/wallpfr/PFR with wall, 5/pipe/Steady pipe, 6/startup/Transient pipe,
+                      7/yours/Your simulator} {
+  \pic at ({18.375*(\i+.5)},12.8) {\p};
+  \node[anchor=base, text=ink] at ({18.375*(\i+.5)},3.1) {\fontsize{6.5}{7.5}\selectfont\bfseries\t};
+}
+\end{tikzpicture}
+\end{document}
