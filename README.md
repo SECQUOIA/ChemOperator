@@ -1,5 +1,8 @@
 # ChemOperator
 
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 ChemOperator is a research library for generating chemical-reactor simulation
 datasets and preparing them for neural-operator models. It provides a common
 record format for reactor simulations, reproducible parameter sampling, lazy
