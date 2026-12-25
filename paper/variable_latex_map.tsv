@@ -105,6 +105,7 @@ pipe_flow_transient	density	$\rho$	$\mathrm{kg}\,\mathrm{m}^{-3}$	physical
 pipe_flow_transient	n_time_points	$N_t$	-	solver
 pipe_flow_transient	n_radial_points	$N_r$	-	solver
 pipe_flow_transient	max_fourier_number	$\mathrm{Fo}_{\max}$	-	solver
+pipe_flow_transient	series_terms	$N_{\mathrm{terms}}$	-	solver
 q2d_cmr	annular_channel	$b_{\mathrm{annular}}$	N/A	physical
 q2d_cmr	T0	$T_0$	$\mathrm{K}$	physical
 q2d_cmr	sccm	$Q_{\mathrm{std}}$	$\mathrm{sccm}$	physical
