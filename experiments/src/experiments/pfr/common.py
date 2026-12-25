@@ -44,7 +44,7 @@ COORDINATE_STRIDE = 2
 
 # Defaults for --tune-epochs and --samples. Final training runs 2 x --tune-epochs
 # unless --epochs is given (see chem_operator.experiments.final_epochs).
-MAX_EPOCHS = 40
+TUNE_EPOCHS = 40
 TUNE_SAMPLES = 15
 PIN_MEMORY = torch.cuda.is_available()
 
@@ -54,7 +54,7 @@ PROBLEM = OperatorProblem(
     units=UNITS,
     coordinates=("z",),
     protocol="operator-cartesian-v1",
-    tune_epochs=MAX_EPOCHS,
+    tune_epochs=TUNE_EPOCHS,
     samples=TUNE_SAMPLES,
     **problem_paths("pfr"),
 )

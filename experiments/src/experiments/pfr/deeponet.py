@@ -1,6 +1,5 @@
 """Tune and train a direct DeepONet for PFR-chain trajectories."""
 
-from functools import partial
 from typing import Any
 
 from ray import tune
@@ -15,7 +14,6 @@ from chem_operator.experiments import (
     run_operator,
 )
 from experiments.pfr.common import (
-    PIN_MEMORY,
     PROBLEM,
     prepare_normalizer,
     split_factory,
@@ -46,11 +44,15 @@ def main() -> None:
 
     def make_trainer(config, context):
         """Build the trainer for tuning trials and final training alike."""
-        del context
         return DeepONetTrainer(
             deeponet_training_config(config),
-            pin_memory=PIN_MEMORY,
+            pin_memory=context.device.type == "cuda",
             checkpoint_metadata={"normalizer": normalizer.state_dict()},
+        )
+
+    def evaluate_run(trainer, data, context):
+        return evaluate_deeponet(
+            trainer, data, context, normalizer=normalizer, reconstruction_cases=args.plot_cases
         )
 
     run_operator(args, PROBLEM, OperatorExperiment(
@@ -58,7 +60,7 @@ def main() -> None:
         open_split=split_factory(args, normalizer),
         make_trainer=make_trainer,
         search_space=search_space(),
-        evaluate=partial(evaluate_deeponet, normalizer=normalizer, reconstruction_cases=args.plot_cases),
+        evaluate=evaluate_run,
         tune_metric="best_valid_normalized_relative_l2",
     ), prep_timings=prep.timings)
 
