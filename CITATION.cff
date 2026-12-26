@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: If you use ChemOperator in your research, please cite it using these metadata.
+type: software
+title: "ChemOperator: A Reproducible Simulation Library for Chemical Engineering Operator Learning"
+abstract: >-
+  ChemOperator is a Python library for generating chemical-reactor and flow
+  simulation datasets and preparing them for neural-operator models. It provides
+  a common record format, reproducible parameter sampling, lazy HDF5 datasets,
+  tensor preprocessing, and adapters for neural-operator workflows.
+authors:
+  - given-names: Rohan
+    family-names: Patel
+    affiliation: Davidson School of Chemical Engineering, Purdue University
+  - given-names: Anja
+    family-names: Hribljan
+    affiliation: Davidson School of Chemical Engineering, Purdue University
+  - given-names: David E.
+    family-names: Bernal Neira
+    affiliation: Davidson School of Chemical Engineering, Purdue University
+repository-code: https://github.com/SECQUOIA/ChemOperator
+license: MIT
+keywords:
+  - chemical engineering
+  - operator learning
+  - neural operators
+  - surrogate modeling
+  - reactor simulation
