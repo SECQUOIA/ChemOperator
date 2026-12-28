@@ -2,6 +2,7 @@
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Data](https://img.shields.io/badge/data-Hugging%20Face-yellow)](https://huggingface.co/datasets/SECQUOIA/ChemOperator)
 
 <img src="assets/banner.svg" width="100%" alt="Example problems: CSTR, PFR, packed bed, membrane reactor, PFR with conducting wall, steady pipe flow, and transient pipe flow, plus a slot for your own simulator">
 
