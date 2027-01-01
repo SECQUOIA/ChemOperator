@@ -30,6 +30,15 @@ paper/**/*.pdf
 paper/**/*.tex
 paper/**/*.txt
 
+# LaTeX build files for the README banner
+assets/*.aux
+assets/*.fdb_latexmk
+assets/*.fls
+assets/*.log
+assets/*.out
+assets/*.pdf
+assets/*.synctex.gz
+
 # experiment figures
 experiments/src/experiments/*/results/
 experiments/src/experiments/**/*.png
