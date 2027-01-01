@@ -38,7 +38,7 @@ solver, and more on the way.
 | Non-isothermal reactor-chain PFR | `PFRNonIsothermalChainOfReactorsSim` | `z` | Same as reactor-chain PFR | Cantera with optional wall heat transfer |
 | Heterogeneous packed bed | `PackedBed1DSim` | `z` | `rhou`, `P`, `T`, `Y`, `X`, `Z`, `velocity` | IDA DAE solver and Cantera surface kinetics |
 | Steady circular-pipe flow | `HagenPoiseuillePipeFlowSim` | `r` | `velocity` | Analytical |
-| Startup circular-pipe flow | `TransientHagenPoiseuillePipeFlowSim` | `t`, `r` | `velocity`, `flow_rate` | Analytical Fourier–Bessel series |
+| Startup circular-pipe flow | `TransientHagenPoiseuillePipeFlowSim` | `t`, `r` | `velocity` | Analytical Fourier–Bessel series |
 | Quasi-2D catalytic membrane reactor | `CMRSim` | `z`, `r` | Thermochemical and flow fields | External Q2D executable or bundled tutorial output |
 
 ## Installation

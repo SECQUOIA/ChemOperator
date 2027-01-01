@@ -20,10 +20,12 @@ from chem_operator.datasets import (
 from chem_operator.sampling import ParameterSpec
 
 LAMINAR_REYNOLDS_LIMIT = 2300.0
-DEFAULT_BESSEL_SERIES_TERMS = 128
-STARTUP_REFERENCE = (
+DEFAULT_BESSEL_SERIES_TERMS = 32
+STARTUP_REFERENCES = (
     "https://en.wikipedia.org/wiki/"
-    "Hagen%E2%80%93Poiseuille_equation#Startup_of_Poiseuille_flow_in_a_pipe"
+    "Hagen%E2%80%93Poiseuille_equation#Startup_of_Poiseuille_flow_in_a_pipe",
+    "https://archive.org/details/"
+    "cftri.7494transportphenome0000rbyr/page/128/mode/2up",
 )
 
 
@@ -104,31 +106,6 @@ def startup_hagen_poiseuille_dimensionless_velocity(
     return velocity
 
 
-def startup_hagen_poiseuille_dimensionless_flow_rate(
-    fourier_number: np.ndarray,
-    n_terms: int = DEFAULT_BESSEL_SERIES_TERMS,
-) -> np.ndarray:
-    """Evaluate the exact startup flow rate normalized by its steady value."""
-    fourier_number = np.asarray(fourier_number, dtype=np.float64)
-    if fourier_number.ndim != 1:
-        raise ValueError("fourier_number must be one-dimensional.")
-    if not np.all(np.isfinite(fourier_number)) or np.any(fourier_number < 0.0):
-        raise ValueError("fourier_number must contain finite, nonnegative values.")
-    if int(n_terms) != n_terms or n_terms < 1:
-        raise ValueError("n_terms must be a positive integer.")
-
-    roots = jn_zeros(0, int(n_terms))
-    flow_rate = 1.0 - 32.0 * np.sum(
-        np.exp(-fourier_number[:, None] * roots[None, :] ** 2)
-        / roots[None, :] ** 4,
-        axis=1,
-    )
-    flow_rate[
-        np.isclose(fourier_number, 0.0, rtol=0.0, atol=0.0)
-    ] = 0.0
-    return flow_rate
-
-
 def _steady_diagnostics(
     *,
     radius: float,
@@ -137,15 +114,10 @@ def _steady_diagnostics(
     density: float,
     pressure_drop: float,
 ) -> dict[str, float]:
-    flow_rate = (
-        np.pi
-        * radius**4
-        * pressure_drop
-        / (8.0 * dynamic_viscosity * length)
+    mean_velocity = (
+        pressure_drop * radius**2 / (8.0 * dynamic_viscosity * length)
     )
-    mean_velocity = flow_rate / (np.pi * radius**2)
     return {
-        "steady_flow_rate": float(flow_rate),
         "steady_mean_velocity": float(mean_velocity),
         "steady_max_velocity": float(2.0 * mean_velocity),
         "steady_reynolds_number": float(
@@ -162,15 +134,11 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
     def __init__(
         self,
         parameter_space: Mapping[str, ParameterSpec] | None = None,
-        series_terms: int = DEFAULT_BESSEL_SERIES_TERMS,
     ) -> None:
-        if int(series_terms) != series_terms or series_terms < 1:
-            raise ValueError("series_terms must be a positive integer.")
         self._parameter_space = (
             {} if parameter_space is None else dict(parameter_space)
         )
-        self.series_terms = int(series_terms)
-        self._profile_cache: dict[tuple[int, int, float], np.ndarray] = {}
+        self._profile_cache: dict[tuple[int, int, float, int], np.ndarray] = {}
 
     @property
     def parameter_space(self) -> Mapping[str, ParameterSpec]:
@@ -189,6 +157,14 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
         value = int(raw_value)
         if value != raw_value or value < 2:
             raise ValueError(f"{name} must be an integer of at least 2.")
+        return value
+
+    @staticmethod
+    def _series_terms(params: Mapping[str, Any]) -> int:
+        raw_value = params.get("series_terms", DEFAULT_BESSEL_SERIES_TERMS)
+        value = int(raw_value)
+        if value != raw_value or value < 1:
+            raise ValueError("series_terms must be a positive integer.")
         return value
 
     def make_case(self, params: Mapping[str, Any]) -> CaseParameters:
@@ -221,6 +197,7 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
                 "max_fourier_number": self._positive(
                     params, "max_fourier_number"
                 ),
+                "series_terms": self._series_terms(params),
             },
         )
 
@@ -230,9 +207,15 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
         n_time_points: int,
         n_radial_points: int,
         max_fourier_number: float,
+        series_terms: int,
     ) -> np.ndarray:
         """Return the analytical solution on a regular dimensionless grid."""
-        key = (n_time_points, n_radial_points, float(max_fourier_number))
+        key = (
+            n_time_points,
+            n_radial_points,
+            float(max_fourier_number),
+            series_terms,
+        )
         cached = self._profile_cache.get(key)
         if cached is not None:
             return cached.copy()
@@ -246,7 +229,7 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
         velocity = startup_hagen_poiseuille_dimensionless_velocity(
             fourier_number,
             radius_fraction,
-            n_terms=self.series_terms,
+            n_terms=series_terms,
         )
         self._profile_cache[key] = velocity
         return velocity.copy()
@@ -267,6 +250,7 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
         max_fourier_number = float(
             case.solver_parameters["max_fourier_number"]
         )
+        series_terms = int(case.solver_parameters["series_terms"])
 
         diagnostics = _steady_diagnostics(
             radius=radius,
@@ -291,6 +275,7 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
             n_time_points=n_time_points,
             n_radial_points=n_radial_points,
             max_fourier_number=max_fourier_number,
+            series_terms=series_terms,
         )
         fourier_number = np.linspace(
             0.0,
@@ -300,13 +285,6 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
         radial_coordinate = np.linspace(0.0, radius, n_radial_points)
         times = fourier_number * viscous_time_scale
         velocity = normalized_velocity * diagnostics["steady_max_velocity"]
-        normalized_flow_rate = (
-            startup_hagen_poiseuille_dimensionless_flow_rate(
-                fourier_number,
-                n_terms=self.series_terms,
-            )
-        )
-        flow_rate = normalized_flow_rate * diagnostics["steady_flow_rate"]
         solver_toc = time.perf_counter()
 
         return SimulationRecord(
@@ -316,7 +294,6 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
             },
             fields={
                 "velocity": velocity,
-                "flow_rate": flow_rate,
             },
             constants=(
                 case.geometry
@@ -334,18 +311,14 @@ class TransientHagenPoiseuillePipeFlowSim(CaseSimulator):
                 "solver_wall_time": solver_toc - solver_tic,
                 "equation": "transient Hagen-Poiseuille startup flow",
                 "solver": "analytical Fourier-Bessel series",
-                "reference": STARTUP_REFERENCE,
+                "reference": STARTUP_REFERENCES,
                 **diagnostics,
-                "analytical_solution": {
-                    "series_terms": self.series_terms,
-                },
                 "physicsnemo_pde": TransientHagenPoiseuille.__name__,
                 "solver_parameters": deepcopy(case.solver_parameters),
                 "units": {
                     "t": "s",
                     "r": "m",
                     "velocity": "m/s",
-                    "flow_rate": "m^3/s",
                     "radius": "m",
                     "length": "m",
                     "dynamic_viscosity": "Pa s",

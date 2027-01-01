@@ -205,8 +205,8 @@ def test_transient_pipe_rollout_evaluator_emits_canonical_multifield_metrics(
             "n_time_points": Constant(4),
             "n_radial_points": Constant(6),
             "max_fourier_number": Constant(0.5),
+            "series_terms": Constant(15),
         },
-        series_terms=15,
     )
     gen = SimulationDatasetGenerator(sim, tmp_path, seed=0)
     gen.save_split("test", gen.generate_split("test", n_cases=2, seed=0), overwrite=True)

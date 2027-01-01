@@ -17,6 +17,7 @@ pipe_flow_transient_simulator = TransientHagenPoiseuillePipeFlowSim(
         "n_time_points": Constant(64),
         "n_radial_points": Constant(64),
         "max_fourier_number": Constant(2.0),
+        "series_terms": Constant(16),
     },
 )
 

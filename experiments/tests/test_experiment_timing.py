@@ -70,8 +70,8 @@ def tick_clock(monkeypatch, suite: str) -> None:
     ("pfr", PFRChainOfReactorsSim,
      {**PFR_CASE, "n_steps": 3, "pressure_controller_K": 1.0e-5, "max_time_step": 1.0e-3}),
     ("pipe_flow", HagenPoiseuillePipeFlowSim, {**PIPE_CASE, "n_radial_points": 8}),
-    ("pipe_flow_transient", lambda: TransientHagenPoiseuillePipeFlowSim(series_terms=15),
-     {**PIPE_CASE, "n_time_points": 5, "n_radial_points": 6, "max_fourier_number": 0.5}),
+    ("pipe_flow_transient", TransientHagenPoiseuillePipeFlowSim,
+     {**PIPE_CASE, "n_time_points": 5, "n_radial_points": 6, "max_fourier_number": 0.5, "series_terms": 15}),
     ("pfr_heat", PFRHeatSim, PFR_HEAT_CASE),
     ("cstr", CSTRSim, CSTR_CASE),
 ])
@@ -169,8 +169,7 @@ def test_rollout_inference_time_covers_recursive_model_calls_only(tmp_path, monk
         parameter_space={"radius": Constant(1.0e-3), "length": Constant(0.2), "pressure_drop": Constant(50.0),
                          "dynamic_viscosity": Constant(1.0e-3), "density": Constant(1000.0),
                          "n_time_points": Constant(5), "n_radial_points": Constant(6),
-                         "max_fourier_number": Constant(0.5)},
-        series_terms=20,
+                         "max_fourier_number": Constant(0.5), "series_terms": Constant(20)},
     )
     generator = SimulationDatasetGenerator(sim, tmp_path, seed=0)
     generator.save_split("test", generator.generate_split("test", n_cases=4, seed=0), overwrite=True)

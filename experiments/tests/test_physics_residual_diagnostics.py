@@ -206,7 +206,7 @@ def test_transient_boundary_average_excludes_supplied_initial_state(include_init
 
 def test_transient_pipe_shared_residuals_field_and_rollout_separation(tmp_path: Path) -> None:
     """Transient pipe field and rollout evaluators share one stencil and separate TF vs recursive residuals."""
-    sim = TransientHagenPoiseuillePipeFlowSim(series_terms=25)
+    sim = TransientHagenPoiseuillePipeFlowSim()
     records = []
     for r_val, dp in ((1.0e-3, 50.0), (1.3e-3, 70.0), (1.1e-3, 45.0)):
         case_params = {
@@ -218,6 +218,7 @@ def test_transient_pipe_shared_residuals_field_and_rollout_separation(tmp_path: 
             "n_time_points": 16,
             "n_radial_points": 16,
             "max_fourier_number": 0.5,
+            "series_terms": 25,
         }
         rec = sim.run_case(sim.make_case(case_params))
         rec.metadata["params"] = dict(case_params)
@@ -396,7 +397,7 @@ def test_real_data_variant_trainers_log_nonzero_heldout_residuals(tmp_path: Path
     from experiments.pipe_flow_transient import field_physics_deeponet as field_don
 
     # 1) Real transient-pipe field_physics_deeponet variant="data" + physics_metrics
-    sim_tr = TransientHagenPoiseuillePipeFlowSim(series_terms=15)
+    sim_tr = TransientHagenPoiseuillePipeFlowSim()
     tr_params = {
         "radius": 1.0e-3,
         "length": 0.2,
@@ -406,6 +407,7 @@ def test_real_data_variant_trainers_log_nonzero_heldout_residuals(tmp_path: Path
         "n_time_points": 5,
         "n_radial_points": 7,
         "max_fourier_number": 0.4,
+        "series_terms": 15,
     }
     tr_rec = sim_tr.run_case(sim_tr.make_case(tr_params))
     tr_rec.metadata["params"] = dict(tr_params)

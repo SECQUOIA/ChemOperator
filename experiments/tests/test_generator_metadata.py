@@ -124,7 +124,7 @@ def test_pipe_flow_transient_pipe_and_pfr_heat_metadata_units_and_hdf5(tmp_path:
     assert _roundtrip_hdf5_metadata(pipe_sim, pipe_rec, tmp_path)["units"] == pipe_rec.metadata["units"]
 
     # Transient pipe flow
-    tpipe_sim = TransientHagenPoiseuillePipeFlowSim(series_terms=20)
+    tpipe_sim = TransientHagenPoiseuillePipeFlowSim()
     tpipe_rec = tpipe_sim.run_case(
         tpipe_sim.make_case(
             {
@@ -136,6 +136,7 @@ def test_pipe_flow_transient_pipe_and_pfr_heat_metadata_units_and_hdf5(tmp_path:
                 "n_time_points": 16,
                 "n_radial_points": 16,
                 "max_fourier_number": 2.0,
+                "series_terms": 20,
             }
         )
     )
